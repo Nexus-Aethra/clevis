@@ -5,6 +5,7 @@ pub const STATE_SCHEMA: u32 = 1;
 pub const INTERFACE_HASH: u64 = 0xc3c764c21f1db137;
 pub const PLUGIN_ID: &str = "nexusdb";
 pub const PLUGIN_VERSION: &str = "0.1.0";
+pub const PLUGIN_DESCRIPTION: &str = "Built-in NexusDB system storage plugin for SQL control-plane tables and KV data";
 
 pub mod types {
     use clevis_rpc::serde::{Deserialize, Serialize};
@@ -401,6 +402,7 @@ pub mod provides {
     pub mod system_nexusdb_host {
         pub const PATH: &str = "/system/nexusdb/host";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Internal host-facing KV interface for plugin state and configuration";
         pub const GET: &str = "get";
         pub const GET_KIND: &str = "rpc";
         pub const SET: &str = "set";
@@ -413,6 +415,7 @@ pub mod provides {
     pub mod system_nexusdb_control {
         pub const PATH: &str = "/system/nexusdb/control";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Control-plane SQL interface for plugins, paths, grants, snapshots, audit, applied resources and scope policies";
         pub const LOAD: &str = "load";
         pub const LOAD_KIND: &str = "rpc";
         pub const PUT_PLUGIN: &str = "put_plugin";
@@ -451,6 +454,7 @@ pub mod provides {
     pub mod system_nexusdb_record {
         pub const PATH: &str = "/system/nexusdb/record";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Structured SQL record storage interface with schema version tracking";
         pub const PUT: &str = "put";
         pub const PUT_KIND: &str = "rpc";
         pub const GET: &str = "get";
@@ -463,6 +467,7 @@ pub mod provides {
     pub mod system_nexusdb_kv {
         pub const PATH: &str = "/system/nexusdb/kv";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Raw namespaced binary key-value storage interface";
         pub const GET: &str = "get";
         pub const GET_KIND: &str = "rpc";
         pub const SET: &str = "set";
@@ -475,6 +480,7 @@ pub mod provides {
     pub mod system_nexusdb_admin {
         pub const PATH: &str = "/system/nexusdb/admin";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Administrative interface for flushing storage, statistics and SQL schema status";
         pub const FLUSH: &str = "flush";
         pub const FLUSH_KIND: &str = "rpc";
         pub const STATS: &str = "stats";

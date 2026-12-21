@@ -124,3 +124,92 @@ impl Runtime {
         removed
     }
 }
+
+impl Runtime {
+    /// Interfaces the caller declared in its manifest import blocks.
+    /// None means the caller is not a plugin (host, cli or unknown identity).
+    pub fn declared_imports(&self, plugin_id: &str) -> Option<Vec<String>> {
+        self.plugins.lock().ok().and_then(|plugins| {
+            plugins
+                .get(plugin_id)
+                .map(|meta| meta.current.imports.clone())
+        })
+    }
+
+    /// Fail-closed guard for every interface call: a plugin may only reach the
+    /// interfaces it declared as imports, plus the interfaces it provides
+    /// itself. Anything else is rejected instead of being routed.
+    pub fn authorize_interface(&self, caller_id: &str, service: &str) -> Result<(), CoreError> {
+        let Some(imports) = self.declared_imports(caller_id) else {
+            return Ok(());
+        };
+        if clevis_manifest::normalize_path(service).is_none() {
+            return Err(CoreError::Policy(format!(
+                "plugin {caller_id} requested an invalid interface path: {service}"
+            )));
+        }
+        let own = self
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|plugins| plugins.get(caller_id).cloned())
+            .map(|meta| {
+                meta.services
+                    .iter()
+                    .chain(meta.logical_services.iter())
+                    .cloned()
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+        if interface_declared(&imports, &own, service) {
+            return Ok(());
+        }
+        Err(CoreError::Policy(format!(
+            "plugin {caller_id} called {service}, which is missing from its manifest imports"
+        )))
+    }
+}
+
+/// A call is declared when the requested interface is covered by a declared
+/// import or by one of the caller's own provided interfaces. Coverage follows
+/// path segment boundaries, so /demo/b covers /demo/b/x but never /demo/b2.
+pub(crate) fn interface_declared(imports: &[String], own: &[String], service: &str) -> bool {
+    let Some(normalized) = clevis_manifest::normalize_path(service) else {
+        return false;
+    };
+    let covers = |path: &str| {
+        clevis_manifest::normalize_path(path)
+            .map(|path| clevis_manifest::is_path_within(&path, &normalized))
+            .unwrap_or(false)
+    };
+    imports.iter().any(|import| covers(import)) || own.iter().any(|own| covers(own))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn declared_imports_cover_nested_interfaces_on_segment_boundaries() {
+        let imports = paths(&["/demo/b"]);
+        assert!(interface_declared(&imports, &[], "/demo/b"));
+        assert!(interface_declared(&imports, &[], "/demo/b/ping"));
+        assert!(!interface_declared(&imports, &[], "/demo/b2"));
+        assert!(!interface_declared(&imports, &[], "/demo/a"));
+    }
+
+    #[test]
+    fn undeclared_and_own_interfaces_are_separated() {
+        let imports = paths(&["/demo/b"]);
+        assert!(interface_declared(&imports, &[], "/demo/b"));
+        let own = paths(&["/demo/a"]);
+        assert!(interface_declared(&[], &own, "/demo/a"));
+        assert!(!interface_declared(&[], &own, "/demo/c"));
+        assert!(!interface_declared(&[], &[], "/demo/a"));
+        assert!(!interface_declared(&imports, &own, "/system/nexusdb/kv"));
+    }
+}

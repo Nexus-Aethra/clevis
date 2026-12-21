@@ -362,7 +362,27 @@ fn generate_typescript(ir: &IdlIr, mode: &str, package: &str) -> String {
         "export const STATE_SCHEMA = {};\n",
         ir.state_schema
     ));
-    out.push_str(&format!("export const PACKAGE_NAME = {:?};\n\n", package));
+    out.push_str(&format!("export const PACKAGE_NAME = {:?};\n", package));
+    out.push_str(&format!(
+        "export const PLUGIN_DESCRIPTION = {:?};\n",
+        ir.description
+    ));
+    out.push_str(
+        "export const INTERFACES: { path: string; version: number; direction: string; description: string }[] = [\n",
+    );
+    for provide in &ir.provides {
+        out.push_str(&format!(
+            "  {{ path: {:?}, version: {}, direction: \"provide\", description: {:?} }},\n",
+            provide.path, provide.version, provide.description
+        ));
+    }
+    for import in &ir.imports {
+        out.push_str(&format!(
+            "  {{ path: {:?}, version: {}, direction: \"import\", description: {:?} }},\n",
+            import.path, import.version, import.description
+        ));
+    }
+    out.push_str("];\n\n");
     for ty in &ir.types {
         out.push_str(&format!("export interface {} {{\n", ty.name));
         for field in &ty.fields {
@@ -433,7 +453,22 @@ fn generate_python(ir: &IdlIr, mode: &str, package: &str) -> String {
     out.push_str(&format!("PLUGIN_VERSION = {:?}\n", ir.version));
     out.push_str(&format!("INTERFACE_HASH = 0x{}\n", ir.interface_hash));
     out.push_str(&format!("STATE_SCHEMA = {}\n", ir.state_schema));
-    out.push_str(&format!("PACKAGE_NAME = {:?}\n\n", package));
+    out.push_str(&format!("PACKAGE_NAME = {:?}\n", package));
+    out.push_str(&format!("PLUGIN_DESCRIPTION = {:?}\n", ir.description));
+    out.push_str("INTERFACES = [\n");
+    for provide in &ir.provides {
+        out.push_str(&format!(
+            "    {{\"path\": {:?}, \"version\": {}, \"direction\": \"provide\", \"description\": {:?}}},\n",
+            provide.path, provide.version, provide.description
+        ));
+    }
+    for import in &ir.imports {
+        out.push_str(&format!(
+            "    {{\"path\": {:?}, \"version\": {}, \"direction\": \"import\", \"description\": {:?}}},\n",
+            import.path, import.version, import.description
+        ));
+    }
+    out.push_str("]\n\n");
     for ty in &ir.types {
         out.push_str("@dataclass\n");
         out.push_str(&format!("class {}:\n", ty.name));
@@ -502,6 +537,25 @@ fn generate_go(ir: &IdlIr, mode: &str, package: &str) -> String {
         ir.interface_hash
     ));
     out.push_str(&format!("const StateSchema = {}\n\n", ir.state_schema));
+    out.push_str(&format!(
+        "const PluginDescription = {:?}\n\n",
+        ir.description
+    ));
+    out.push_str("type InterfaceInfo struct {\n\tPath string\n\tVersion uint32\n\tDirection string\n\tDescription string\n}\n\n");
+    out.push_str("var Interfaces = []InterfaceInfo{\n");
+    for provide in &ir.provides {
+        out.push_str(&format!(
+            "\t{{{:?}, {}, \"provide\", {:?}}},\n",
+            provide.path, provide.version, provide.description
+        ));
+    }
+    for import in &ir.imports {
+        out.push_str(&format!(
+            "\t{{{:?}, {}, \"import\", {:?}}},\n",
+            import.path, import.version, import.description
+        ));
+    }
+    out.push_str("}\n\n");
     for ty in &ir.types {
         out.push_str(&format!("type {} struct {{\n", ty.name));
         for field in &ty.fields {
@@ -635,8 +689,8 @@ fn generate_c(ir: &IdlIr, mode: &str, package: &str) -> Vec<(String, String)> {
     header.push_str("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
     header.push_str("typedef struct { uint8_t *data; size_t len; } clevis_bytes;\n\n");
     header.push_str(&format!(
-        "#define CLEVIS_PLUGIN_ID {:?}\n#define CLEVIS_PLUGIN_VERSION {:?}\n#define CLEVIS_INTERFACE_HASH UINT64_C(0x{})\n#define CLEVIS_STATE_SCHEMA {}\n\n",
-        ir.plugin_id, ir.version, ir.interface_hash, ir.state_schema
+        "#define CLEVIS_PLUGIN_ID {:?}\n#define CLEVIS_PLUGIN_VERSION {:?}\n#define CLEVIS_PLUGIN_DESCRIPTION {:?}\n#define CLEVIS_INTERFACE_HASH UINT64_C(0x{})\n#define CLEVIS_STATE_SCHEMA {}\n\n",
+        ir.plugin_id, ir.version, ir.description, ir.interface_hash, ir.state_schema
     ));
     let order = c_struct_order(ir);
     for index in order {
@@ -670,6 +724,10 @@ fn generate_c(ir: &IdlIr, mode: &str, package: &str) -> Vec<(String, String)> {
                     .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
             );
             header.push_str(&format!("#define {macro_name} {:?}\n", provide.path));
+            header.push_str(&format!(
+                "#define {macro_name}_DESCRIPTION {:?}\n",
+                provide.description
+            ));
         }
         header.push('\n');
     }

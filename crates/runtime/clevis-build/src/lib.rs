@@ -50,6 +50,22 @@ pub struct ArtifactProvenance {
     pub git_url: Option<String>,
     #[serde(default)]
     pub git_commit: Option<String>,
+    /// Plugin description embedded at build time from the manifest.
+    #[serde(default)]
+    pub description: String,
+    /// Interface descriptions embedded at build time from the manifest.
+    #[serde(default)]
+    pub interfaces: Vec<ArtifactInterface>,
+}
+
+/// Interface metadata baked into a built artifact so integrators can see what
+/// a plugin provides and imports without re-reading the manifest.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactInterface {
+    pub path: String,
+    pub version: u32,
+    pub direction: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone)]

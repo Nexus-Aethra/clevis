@@ -104,6 +104,9 @@ pub struct PluginSpec {
     pub services: Vec<String>,
     /// Manifest-declared interface paths (logical routes used by imports).
     pub logical_services: Vec<String>,
+    /// Manifest-declared `import` paths this plugin may call. Calls outside
+    /// this set are rejected by the runtime.
+    pub imports: Vec<String>,
     pub declared_mount: Option<String>,
     pub mount: Option<String>,
     pub interface_hash: u64,
@@ -130,6 +133,7 @@ impl PluginSpec {
             version: String::new(),
             services,
             logical_services,
+            imports: Vec::new(),
             declared_mount: None,
             mount: None,
             interface_hash: 0,

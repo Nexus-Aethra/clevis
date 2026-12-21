@@ -45,8 +45,12 @@ fn render_rust(manifest: &Manifest, include_imports: bool, include_provides: boo
         manifest.plugin.id
     ));
     out.push_str(&format!(
-        "pub const PLUGIN_VERSION: &str = {:?};\n\n",
+        "pub const PLUGIN_VERSION: &str = {:?};\n",
         manifest.plugin.version
+    ));
+    out.push_str(&format!(
+        "pub const PLUGIN_DESCRIPTION: &str = {:?};\n\n",
+        manifest.plugin.description
     ));
 
     if !manifest.types.is_empty() {
@@ -85,6 +89,10 @@ fn render_rust(manifest: &Manifest, include_imports: bool, include_provides: boo
             out.push_str(&format!(
                 "        pub const OPTIONAL: bool = {};\n",
                 import.optional
+            ));
+            out.push_str(&format!(
+                "        pub const DESCRIPTION: &str = {:?};\n",
+                import.description
             ));
             for method in &import.method_specs {
                 out.push_str(&format!(
@@ -200,6 +208,10 @@ fn render_rust(manifest: &Manifest, include_imports: bool, include_provides: boo
                 "        pub const VERSION: u32 = {};\n",
                 service.version
             ));
+            out.push_str(&format!(
+                "        pub const DESCRIPTION: &str = {:?};\n",
+                service.description
+            ));
             for method in &service.methods {
                 out.push_str(&format!(
                     "        pub const {}: &str = {:?};\n",
@@ -302,6 +314,9 @@ provide /demo/a 1 {
             "pub fn ping(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError>"
         ));
         assert!(code.contains("pub const CALL_B"));
+        assert!(code.contains("pub const PLUGIN_DESCRIPTION: &str = \"Test plugin\";"));
+        assert!(code.contains("pub const DESCRIPTION: &str = \"Test import\";"));
+        assert!(code.contains("pub const DESCRIPTION: &str = \"Test provide\";"));
         assert!(!code.contains("pub mod types"));
     }
 
@@ -426,6 +441,9 @@ provide /demo 1 {
         assert!(c.files.iter().any(|file| file.path.ends_with(".h")
             && String::from_utf8_lossy(&file.content).contains("clevis_echo_request")));
         assert!(c.files.iter().any(|file| file.path.ends_with(".c")));
+        assert!(c.files.iter().any(
+            |file| String::from_utf8_lossy(&file.content).contains("CLEVIS_PLUGIN_DESCRIPTION")
+        ));
         let ts = generate_sdk(&manifest, "typescript", "both", None, "in-process").unwrap();
         assert!(
             String::from_utf8_lossy(&ts.files[0].content).contains("export interface EchoRequest")
@@ -434,6 +452,12 @@ provide /demo 1 {
         assert!(String::from_utf8_lossy(&py.files[0].content).contains("class EchoRequest"));
         let go = generate_sdk(&manifest, "go", "client", None, "in-process").unwrap();
         assert!(String::from_utf8_lossy(&go.files[0].content).contains("type EchoRequest struct"));
+        assert!(String::from_utf8_lossy(&go.files[0].content).contains("const PluginDescription"));
+        assert!(String::from_utf8_lossy(&ts.files[0].content)
+            .contains("export const PLUGIN_DESCRIPTION"));
+        assert!(String::from_utf8_lossy(&ts.files[0].content).contains("direction: \"provide\""));
+        assert!(String::from_utf8_lossy(&py.files[0].content).contains("PLUGIN_DESCRIPTION ="));
+        assert!(String::from_utf8_lossy(&py.files[0].content).contains("\"direction\": \"import\""));
         let rust_client = generate_sdk(&manifest, "rust", "client", None, "in-process").unwrap();
         let rust_text = String::from_utf8_lossy(&rust_client.files[0].content);
         assert!(rust_text.contains("pub mod imports"));

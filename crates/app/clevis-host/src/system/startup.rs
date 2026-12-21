@@ -29,6 +29,11 @@ pub(crate) fn build_plugin_spec(
         version: manifest.plugin.version.clone(),
         services,
         logical_services,
+        imports: manifest
+            .imports
+            .iter()
+            .map(|import| import.path.clone())
+            .collect(),
         declared_mount: manifest.plugin.mount.clone(),
         mount,
         interface_hash: manifest.interface_hash(),

@@ -38,7 +38,8 @@ provide /demo/a 1 {
 ```
 
 - `plugin`：插件 ID、版本；紧随其后的 `description` 必填，描述插件能力，供 Agent 发现与选择；`mount` 为挂载点；`state` 为状态 schema 版本。
-- `import`/`provide` 块内必须提供 `description` 行（可带引号或直接写文本），描述接口能力；缺失或空描述会被 manifest 校验拒绝，并透传到快照、IDL IR 与 SDK 文档。
+- `import`/`provide` 块内必须提供 `description` 行（可带引号或直接写文本），描述接口能力；缺失或空描述会被 manifest 校验拒绝，并透传到快照、IDL IR 与 SDK 文档。生成代码会内嵌插件描述（`PLUGIN_DESCRIPTION`）与各接口描述（`DESCRIPTION` / `INTERFACES`），构建产物的 `artifact.json` 也会记录 `description` 与 `interfaces` 列表。
+- 运行时按调用方清单做 fail-closed 校验：插件只能调用自己 `import` 声明的接口（路径按段边界继承，如 `/demo/b` 覆盖 `/demo/b/x` 但不覆盖 `/demo/b2`）以及自己 provide 的接口；未声明的调用返回 `POLICY_DENIED`，不会进入路由。
 - 顶层 `priority` 用于多 provider 选择（高者胜，等优先级多 provider 拒绝）；`concurrency` 设置 generation 实例池大小；`backend` 选择插件后端；`build`/`artifact` 供构建与 install 使用。
 - `import` 声明依赖接口路径、版本、可选方法与 `optional` 缺失容忍；`provide` 声明提供接口和 version。
 - 方法类型：`rpc`（同步一元）、`rpc_async`（异步 task）、`stream`（响应流）、`subscribe`（事件订阅）、`mmap`（共享内存）。类型支持 `bytes`、基础标量、`string`、结构体、`list`、`option`。

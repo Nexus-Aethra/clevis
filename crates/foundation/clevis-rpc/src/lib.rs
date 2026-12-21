@@ -214,6 +214,9 @@ pub struct ReloadRequest {
     pub services: Vec<String>,
     #[serde(default)]
     pub logical_services: Vec<String>,
+    /// Interface paths declared in the plugin manifest's `import` blocks.
+    #[serde(default)]
+    pub imports: Vec<String>,
     pub library_path: String,
     pub config: Vec<u8>,
     #[serde(default)]

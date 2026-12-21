@@ -86,6 +86,11 @@ fn plugin_spec(manifest: &Manifest) -> PluginSpec {
         version: manifest.plugin.version.clone(),
         services,
         logical_services,
+        imports: manifest
+            .imports
+            .iter()
+            .map(|import| import.path.clone())
+            .collect(),
         declared_mount: manifest.plugin.mount.clone(),
         mount: manifest.plugin.mount.clone(),
         interface_hash: manifest.interface_hash(),
@@ -106,6 +111,7 @@ fn reload_request(manifest: &Manifest, library_path: String, config: Vec<u8>) ->
         plugin_id: spec.id.clone(),
         services: spec.services,
         logical_services: spec.logical_services,
+        imports: spec.imports,
         library_path,
         config,
         version: spec.version,

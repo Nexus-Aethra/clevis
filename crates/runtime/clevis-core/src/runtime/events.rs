@@ -92,7 +92,7 @@ impl Runtime {
         if matches!(caller_id, "host" | "cli" | "cli-control") {
             return true;
         }
-        self.allows(caller_id, topic)
+        self.allows(caller_id, topic) && self.authorize_interface(caller_id, topic).is_ok()
     }
 
     pub fn create_region(

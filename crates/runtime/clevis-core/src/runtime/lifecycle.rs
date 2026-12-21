@@ -160,6 +160,11 @@ impl Runtime {
             } else {
                 request.logical_services.clone()
             },
+            imports: if request.imports.is_empty() {
+                old_generation.imports.clone()
+            } else {
+                request.imports.clone()
+            },
             declared_mount: request.declared_mount.clone(),
             mount: request.mount.clone(),
             interface_hash: request.interface_hash,
@@ -291,6 +296,7 @@ impl Runtime {
             version: generation.version.clone(),
             services: new_services.clone(),
             logical_services,
+            imports: generation.imports.clone(),
             declared_mount,
             mount: new_mount.clone(),
             interface_hash: generation.interface_hash,

@@ -110,12 +110,18 @@ pub fn state_demo(args: &[String]) -> Result<(), String> {
             .iter()
             .map(|service| service.logical_path.clone())
             .collect();
+        let imports: Vec<String> = manifest
+            .imports
+            .iter()
+            .map(|import| import.path.clone())
+            .collect();
         system
             .runtime
             .reload_plugin(ReloadRequest {
                 plugin_id: "plugin-a".into(),
                 services,
                 logical_services,
+                imports,
                 library_path: a_v2.to_string_lossy().into_owned(),
                 config: Vec::new(),
                 version: manifest.plugin.version.clone(),

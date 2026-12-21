@@ -156,7 +156,7 @@ provide /demo/a 1 {
 }
 ~~~
 
-`description` is mandatory for the plugin and for every `import` / `provide` interface; it is carried into control snapshots, the stable IDL IR JSON and generated SDK documentation. Manifest extensions include `priority N`, `concurrency N`, `backend native|process|wasm`, `build cargo|npm|git|local`, `artifact PATH`, optional imports (`import /path 1 optional { ... }`), and method kinds `rpc`, `rpc_async`, `stream`, `subscribe`, `mmap`.
+`description` is mandatory for the plugin and for every `import` / `provide` interface; it is carried into control snapshots, the stable IDL IR JSON and generated SDK documentation. Code generation bakes the plugin description and every interface description into the generated bindings (`PLUGIN_DESCRIPTION`, per-interface `DESCRIPTION`, `INTERFACES` metadata), and the build step records them in `artifact.json`, so an integrator can read capabilities without parsing the manifest. A plugin may only call the interfaces it declared under `import` (plus the interfaces it provides itself); any other call is rejected with `POLICY_DENIED` instead of being routed. Manifest extensions include `priority N`, `concurrency N`, `backend native|process|wasm`, `build cargo|npm|git|local`, `artifact PATH`, optional imports (`import /path 1 optional { ... }`), and method kinds `rpc`, `rpc_async`, `stream`, `subscribe`, `mmap`.
 
 ### 04.2 Generated Bindings & SDKs
 

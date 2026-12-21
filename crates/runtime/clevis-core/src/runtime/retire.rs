@@ -45,6 +45,7 @@ impl Runtime {
             version: previous.version.clone(),
             services: previous_services.clone(),
             logical_services: previous_logical.clone(),
+            imports: previous.imports.clone(),
             declared_mount: previous.declared_mount.clone(),
             mount: previous_mount.clone(),
             interface_hash: previous.interface_hash,

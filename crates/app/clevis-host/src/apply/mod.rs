@@ -524,6 +524,7 @@ pub fn apply_payload(
                 plugin_id: plugin_id.clone(),
                 services: spec.services.clone(),
                 logical_services: spec.logical_services.clone(),
+                imports: spec.imports.clone(),
                 library_path: change.library_abs.to_string_lossy().into_owned(),
                 config: Vec::new(),
                 version: change.manifest.plugin.version.clone(),

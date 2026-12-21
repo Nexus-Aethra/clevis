@@ -11,6 +11,7 @@ impl Runtime {
                 service: requested_service,
             });
         }
+        self.authorize_interface(caller_id, &requested_service)?;
         let lease = self.acquire(&requested_service)?;
         let mut request = request;
         request.service = lease.logical_path.clone();
@@ -30,6 +31,7 @@ impl Runtime {
                 service: requested_service,
             });
         }
+        self.authorize_interface(caller_id, &requested_service)?;
         let lease = self.acquire(&requested_service)?;
         let mut request = request;
         request.service = lease.logical_path.clone();
@@ -135,6 +137,7 @@ impl Runtime {
                 service: requested_service,
             });
         }
+        self.authorize_interface(caller_id, &requested_service)?;
         let lease = self.acquire(&requested_service)?;
         let method = request.method.clone();
         request.service = lease.logical_path.clone();

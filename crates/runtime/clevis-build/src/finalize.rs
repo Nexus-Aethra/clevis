@@ -22,6 +22,11 @@ pub(super) fn finalize_artifact(
         version: manifest.plugin.version.clone(),
         services: manifest.service_paths(),
         logical_services: manifest.service_paths(),
+        imports: manifest
+            .imports
+            .iter()
+            .map(|import| import.path.clone())
+            .collect(),
         declared_mount: manifest.plugin.mount.clone(),
         mount: manifest.plugin.mount.clone(),
         interface_hash: manifest.interface_hash(),
@@ -63,6 +68,8 @@ pub(super) fn finalize_artifact(
         build_command: raw.build_command.clone(),
         git_url: git.map(|item| item.url.clone()),
         git_commit: git.map(|item| item.commit.clone()),
+        description: manifest.plugin.description.clone(),
+        interfaces: artifact_interfaces(manifest),
     };
     let manifest_path = package_dir.join("plugin.clevis");
     let library_path = package_dir.join(&library_name);
@@ -141,4 +148,46 @@ pub(super) fn signature_sources(library: &Path) -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+pub(super) fn artifact_interfaces(manifest: &Manifest) -> Vec<ArtifactInterface> {
+    let mut interfaces = Vec::new();
+    for provide in &manifest.provides {
+        interfaces.push(ArtifactInterface {
+            path: provide.path.clone(),
+            version: provide.version,
+            direction: "provide".into(),
+            description: provide.description.clone(),
+        });
+    }
+    for import in &manifest.imports {
+        interfaces.push(ArtifactInterface {
+            path: import.path.clone(),
+            version: import.version,
+            direction: "import".into(),
+            description: import.description.clone(),
+        });
+    }
+    interfaces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_interfaces_embed_import_and_provide_descriptions() {
+        let manifest = Manifest::parse(
+            "plugin demo 1.0.0\ndescription Demo plugin\n\nimport /up 1 {\n  description Upstream ping\n  ping\n}\n\nprovide /demo 1 {\n  description Demo interface\n  rpc call(bytes) -> bytes\n}\n",
+        )
+        .unwrap();
+        let interfaces = artifact_interfaces(&manifest);
+        assert_eq!(interfaces.len(), 2);
+        assert_eq!(interfaces[0].path, "/demo");
+        assert_eq!(interfaces[0].direction, "provide");
+        assert_eq!(interfaces[0].description, "Demo interface");
+        assert_eq!(interfaces[1].path, "/up");
+        assert_eq!(interfaces[1].direction, "import");
+        assert_eq!(interfaces[1].description, "Upstream ping");
+    }
 }

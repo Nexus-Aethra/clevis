@@ -155,7 +155,7 @@ provide /demo/a 1 {
 }
 ~~~
 
-插件与每个 `import` / `provide` 接口都必须提供 `description`，该字段会进入控制快照、稳定 IDL IR JSON 与 SDK 文档输出，供 Agent 发现与工具选择使用。清单扩展支持 `priority N`、`concurrency N`、`backend native|process|wasm`、`build cargo|npm|git|local`、`artifact PATH`、可选依赖（`import /path 1 optional { ... }`），以及 `rpc`、`rpc_async`、`stream`、`subscribe`、`mmap` 方法类型。
+插件与每个 `import` / `provide` 接口都必须提供 `description`，该字段会进入控制快照、稳定 IDL IR JSON 与 SDK 文档输出，供 Agent 发现与工具选择使用。代码生成会把插件描述与每个接口描述写进产物（`PLUGIN_DESCRIPTION`、接口内 `DESCRIPTION`、`INTERFACES` 元数据），构建阶段还会把它们记录到 `artifact.json`，接入方无需再解析清单即可读到能力描述。插件只能调用自己在 `import` 中声明的接口（以及自己 provide 的接口），其余调用直接以 `POLICY_DENIED` 拒绝，不会被路由。清单扩展支持 `priority N`、`concurrency N`、`backend native|process|wasm`、`build cargo|npm|git|local`、`artifact PATH`、可选依赖（`import /path 1 optional { ... }`），以及 `rpc`、`rpc_async`、`stream`、`subscribe`、`mmap` 方法类型。
 
 ### 04.2 生成绑定与 SDK
 
