@@ -1,0 +1,1413 @@
+{
+  "plugin": "/home/wpp/nexus/clevis/experiments/native-unload/target/release/libclevis_unload_plugin.so",
+  "mode": 3,
+  "size": 1048576,
+  "iterations": 100,
+  "trim": false,
+  "nodelete": false,
+  "rss_delta_kb": 76,
+  "private_dirty_delta_kb": 24,
+  "maps_after": false,
+  "samples": [
+    {
+      "iteration": 0,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2320,
+        "private_dirty_kb": 132,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2376,
+        "private_dirty_kb": 136,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 1,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2380,
+        "private_dirty_kb": 140,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2380,
+        "private_dirty_kb": 140,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 2,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2384,
+        "private_dirty_kb": 144,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2384,
+        "private_dirty_kb": 144,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 3,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2384,
+        "private_dirty_kb": 144,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2388,
+        "private_dirty_kb": 148,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 4,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2388,
+        "private_dirty_kb": 148,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2388,
+        "private_dirty_kb": 148,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 5,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2388,
+        "private_dirty_kb": 148,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2392,
+        "private_dirty_kb": 152,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 6,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2392,
+        "private_dirty_kb": 152,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2392,
+        "private_dirty_kb": 152,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 7,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2392,
+        "private_dirty_kb": 152,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 8,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 9,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 10,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 11,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 12,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 13,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 14,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 15,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 16,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 17,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 18,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 19,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 20,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 21,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 22,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 23,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 24,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 25,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 26,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 27,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 28,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 29,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 30,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 31,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 32,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 33,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 34,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 35,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 36,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 37,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 38,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 39,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 40,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 41,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 42,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 43,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 44,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 45,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 46,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 47,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 48,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 49,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 50,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 51,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 52,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 53,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 54,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 55,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 56,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 57,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 58,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 59,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 60,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 61,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 62,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 63,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 64,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 65,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 66,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 67,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 68,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 69,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 70,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 71,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 72,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 73,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 74,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 75,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 76,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 77,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 78,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 79,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 80,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 81,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 82,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 83,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 84,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 85,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 86,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 87,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 88,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 89,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 90,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 91,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 92,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 93,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 94,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 95,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 96,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 97,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 98,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 99,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 2396,
+        "private_dirty_kb": 156,
+        "maps_contains_plugin": false
+      }
+    }
+  ]
+}

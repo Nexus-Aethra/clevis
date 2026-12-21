@@ -1,0 +1,220 @@
+plugin nexusdb 0.1.0
+mount /system/nexusdb
+state 1
+
+struct HostGetRequest {
+  key: bytes
+}
+
+struct HostGetResponse {
+  found: bool
+  value: bytes
+}
+
+struct HostSetRequest {
+  key: bytes
+  value: bytes
+}
+
+struct HostDeleteRequest {
+  key: bytes
+}
+
+struct PluginRecord {
+  plugin_id: string
+  version: string
+  mount: option<string>
+  manifest_path: string
+  library_path: string
+  enabled: bool
+  auto_load: bool
+}
+
+struct PathRecord {
+  path: string
+  plugin_id: string
+  kind: string
+  version: u32
+}
+
+struct GrantRecord {
+  plugin_id: string
+  services: list<string>
+}
+
+struct ControlLoadRequest {
+}
+
+struct ControlLoadResponse {
+  plugins: list<PluginRecord>
+  paths: list<PathRecord>
+  grants: list<GrantRecord>
+}
+
+struct PluginIdRequest {
+  plugin_id: string
+}
+
+struct ReplacePathsRequest {
+  plugin_id: string
+  paths: list<PathRecord>
+}
+
+struct ReplaceAllPathsRequest {
+  paths: list<PathRecord>
+}
+
+struct ReplaceGrantsRequest {
+  grants: list<GrantRecord>
+}
+
+struct AppendSnapshotRequest {
+  timestamp_ms: u64
+  reason: string
+  payload: bytes
+}
+
+struct AppendSnapshotResponse {
+  seq: u64
+}
+
+struct LatestSnapshotRequest {
+}
+
+struct SnapshotResponse {
+  found: bool
+  seq: u64
+  timestamp_ms: u64
+  reason: string
+  payload: bytes
+}
+
+struct SnapshotMeta {
+  seq: u64
+  timestamp_ms: u64
+  reason: string
+}
+
+struct ListSnapshotsRequest {
+  limit: u32
+}
+
+struct ListSnapshotsResponse {
+  snapshots: list<SnapshotMeta>
+}
+
+struct RecordPutRequest {
+  namespace: string
+  key: string
+  schema_version: u32
+  payload: bytes
+}
+
+struct RecordGetRequest {
+  namespace: string
+  key: string
+}
+
+struct RecordGetResponse {
+  found: bool
+  schema_version: u32
+  payload: bytes
+}
+
+struct RecordDeleteRequest {
+  namespace: string
+  key: string
+}
+
+struct RecordListRequest {
+  namespace: string
+  prefix: string
+}
+
+struct RecordListResponse {
+  keys: list<string>
+}
+
+struct KvGetRequest {
+  namespace: string
+  key: bytes
+}
+
+struct KvGetResponse {
+  found: bool
+  value: bytes
+}
+
+struct KvSetRequest {
+  namespace: string
+  key: bytes
+  value: bytes
+}
+
+struct KvDeleteRequest {
+  namespace: string
+  key: bytes
+}
+
+struct KvListRequest {
+  namespace: string
+  prefix: bytes
+}
+
+struct KvListResponse {
+  keys: list<bytes>
+}
+
+struct FlushRequest {
+}
+
+struct StatsRequest {
+}
+
+struct StatsResponse {
+  plugins: u64
+  paths: u64
+  grants: u64
+  records: u64
+  snapshots: u64
+  state_keys: u64
+  config_keys: u64
+  kv_keys: u64
+}
+
+provide /system/nexusdb/host 1 {
+  rpc get(HostGetRequest) -> HostGetResponse
+  rpc set(HostSetRequest) -> bool
+  rpc delete(HostDeleteRequest) -> bool
+}
+
+provide /system/nexusdb/control 1 {
+  rpc load(ControlLoadRequest) -> ControlLoadResponse
+  rpc put_plugin(PluginRecord) -> bool
+  rpc delete_plugin(PluginIdRequest) -> bool
+  rpc replace_paths(ReplacePathsRequest) -> bool
+  rpc replace_all_paths(ReplaceAllPathsRequest) -> bool
+  rpc replace_grants(ReplaceGrantsRequest) -> bool
+  rpc append_snapshot(AppendSnapshotRequest) -> AppendSnapshotResponse
+  rpc latest_snapshot(LatestSnapshotRequest) -> SnapshotResponse
+  rpc list_snapshots(ListSnapshotsRequest) -> ListSnapshotsResponse
+}
+
+provide /system/nexusdb/record 1 {
+  rpc put(RecordPutRequest) -> bool
+  rpc get(RecordGetRequest) -> RecordGetResponse
+  rpc delete(RecordDeleteRequest) -> bool
+  rpc list(RecordListRequest) -> RecordListResponse
+}
+
+provide /system/nexusdb/kv 1 {
+  rpc get(KvGetRequest) -> KvGetResponse
+  rpc set(KvSetRequest) -> bool
+  rpc delete(KvDeleteRequest) -> bool
+  rpc list(KvListRequest) -> KvListResponse
+}
+
+provide /system/nexusdb/admin 1 {
+  rpc flush(FlushRequest) -> bool
+  rpc stats(StatsRequest) -> StatsResponse
+}

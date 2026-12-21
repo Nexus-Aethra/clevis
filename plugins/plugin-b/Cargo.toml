@@ -1,0 +1,11 @@
+[package]
+name = "clevis-plugin-b"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clevis-plugin-sdk = { path = "../../crates/runtime/clevis-plugin-sdk" }
+clevis-rpc = { path = "../../crates/foundation/clevis-rpc" }

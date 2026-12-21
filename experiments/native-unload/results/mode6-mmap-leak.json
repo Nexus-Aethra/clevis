@@ -1,0 +1,713 @@
+{
+  "plugin": "/home/wpp/nexus/clevis/experiments/native-unload/target/release/libclevis_unload_plugin.so",
+  "mode": 6,
+  "size": 1048576,
+  "iterations": 50,
+  "trim": false,
+  "nodelete": false,
+  "rss_delta_kb": 51228,
+  "private_dirty_delta_kb": 51224,
+  "maps_after": false,
+  "samples": [
+    {
+      "iteration": 0,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 2296,
+        "private_dirty_kb": 128,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 3328,
+        "private_dirty_kb": 1156,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 1,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 3332,
+        "private_dirty_kb": 1160,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 4356,
+        "private_dirty_kb": 2188,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 2,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 4360,
+        "private_dirty_kb": 2188,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 5384,
+        "private_dirty_kb": 3212,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 3,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 5388,
+        "private_dirty_kb": 3216,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 6412,
+        "private_dirty_kb": 4240,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 4,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 6412,
+        "private_dirty_kb": 4240,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 7436,
+        "private_dirty_kb": 5264,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 5,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 7440,
+        "private_dirty_kb": 5268,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 8464,
+        "private_dirty_kb": 6292,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 6,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 8464,
+        "private_dirty_kb": 6292,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 9488,
+        "private_dirty_kb": 7316,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 7,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 9492,
+        "private_dirty_kb": 7320,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 10516,
+        "private_dirty_kb": 8344,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 8,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 10516,
+        "private_dirty_kb": 8344,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 11540,
+        "private_dirty_kb": 9368,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 9,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 11540,
+        "private_dirty_kb": 9368,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 12564,
+        "private_dirty_kb": 10392,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 10,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 12564,
+        "private_dirty_kb": 10392,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 13588,
+        "private_dirty_kb": 11416,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 11,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 13588,
+        "private_dirty_kb": 11416,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 14612,
+        "private_dirty_kb": 12440,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 12,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 14612,
+        "private_dirty_kb": 12440,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 15636,
+        "private_dirty_kb": 13464,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 13,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 15636,
+        "private_dirty_kb": 13464,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 16660,
+        "private_dirty_kb": 14488,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 14,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 16660,
+        "private_dirty_kb": 14488,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 17684,
+        "private_dirty_kb": 15512,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 15,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 17684,
+        "private_dirty_kb": 15512,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 18708,
+        "private_dirty_kb": 16536,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 16,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 18708,
+        "private_dirty_kb": 16536,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 19732,
+        "private_dirty_kb": 17560,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 17,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 19732,
+        "private_dirty_kb": 17560,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 20756,
+        "private_dirty_kb": 18584,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 18,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 20756,
+        "private_dirty_kb": 18584,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 21780,
+        "private_dirty_kb": 19608,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 19,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 21780,
+        "private_dirty_kb": 19608,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 22804,
+        "private_dirty_kb": 20632,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 20,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 22804,
+        "private_dirty_kb": 20632,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 23828,
+        "private_dirty_kb": 21656,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 21,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 23828,
+        "private_dirty_kb": 21656,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 24852,
+        "private_dirty_kb": 22680,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 22,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 24852,
+        "private_dirty_kb": 22680,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 25876,
+        "private_dirty_kb": 23704,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 23,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 25876,
+        "private_dirty_kb": 23704,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 26900,
+        "private_dirty_kb": 24728,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 24,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 26900,
+        "private_dirty_kb": 24728,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 27924,
+        "private_dirty_kb": 25752,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 25,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 27924,
+        "private_dirty_kb": 25752,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 28948,
+        "private_dirty_kb": 26776,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 26,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 28948,
+        "private_dirty_kb": 26776,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 29972,
+        "private_dirty_kb": 27800,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 27,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 29972,
+        "private_dirty_kb": 27800,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 30996,
+        "private_dirty_kb": 28824,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 28,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 30996,
+        "private_dirty_kb": 28824,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 32020,
+        "private_dirty_kb": 29848,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 29,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 32020,
+        "private_dirty_kb": 29848,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 33044,
+        "private_dirty_kb": 30872,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 30,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 33044,
+        "private_dirty_kb": 30872,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 34068,
+        "private_dirty_kb": 31896,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 31,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 34068,
+        "private_dirty_kb": 31896,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 35092,
+        "private_dirty_kb": 32920,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 32,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 35092,
+        "private_dirty_kb": 32920,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 36116,
+        "private_dirty_kb": 33944,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 33,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 36116,
+        "private_dirty_kb": 33944,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 37140,
+        "private_dirty_kb": 34968,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 34,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 37140,
+        "private_dirty_kb": 34968,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 38164,
+        "private_dirty_kb": 35992,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 35,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 38164,
+        "private_dirty_kb": 35992,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 39188,
+        "private_dirty_kb": 37016,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 36,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 39188,
+        "private_dirty_kb": 37016,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 40212,
+        "private_dirty_kb": 38040,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 37,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 40212,
+        "private_dirty_kb": 38040,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 41236,
+        "private_dirty_kb": 39064,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 38,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 41236,
+        "private_dirty_kb": 39064,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 42260,
+        "private_dirty_kb": 40088,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 39,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 42260,
+        "private_dirty_kb": 40088,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 43284,
+        "private_dirty_kb": 41112,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 40,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 43284,
+        "private_dirty_kb": 41112,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 44308,
+        "private_dirty_kb": 42136,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 41,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 44308,
+        "private_dirty_kb": 42136,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 45332,
+        "private_dirty_kb": 43160,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 42,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 45332,
+        "private_dirty_kb": 43160,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 46356,
+        "private_dirty_kb": 44184,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 43,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 46356,
+        "private_dirty_kb": 44184,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 47380,
+        "private_dirty_kb": 45208,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 44,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 47380,
+        "private_dirty_kb": 45208,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 48404,
+        "private_dirty_kb": 46232,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 45,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 48404,
+        "private_dirty_kb": 46232,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 49428,
+        "private_dirty_kb": 47256,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 46,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 49428,
+        "private_dirty_kb": 47256,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 50452,
+        "private_dirty_kb": 48280,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 47,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 50452,
+        "private_dirty_kb": 48280,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 51476,
+        "private_dirty_kb": 49304,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 48,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 51476,
+        "private_dirty_kb": 49304,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 52500,
+        "private_dirty_kb": 50328,
+        "maps_contains_plugin": false
+      }
+    },
+    {
+      "iteration": 49,
+      "run_status": 0,
+      "before": {
+        "rss_kb": 52500,
+        "private_dirty_kb": 50328,
+        "maps_contains_plugin": false
+      },
+      "after": {
+        "rss_kb": 53524,
+        "private_dirty_kb": 51352,
+        "maps_contains_plugin": false
+      }
+    }
+  ]
+}

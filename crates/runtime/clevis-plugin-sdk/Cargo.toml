@@ -1,0 +1,9 @@
+[package]
+name = "clevis-plugin-sdk"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clevis-abi = { path = "../../foundation/clevis-abi" }
+clevis-rpc = { path = "../../foundation/clevis-rpc" }
+bincode = "1.3"

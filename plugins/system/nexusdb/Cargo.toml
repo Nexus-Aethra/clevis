@@ -1,0 +1,15 @@
+[package]
+name = "clevis-system-nexusdb"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clevis-plugin-sdk = { path = "../../../crates/runtime/clevis-plugin-sdk" }
+clevis-rpc = { path = "../../../crates/foundation/clevis-rpc" }
+nexusdb = { package = "NexusDB", git = "https://github.com/Nexus-Aethra/NexusDB", rev = "4615a6e" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

@@ -1,0 +1,25 @@
+plugin plugin-a 0.1.0
+mount /demo/a
+state 1
+
+struct RememberRequest {
+  key: string
+  value: string
+}
+
+struct RememberResponse {
+  key: string
+  value: string
+}
+
+import /demo/b 1 {
+  ping
+}
+
+provide /demo/a 1 {
+  rpc ping(bytes) -> bytes
+  rpc call_b(bytes) -> bytes
+  rpc slow_ping(bytes) -> bytes
+  rpc remember(RememberRequest) -> RememberResponse
+  rpc recall(RememberRequest) -> RememberResponse
+}

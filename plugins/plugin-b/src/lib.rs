@@ -1,0 +1,31 @@
+#[rustfmt::skip]
+#[path = "generated/rpc/mod.rs"]
+mod rpc;
+
+use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
+use clevis_rpc::{RpcError, RpcRequest};
+use rpc::imports::demo_a::Client as AClient;
+use rpc::provides::demo_b;
+
+struct PluginB {
+    host: HostContext,
+}
+
+impl Plugin for PluginB {
+    fn new(host: HostContext, _config: &[u8]) -> Result<Self, RpcError> {
+        Ok(Self { host })
+    }
+
+    fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
+        if request.service == demo_b::PATH && request.method == demo_b::PING {
+            return Ok(b"pong B".to_vec());
+        }
+        if request.service == demo_b::PATH && request.method == demo_b::CALL_A {
+            let reply = AClient::new(&self.host).ping(b"hello from B".to_vec())?;
+            return Ok(format!("B -> A: {}", String::from_utf8_lossy(&reply)).into_bytes());
+        }
+        Err(RpcError::new("NOT_FOUND", "unknown plugin B method"))
+    }
+}
+
+export_plugin!(PluginB);

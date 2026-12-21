@@ -1,0 +1,11 @@
+plugin plugin-b 0.1.0
+mount /demo/b
+
+import /demo/a 1 {
+  ping
+}
+
+provide /demo/b 1 {
+  rpc ping(bytes) -> bytes
+  rpc call_a(bytes) -> bytes
+}

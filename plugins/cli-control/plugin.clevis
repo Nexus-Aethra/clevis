@@ -1,0 +1,22 @@
+plugin cli-control 0.1.0
+mount /system/cli-control
+
+provide /system/cli/grant 1 {
+  rpc grant(bytes) -> bytes
+}
+
+provide /system/cli/revoke 1 {
+  rpc revoke(bytes) -> bytes
+}
+
+provide /system/cli/reload 1 {
+  rpc reload(bytes) -> bytes
+}
+
+provide /system/cli/status 1 {
+  rpc status(bytes) -> bytes
+}
+
+provide /system/cli/snapshot 1 {
+  rpc snapshot(bytes) -> bytes
+}

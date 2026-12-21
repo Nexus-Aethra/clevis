@@ -1,0 +1,21 @@
+[workspace]
+members = [
+  "crates/foundation/clevis-abi",
+  "crates/foundation/clevis-rpc",
+  "crates/foundation/clevis-manifest",
+  "crates/foundation/clevis-codegen",
+  "crates/runtime/clevis-core",
+  "crates/runtime/clevis-plugin-sdk",
+  "crates/app/clevis-host",
+  "crates/app/clevis-cli",
+  "plugins/cli-control",
+  "plugins/plugin-a",
+  "plugins/plugin-b",
+  "plugins/system/nexusdb",
+]
+resolver = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
