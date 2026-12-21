@@ -152,7 +152,7 @@ pub(super) fn install(
                 plugin_id: plugin_id.clone(),
                 services: spec.services.clone(),
                 logical_services: spec.logical_services.clone(),
-                imports: spec.imports.clone(),
+                imports: Some(spec.imports.clone()),
                 library_path: stored_library.to_string_lossy().into_owned(),
                 config: Vec::new(),
                 version: manifest.plugin.version.clone(),

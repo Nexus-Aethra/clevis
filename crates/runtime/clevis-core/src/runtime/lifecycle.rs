@@ -30,6 +30,18 @@ impl Runtime {
         spec: &PluginSpec,
         config: &[u8],
     ) -> Result<Arc<Generation>, CoreError> {
+        self.set_pending_imports(&spec.id, spec.imports.clone());
+        let result = self.load_generation_arc_inner(path, spec, config);
+        self.clear_pending_imports(&spec.id);
+        result
+    }
+
+    fn load_generation_arc_inner(
+        self: &Arc<Self>,
+        path: impl AsRef<Path>,
+        spec: &PluginSpec,
+        config: &[u8],
+    ) -> Result<Arc<Generation>, CoreError> {
         let path = path.as_ref().to_path_buf();
         let backend = BackendKind::parse(&spec.backend)?;
         if !backend.runtime_supported() {
@@ -160,11 +172,10 @@ impl Runtime {
             } else {
                 request.logical_services.clone()
             },
-            imports: if request.imports.is_empty() {
-                old_generation.imports.clone()
-            } else {
-                request.imports.clone()
-            },
+            imports: request
+                .imports
+                .clone()
+                .unwrap_or_else(|| old_generation.imports.clone()),
             declared_mount: request.declared_mount.clone(),
             mount: request.mount.clone(),
             interface_hash: request.interface_hash,

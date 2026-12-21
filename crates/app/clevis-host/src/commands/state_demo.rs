@@ -121,7 +121,7 @@ pub fn state_demo(args: &[String]) -> Result<(), String> {
                 plugin_id: "plugin-a".into(),
                 services,
                 logical_services,
-                imports,
+                imports: Some(imports),
                 library_path: a_v2.to_string_lossy().into_owned(),
                 config: Vec::new(),
                 version: manifest.plugin.version.clone(),

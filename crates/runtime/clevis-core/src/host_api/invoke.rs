@@ -106,14 +106,7 @@ pub(super) unsafe extern "C" fn host_status(
     response_call(response_ptr, response_cap, response_len, || {
         let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
         let runtime = upgrade_runtime(ctx)?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/status")
-            && !runtime.allows(&ctx.caller_id, "/system/cli/snapshot")
-        {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/status".into(),
-            });
-        }
+        runtime.authorize_control_read(&ctx.caller_id)?;
         let status = runtime.status()?;
         bincode::serialize(&status).map_err(CoreError::from)
     })

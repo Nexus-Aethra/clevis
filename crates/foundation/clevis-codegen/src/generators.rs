@@ -733,6 +733,22 @@ fn generate_c(ir: &IdlIr, mode: &str, package: &str) -> Vec<(String, String)> {
     }
     if mode == "client" || mode == "both" {
         for import in &ir.imports {
+            let macro_name = format!(
+                "CLEVIS_IMPORT_{}",
+                import
+                    .path
+                    .to_uppercase()
+                    .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+                    .trim_matches('_')
+            );
+            header.push_str(&format!("#define {macro_name} {:?}\n", import.path));
+            header.push_str(&format!(
+                "#define {macro_name}_DESCRIPTION {:?}\n",
+                import.description
+            ));
+        }
+        header.push('\n');
+        for import in &ir.imports {
             for method in &import.methods {
                 header.push_str(&format!(
                     "int clevis_client_{}_{}(clevis_transport_call call, void *ctx, const uint8_t *payload, size_t payload_len, uint8_t *reply, size_t reply_cap, size_t *reply_len);\n",

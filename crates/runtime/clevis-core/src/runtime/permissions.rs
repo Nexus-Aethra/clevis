@@ -18,6 +18,7 @@ impl Runtime {
             plugin_mounts: ArcSwap::from_pointee(HashMap::new()),
             state_store: None,
             plugins: Mutex::new(HashMap::new()),
+            pending_imports: Mutex::new(HashMap::new()),
             retired: Mutex::new(Vec::new()),
             next_generation: AtomicU64::new(1),
             retire_delay,
@@ -126,88 +127,152 @@ impl Runtime {
 }
 
 impl Runtime {
-    /// Interfaces the caller declared in its manifest import blocks.
-    /// None means the caller is not a plugin (host, cli or unknown identity).
-    pub fn declared_imports(&self, plugin_id: &str) -> Option<Vec<String>> {
-        self.plugins.lock().ok().and_then(|plugins| {
-            plugins
-                .get(plugin_id)
-                .map(|meta| meta.current.imports.clone())
-        })
+    /// Registers the imports of a plugin that is still loading, so calls made
+    /// from its create path are checked against the manifest like any other.
+    pub(super) fn set_pending_imports(&self, plugin_id: &str, imports: Vec<String>) {
+        let mut pending = self
+            .pending_imports
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        pending.insert(plugin_id.to_string(), imports);
     }
 
-    /// Fail-closed guard for every interface call: a plugin may only reach the
-    /// interfaces it declared as imports, plus the interfaces it provides
-    /// itself. Anything else is rejected instead of being routed.
+    pub(super) fn clear_pending_imports(&self, plugin_id: &str) {
+        let mut pending = self
+            .pending_imports
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        pending.remove(plugin_id);
+    }
+
+    /// Interfaces the caller declared in its manifest import blocks.
+    /// Loaded, loading and draining plugins all answer from their manifest;
+    /// `None` means the caller is not a plugin identity at all.
+    pub fn declared_imports(&self, plugin_id: &str) -> Option<Vec<String>> {
+        {
+            let plugins = self
+                .plugins
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(meta) = plugins.get(plugin_id) {
+                return Some(meta.current.imports.clone());
+            }
+        }
+        {
+            let pending = self
+                .pending_imports
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(imports) = pending.get(plugin_id) {
+                return Some(imports.clone());
+            }
+        }
+        let retired = self
+            .retired
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        retired
+            .iter()
+            .rev()
+            .find(|generation| generation.plugin_id == plugin_id)
+            .map(|generation| generation.imports.clone())
+    }
+
+    /// Fail-closed guard for every interface call. A plugin may only call an
+    /// interface it declared in its manifest imports (or one it provides
+    /// itself). The decision is made on the resolved interface identity, so a
+    /// remounted interface stays reachable through its effective path, and an
+    /// unknown caller is rejected instead of being trusted.
     pub fn authorize_interface(&self, caller_id: &str, service: &str) -> Result<(), CoreError> {
+        let Some(normalized) = clevis_manifest::normalize_path(service) else {
+            return Err(CoreError::Policy(format!(
+                "caller {caller_id} requested an invalid interface path: {service}"
+            )));
+        };
         let Some(imports) = self.declared_imports(caller_id) else {
+            // Not a plugin identity: the host and CLI impersonate callers for
+            // administration and tests, and their access stays governed by the
+            // permission store because a plugin cannot choose its caller id.
             return Ok(());
         };
-        if clevis_manifest::normalize_path(service).is_none() {
+        if let Some((owner, logical)) = self.resolve_interface_owner(&normalized) {
+            if owner == caller_id || import_covers(&imports, &logical) {
+                return Ok(());
+            }
             return Err(CoreError::Policy(format!(
-                "plugin {caller_id} requested an invalid interface path: {service}"
+                "plugin {caller_id} called {normalized} ({logical}), which is missing from its manifest imports"
             )));
         }
-        let own = self
-            .plugins
+        // Nothing is routed yet: keep the declared-name check so a missing
+        // provider still surfaces as NOT_FOUND from the router.
+        if import_covers(&imports, &normalized) || self.own_covers(caller_id, &normalized) {
+            return Ok(());
+        }
+        Err(CoreError::Policy(format!(
+            "plugin {caller_id} called {normalized}, which is missing from its manifest imports"
+        )))
+    }
+
+    /// Provided interfaces of the caller, matched on path segment boundaries.
+    fn own_covers(&self, caller_id: &str, service: &str) -> bool {
+        self.plugins
             .lock()
-            .ok()
-            .and_then(|plugins| plugins.get(caller_id).cloned())
+            .unwrap_or_else(|error| error.into_inner())
+            .get(caller_id)
             .map(|meta| {
                 meta.services
                     .iter()
                     .chain(meta.logical_services.iter())
-                    .cloned()
-                    .collect::<Vec<String>>()
+                    .any(|own| {
+                        clevis_manifest::normalize_path(own)
+                            .map(|own| clevis_manifest::is_path_within(&own, service))
+                            .unwrap_or(false)
+                    })
             })
-            .unwrap_or_default();
-        if interface_declared(&imports, &own, service) {
-            return Ok(());
-        }
-        // A remounted interface is reachable through its effective path as well.
-        // Resolve the requested route to its logical interface name so the
-        // manifest declaration, not the deployment path, decides access.
-        if let Some(logical) = self.route_logical_path(service) {
-            if interface_declared(&imports, &own, &logical) {
-                return Ok(());
-            }
-        }
-        Err(CoreError::Policy(format!(
-            "plugin {caller_id} called {service}, which is missing from its manifest imports"
-        )))
+            .unwrap_or(false)
     }
 
-    /// Logical interface name behind a routed path, used to accept the
-    /// effective mount path of an interface the caller did declare.
-    fn route_logical_path(&self, service: &str) -> Option<String> {
-        let normalized = clevis_manifest::normalize_path(service)?;
+    /// Accepting provider and logical interface name behind a routed path.
+    fn resolve_interface_owner(&self, service: &str) -> Option<(String, String)> {
         let snapshot = self.current.load_full();
-        for routes in [&snapshot.routes, &snapshot.logical_routes] {
-            if let Some(logical) = routes
-                .get(&normalized)
-                .and_then(|targets| targets.first())
-                .map(|target| target.logical_path.clone())
-            {
-                return Some(logical);
+        for routes in [&snapshot.logical_routes, &snapshot.routes] {
+            if let Some(target) = routes.get(service).and_then(|targets| {
+                targets
+                    .iter()
+                    .find(|target| target.generation.state() == GenerationState::Accepting)
+            }) {
+                return Some((
+                    target.generation.plugin_id.clone(),
+                    target.logical_path.clone(),
+                ));
             }
         }
         None
     }
 }
 
-/// A call is declared when the requested interface is covered by a declared
-/// import or by one of the caller's own provided interfaces. Coverage follows
-/// path segment boundaries, so /demo/b covers /demo/b/x but never /demo/b2.
+fn import_covers(imports: &[String], service: &str) -> bool {
+    imports.iter().any(|import| {
+        clevis_manifest::normalize_path(import)
+            .map(|import| clevis_manifest::is_path_within(&import, service))
+            .unwrap_or(false)
+    })
+}
+
+/// A call is declared when the resolved interface is covered by a declared
+/// import. Coverage follows path segment boundaries, so /demo/b covers
+/// /demo/b/x but never /demo/b2.
+#[cfg(test)]
 pub(crate) fn interface_declared(imports: &[String], own: &[String], service: &str) -> bool {
     let Some(normalized) = clevis_manifest::normalize_path(service) else {
         return false;
     };
-    let covers = |path: &str| {
-        clevis_manifest::normalize_path(path)
-            .map(|path| clevis_manifest::is_path_within(&path, &normalized))
-            .unwrap_or(false)
-    };
-    imports.iter().any(|import| covers(import)) || own.iter().any(|own| covers(own))
+    import_covers(imports, &normalized)
+        || own.iter().any(|own| {
+            clevis_manifest::normalize_path(own)
+                .map(|own| clevis_manifest::is_path_within(&own, &normalized))
+                .unwrap_or(false)
+        })
 }
 
 #[cfg(test)]
@@ -236,5 +301,21 @@ mod tests {
         assert!(!interface_declared(&[], &own, "/demo/c"));
         assert!(!interface_declared(&[], &[], "/demo/a"));
         assert!(!interface_declared(&imports, &own, "/system/nexusdb/kv"));
+    }
+}
+
+impl Runtime {
+    /// Control-plane reads are interface calls of the cli-control plugin, so
+    /// they follow the same declaration check as any other interface call.
+    pub fn authorize_control_read(&self, caller_id: &str) -> Result<(), CoreError> {
+        for path in ["/system/cli/status", "/system/cli/snapshot"] {
+            if self.allows(caller_id, path) {
+                return self.authorize_interface(caller_id, path);
+            }
+        }
+        Err(CoreError::PermissionDenied {
+            caller: caller_id.to_string(),
+            service: "/system/cli/status".into(),
+        })
     }
 }

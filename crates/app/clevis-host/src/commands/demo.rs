@@ -111,7 +111,7 @@ fn reload_request(manifest: &Manifest, library_path: String, config: Vec<u8>) ->
         plugin_id: spec.id.clone(),
         services: spec.services,
         logical_services: spec.logical_services,
-        imports: spec.imports,
+        imports: Some(spec.imports),
         library_path,
         config,
         version: spec.version,

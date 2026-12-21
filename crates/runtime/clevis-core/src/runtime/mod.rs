@@ -328,6 +328,9 @@ pub struct Runtime {
     plugin_mounts: ArcSwap<HashMap<String, String>>,
     pub(crate) state_store: Option<Arc<dyn StateStore>>,
     plugins: Mutex<HashMap<String, PluginMeta>>,
+    /// Imports of plugins that are still loading, so their create path is
+    /// governed by the same declaration check as loaded plugins.
+    pending_imports: Mutex<HashMap<String, Vec<String>>>,
     retired: Mutex<Vec<Arc<Generation>>>,
     next_generation: AtomicU64,
     retire_delay: Duration,

@@ -131,11 +131,13 @@ impl Plugin for CliControl {
                         plugin_id: manifest.plugin.id.clone(),
                         services,
                         logical_services,
-                        imports: manifest
-                            .imports
-                            .iter()
-                            .map(|item| item.path.clone())
-                            .collect(),
+                        imports: Some(
+                            manifest
+                                .imports
+                                .iter()
+                                .map(|item| item.path.clone())
+                                .collect(),
+                        ),
                         library_path: request.library_path,
                         config: Vec::new(),
                         version: manifest.plugin.version.clone(),

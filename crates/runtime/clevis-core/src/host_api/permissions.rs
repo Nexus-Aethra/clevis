@@ -54,14 +54,7 @@ pub(super) unsafe extern "C" fn host_permissions(
     response_call(response_ptr, response_cap, response_len, || {
         let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
         let runtime = upgrade_runtime(ctx)?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/snapshot")
-            && !runtime.allows(&ctx.caller_id, "/system/cli/status")
-        {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/snapshot".into(),
-            });
-        }
+        runtime.authorize_control_read(&ctx.caller_id)?;
         let permissions = runtime.permissions();
         bincode::serialize(&permissions).map_err(CoreError::from)
     })
@@ -79,14 +72,7 @@ pub(super) unsafe extern "C" fn host_plugin_mounts(
     response_call(response_ptr, response_cap, response_len, || {
         let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
         let runtime = upgrade_runtime(ctx)?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/snapshot")
-            && !runtime.allows(&ctx.caller_id, "/system/cli/status")
-        {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/snapshot".into(),
-            });
-        }
+        runtime.authorize_control_read(&ctx.caller_id)?;
         let mounts = runtime.plugin_mounts();
         bincode::serialize(&mounts).map_err(CoreError::from)
     })

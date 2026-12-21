@@ -328,3 +328,18 @@ fn requires_plugin_and_interface_descriptions() {
     assert_eq!(quoted.plugin.description, "Quoted plugin description");
     assert_eq!(quoted.provides[0].description, "Interface description");
 }
+
+#[test]
+fn rejects_control_characters_in_descriptions() {
+    let error = Manifest::parse(
+        "plugin demo 1.0\ndescription Demo\u{7}plugin\nprovide /demo 1 {\n  description Demo interface\n  rpc ping(bytes) -> bytes\n}\n",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("control characters"), "{error}");
+
+    let error = Manifest::parse(
+        "plugin demo 1.0\ndescription Demo plugin\nimport /up 1 {\n  description Up\u{1b}stream\n  ping\n}\n",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("control characters"), "{error}");
+}

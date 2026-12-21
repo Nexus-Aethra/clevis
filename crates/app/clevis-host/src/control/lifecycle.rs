@@ -166,7 +166,7 @@ pub(crate) fn reload_plugin_record(
         plugin_id: plugin_id.to_string(),
         services: spec.services.clone(),
         logical_services: spec.logical_services.clone(),
-        imports: spec.imports.clone(),
+        imports: Some(spec.imports.clone()),
         library_path: library_abs.to_string_lossy().into_owned(),
         config: config_override.clone().unwrap_or_default(),
         version: manifest.plugin.version.clone(),

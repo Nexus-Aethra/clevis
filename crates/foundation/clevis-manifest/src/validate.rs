@@ -10,6 +10,7 @@ impl Manifest {
                 message: "plugin description is required".into(),
             });
         }
+        reject_control_characters("plugin", &self.plugin.description, line)?;
         if self.plugin.id.trim().is_empty() {
             return Err(ManifestError::Invalid {
                 line,
@@ -106,6 +107,11 @@ impl Manifest {
                     message: format!("provide {}: description is required", service.path),
                 });
             }
+            reject_control_characters(
+                &format!("provide {}", service.path),
+                &service.description,
+                line,
+            )?;
             if !provided.insert(service.path.clone()) {
                 return Err(ManifestError::Invalid {
                     line,
@@ -143,6 +149,11 @@ impl Manifest {
                     message: format!("import {}: description is required", import.path),
                 });
             }
+            reject_control_characters(
+                &format!("import {}", import.path),
+                &import.description,
+                line,
+            )?;
             let mut methods = HashSet::new();
             for method in &import.method_specs {
                 if !is_identifier(&method.name) {
@@ -165,4 +176,16 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// Descriptions are embedded verbatim into generated code for several target
+/// languages, so control characters would produce unbalanced literals.
+fn reject_control_characters(label: &str, value: &str, line: usize) -> Result<(), ManifestError> {
+    if value.chars().any(|ch| ch.is_control()) {
+        return Err(ManifestError::Invalid {
+            line,
+            message: format!("{label}: description must not contain control characters"),
+        });
+    }
+    Ok(())
 }

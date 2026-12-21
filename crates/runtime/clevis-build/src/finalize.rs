@@ -78,9 +78,20 @@ pub(super) fn finalize_artifact(
             .ok()
             .and_then(|text| serde_json::from_str::<ArtifactProvenance>(&text).ok());
         if existing
+            .as_ref()
             .map(|item| item.artifact_hash == artifact_hash)
             .unwrap_or(false)
         {
+            // Descriptions do not change the artifact hash, so a cache hit must
+            // still refresh the metadata that was baked into the package.
+            let target = package_dir.join("artifact.json");
+            let encoded = serde_json::to_vec_pretty(&provenance).map_err(|e| e.to_string())?;
+            let stale = fs::read(&target)
+                .map(|current| current != encoded)
+                .unwrap_or(true);
+            if stale {
+                fs::write(&target, &encoded).map_err(|e| e.to_string())?;
+            }
             return Ok(BuiltArtifact {
                 plugin_id: manifest.plugin.id.clone(),
                 version: manifest.plugin.version.clone(),

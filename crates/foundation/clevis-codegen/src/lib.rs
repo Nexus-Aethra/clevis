@@ -444,6 +444,10 @@ provide /demo 1 {
         assert!(c.files.iter().any(
             |file| String::from_utf8_lossy(&file.content).contains("CLEVIS_PLUGIN_DESCRIPTION")
         ));
+        assert!(c.files.iter().any(|file| {
+            let text = String::from_utf8_lossy(&file.content);
+            text.contains("CLEVIS_IMPORT_UPSTREAM")
+        }));
         let ts = generate_sdk(&manifest, "typescript", "both", None, "in-process").unwrap();
         assert!(
             String::from_utf8_lossy(&ts.files[0].content).contains("export interface EchoRequest")
