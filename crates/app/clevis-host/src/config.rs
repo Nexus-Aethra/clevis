@@ -1,3 +1,4 @@
+use clevis_trust::TrustMode;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -9,6 +10,12 @@ pub struct HostConfig {
     pub data_dir: PathBuf,
     pub control_socket: PathBuf,
     pub db_shards: usize,
+    pub trust_policy: TrustMode,
+    pub trusted_keys: Option<PathBuf>,
+    pub retire_delay_ms: u64,
+    pub drain_timeout_ms: u64,
+    pub default_concurrency: usize,
+    pub source_path: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -20,6 +27,11 @@ impl HostConfig {
         let mut data_dir_flag: Option<PathBuf> = None;
         let mut control_socket_flag: Option<PathBuf> = None;
         let mut db_shards_flag: Option<usize> = None;
+        let mut trust_policy_flag: Option<String> = None;
+        let mut trusted_keys_flag: Option<PathBuf> = None;
+        let mut retire_delay_flag: Option<u64> = None;
+        let mut drain_timeout_flag: Option<u64> = None;
+        let mut default_concurrency_flag: Option<usize> = None;
         let mut leftover = Vec::new();
 
         let mut index = 0;
@@ -54,6 +66,38 @@ impl HostConfig {
                     let raw = args.get(index).ok_or("--db-shards requires a value")?;
                     db_shards_flag = Some(parse_shards(raw)?);
                 }
+                "--trust-policy" => {
+                    index += 1;
+                    let raw = args.get(index).ok_or("--trust-policy requires a value")?;
+                    trust_policy_flag = Some(TrustMode::parse(raw)?.as_str().to_string());
+                }
+                "--trusted-keys" => {
+                    index += 1;
+                    trusted_keys_flag = Some(PathBuf::from(
+                        args.get(index).ok_or("--trusted-keys requires a path")?,
+                    ));
+                }
+                "--retire-delay-ms" => {
+                    index += 1;
+                    let raw = args
+                        .get(index)
+                        .ok_or("--retire-delay-ms requires a value")?;
+                    retire_delay_flag = Some(parse_u64(raw, "retire_delay_ms")?);
+                }
+                "--drain-timeout-ms" => {
+                    index += 1;
+                    let raw = args
+                        .get(index)
+                        .ok_or("--drain-timeout-ms requires a value")?;
+                    drain_timeout_flag = Some(parse_u64(raw, "drain_timeout_ms")?);
+                }
+                "--default-concurrency" => {
+                    index += 1;
+                    let raw = args
+                        .get(index)
+                        .ok_or("--default-concurrency requires a value")?;
+                    default_concurrency_flag = Some(parse_concurrency(raw, "default_concurrency")?);
+                }
                 other => leftover.push(other.to_string()),
             }
             index += 1;
@@ -82,14 +126,9 @@ impl HostConfig {
                     return Err(format!("config file not found: {}", path.display()));
                 }
             } else {
-                let text = fs::read_to_string(path)
-                    .map_err(|error| format!("read config {}: {error}", path.display()))?;
-                file_values = parse_config_text(&text)?;
-                if let Some(parent) = path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        base_dir = parent.to_path_buf();
-                    }
-                }
+                let (values, base) = load_file_values(path)?;
+                file_values = values;
+                base_dir = base;
             }
         }
 
@@ -137,16 +176,162 @@ impl HostConfig {
             1
         };
 
+        let trust_policy = if let Some(value) = trust_policy_flag {
+            TrustMode::parse(&value)?
+        } else if let Some(value) = file_values.get("trust_policy") {
+            let (raw, _) = expand_value(value, "trust_policy")?;
+            TrustMode::parse(&raw)?
+        } else if let Some(value) = env::var("CLEVIS_TRUST_POLICY")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            TrustMode::parse(&value)?
+        } else {
+            TrustMode::Permissive
+        };
+
+        let trusted_keys = if let Some(path) = trusted_keys_flag {
+            Some(path)
+        } else if let Some(value) = file_values.get("trusted_keys") {
+            Some(resolve_config_value(value, &base_dir, "trusted_keys")?)
+        } else if let Some(value) = env::var("CLEVIS_TRUSTED_KEYS")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            Some(PathBuf::from(value))
+        } else {
+            None
+        };
+
+        let retire_delay_ms = if let Some(value) = retire_delay_flag {
+            value
+        } else if let Some(value) = file_values.get("retire_delay_ms") {
+            let (raw, _) = expand_value(value, "retire_delay_ms")?;
+            parse_u64(&raw, "retire_delay_ms")?
+        } else if let Some(value) = env::var("CLEVIS_RETIRE_DELAY_MS")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            parse_u64(&value, "retire_delay_ms")?
+        } else {
+            10_000
+        };
+
+        let drain_timeout_ms = if let Some(value) = drain_timeout_flag {
+            value
+        } else if let Some(value) = file_values.get("drain_timeout_ms") {
+            let (raw, _) = expand_value(value, "drain_timeout_ms")?;
+            parse_u64(&raw, "drain_timeout_ms")?
+        } else if let Some(value) = env::var("CLEVIS_DRAIN_TIMEOUT_MS")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            parse_u64(&value, "drain_timeout_ms")?
+        } else {
+            5_000
+        };
+
+        let default_concurrency = if let Some(value) = default_concurrency_flag {
+            value
+        } else if let Some(value) = file_values.get("default_concurrency") {
+            let (raw, _) = expand_value(value, "default_concurrency")?;
+            parse_concurrency(&raw, "default_concurrency")?
+        } else if let Some(value) = env::var("CLEVIS_DEFAULT_CONCURRENCY")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            parse_concurrency(&value, "default_concurrency")?
+        } else {
+            1
+        };
+
         Ok((
             Self {
                 plugin_dir,
                 data_dir,
                 control_socket,
                 db_shards,
+                trust_policy,
+                trusted_keys,
+                retire_delay_ms,
+                drain_timeout_ms,
+                default_concurrency,
+                source_path: config_path,
             },
             leftover,
         ))
     }
+
+    /// Re-reads the bootstrap config file and applies mutable settings. Paths,
+    /// shard count and socket location are immutable for a running host.
+    pub fn reload_mutable(&self) -> Result<Self, String> {
+        let Some(path) = &self.source_path else {
+            return Err("host has no config file to reload".into());
+        };
+        let (values, base_dir) = load_file_values(path)?;
+        let plugin_dir = match values.get("plugin_dir") {
+            Some(value) => resolve_config_value(value, &base_dir, "plugin_dir")?,
+            None => base_dir.join("plugins"),
+        };
+        let data_dir = match values.get("data_dir") {
+            Some(value) => resolve_config_value(value, &base_dir, "data_dir")?,
+            None => base_dir.join(".clevis-data"),
+        };
+        let control_socket = match values.get("control_socket") {
+            Some(value) => resolve_config_value(value, &base_dir, "control_socket")?,
+            None => base_dir.join(".clevis-control.sock"),
+        };
+        let db_shards = match values.get("db_shards") {
+            Some(value) => {
+                let (raw, _) = expand_value(value, "db_shards")?;
+                parse_shards(&raw)?
+            }
+            None => 1,
+        };
+        if plugin_dir != self.plugin_dir
+            || data_dir != self.data_dir
+            || control_socket != self.control_socket
+            || db_shards != self.db_shards
+        {
+            return Err(
+                "plugin_dir, data_dir, control_socket and db_shards are immutable at runtime"
+                    .into(),
+            );
+        }
+        let mut next = self.clone();
+        if let Some(value) = values.get("trust_policy") {
+            let (raw, _) = expand_value(value, "trust_policy")?;
+            next.trust_policy = TrustMode::parse(&raw)?;
+        }
+        if let Some(value) = values.get("trusted_keys") {
+            next.trusted_keys = Some(resolve_config_value(value, &base_dir, "trusted_keys")?);
+        }
+        if let Some(value) = values.get("retire_delay_ms") {
+            let (raw, _) = expand_value(value, "retire_delay_ms")?;
+            next.retire_delay_ms = parse_u64(&raw, "retire_delay_ms")?;
+        }
+        if let Some(value) = values.get("drain_timeout_ms") {
+            let (raw, _) = expand_value(value, "drain_timeout_ms")?;
+            next.drain_timeout_ms = parse_u64(&raw, "drain_timeout_ms")?;
+        }
+        if let Some(value) = values.get("default_concurrency") {
+            let (raw, _) = expand_value(value, "default_concurrency")?;
+            next.default_concurrency = parse_concurrency(&raw, "default_concurrency")?;
+        }
+        Ok(next)
+    }
+}
+
+fn load_file_values(path: &Path) -> Result<(HashMap<String, String>, PathBuf), String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("read config {}: {error}", path.display()))?;
+    let values = parse_config_text(&text)?;
+    let base_dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    Ok((values, base_dir))
 }
 
 fn parse_config_text(text: &str) -> Result<HashMap<String, String>, String> {
@@ -165,7 +350,15 @@ fn parse_config_text(text: &str) -> Result<HashMap<String, String>, String> {
         }
         if !matches!(
             key,
-            "plugin_dir" | "data_dir" | "control_socket" | "db_shards"
+            "plugin_dir"
+                | "data_dir"
+                | "control_socket"
+                | "db_shards"
+                | "trust_policy"
+                | "trusted_keys"
+                | "retire_delay_ms"
+                | "drain_timeout_ms"
+                | "default_concurrency"
         ) {
             return Err(format!("config line {line_no}: unknown key {key}"));
         }
@@ -236,10 +429,27 @@ fn parse_shards(raw: &str) -> Result<usize, String> {
     Ok(shards)
 }
 
+fn parse_u64(raw: &str, key: &str) -> Result<u64, String> {
+    raw.trim()
+        .parse()
+        .map_err(|_| format!("invalid {key}: {raw}"))
+}
+
+fn parse_concurrency(raw: &str, key: &str) -> Result<usize, String> {
+    let value: usize = raw
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid {key}: {raw}"))?;
+    if value == 0 || value > 256 {
+        return Err(format!("{key} must be between 1 and 256"));
+    }
+    Ok(value)
+}
+
 fn strip_quotes(value: &str) -> &str {
     if value.len() >= 2
         && ((value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with("'") && value.ends_with("'")))
+            || (value.starts_with('\'') && value.ends_with('\'')))
     {
         &value[1..value.len() - 1]
     } else {
@@ -271,9 +481,7 @@ mod tests {
         let config_path = dir.join("clevis.conf");
         fs::write(
             &config_path,
-            "plugin_dir ./plugins
-data_dir ${CLEVIS_TEST_DATA_DIR}
-",
+            "plugin_dir ./plugins\ndata_dir ${CLEVIS_TEST_DATA_DIR}\ntrust_policy strict\nretire_delay_ms 2500\n",
         )
         .unwrap();
         let var_name = "CLEVIS_TEST_DATA_DIR";
@@ -286,6 +494,8 @@ data_dir ${CLEVIS_TEST_DATA_DIR}
         assert!(leftover.is_empty());
         assert_eq!(config.plugin_dir, dir.join("./plugins"));
         assert_eq!(config.data_dir, PathBuf::from("/tmp/clevis-test-data"));
+        assert_eq!(config.trust_policy, TrustMode::Strict);
+        assert_eq!(config.retire_delay_ms, 2500);
         env::remove_var(var_name);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -294,18 +504,40 @@ data_dir ${CLEVIS_TEST_DATA_DIR}
     fn missing_env_reference_errors() {
         let dir = temp_dir();
         let config_path = dir.join("clevis.conf");
-        fs::write(
-            &config_path,
-            "data_dir ${CLEVIS_MISSING_VAR_XYZ}
-",
-        )
-        .unwrap();
+        fs::write(&config_path, "data_dir ${CLEVIS_MISSING_VAR_XYZ}\n").unwrap();
         let args = vec![
             "--config".to_string(),
             config_path.to_string_lossy().into_owned(),
         ];
         let error = HostConfig::resolve(&args).unwrap_err();
         assert!(error.contains("CLEVIS_MISSING_VAR_XYZ"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_updates_mutable_and_rejects_immutable_changes() {
+        let dir = temp_dir();
+        let config_path = dir.join("clevis.conf");
+        fs::write(
+            &config_path,
+            "plugin_dir ./plugins\ntrust_policy permissive\n",
+        )
+        .unwrap();
+        let args = vec![
+            "--config".to_string(),
+            config_path.to_string_lossy().into_owned(),
+        ];
+        let (config, _) = HostConfig::resolve(&args).unwrap();
+        fs::write(
+            &config_path,
+            "plugin_dir ./plugins\ntrust_policy strict\ndrain_timeout_ms 1234\n",
+        )
+        .unwrap();
+        let reloaded = config.reload_mutable().unwrap();
+        assert_eq!(reloaded.trust_policy, TrustMode::Strict);
+        assert_eq!(reloaded.drain_timeout_ms, 1234);
+        fs::write(&config_path, "plugin_dir ./other\n").unwrap();
+        assert!(config.reload_mutable().unwrap_err().contains("immutable"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

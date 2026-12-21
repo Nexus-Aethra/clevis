@@ -91,18 +91,42 @@ pub fn state_demo(args: &[String]) -> Result<(), String> {
         let manifest_path = system
             .manifest_path_for("plugin-a")
             .ok_or("missing plugin-a manifest path")?;
-        let services = system
+        let manifest = system
             .manifests
             .get("plugin-a")
-            .ok_or("missing plugin-a manifest")?
-            .service_paths();
+            .cloned()
+            .ok_or("missing plugin-a manifest")?;
+        let record = system
+            .plugins
+            .get("plugin-a")
+            .cloned()
+            .ok_or("missing plugin-a record")?;
+        let effective = manifest.effective_services(record.mount.as_deref());
+        let services: Vec<String> = effective
+            .iter()
+            .map(|service| service.effective_path.clone())
+            .collect();
+        let logical_services: Vec<String> = effective
+            .iter()
+            .map(|service| service.logical_path.clone())
+            .collect();
         system
             .runtime
             .reload_plugin(ReloadRequest {
                 plugin_id: "plugin-a".into(),
                 services,
+                logical_services,
                 library_path: a_v2.to_string_lossy().into_owned(),
                 config: Vec::new(),
+                version: manifest.plugin.version.clone(),
+                declared_mount: manifest.plugin.mount.clone(),
+                mount: record.mount.clone(),
+                interface_hash: manifest.interface_hash(),
+                state_schema: manifest.plugin.state_schema,
+                priority: manifest.plugin.priority,
+                concurrency: manifest.plugin.concurrency,
+                system: false,
+                backend: manifest.plugin.backend.clone(),
             })
             .map_err(|error| error.to_string())?;
         system.record_reload(
@@ -225,7 +249,7 @@ pub fn state_demo(args: &[String]) -> Result<(), String> {
         {
             return Err("plugin-a missing from control plane".into());
         }
-        if !control.paths.iter().any(|path| path.path == "/demo/a") {
+        if !control.paths.iter().any(|path| path.path == service_a) {
             return Err("plugin-a path missing from control plane".into());
         }
         if !control

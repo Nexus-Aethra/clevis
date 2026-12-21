@@ -2,6 +2,7 @@ mod adapter;
 mod apply;
 mod commands;
 mod config;
+mod control;
 mod rpc_util;
 mod system;
 
@@ -21,6 +22,7 @@ fn run() -> Result<(), String> {
         println!("  clevis-host demo --a LIB_A --b LIB_B [--a-manifest FILE] [--b-manifest FILE]");
         println!("  clevis-host reload-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");
         println!("  clevis-host retire-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");
+        println!("  clevis-host bench --a LIB_A --b LIB_B");
         return Ok(());
     }
     match args[0].as_str() {
@@ -28,6 +30,7 @@ fn run() -> Result<(), String> {
         "reload-demo" => commands::reload_demo(&args[1..]),
         "retire-demo" => commands::retire_demo(&args[1..]),
         "state-demo" => commands::state_demo(&args[1..]),
+        "bench" => commands::bench(&args[1..]),
         "serve" => commands::serve(&args[1..]),
         other => Err(format!("unknown command: {other}")),
     }

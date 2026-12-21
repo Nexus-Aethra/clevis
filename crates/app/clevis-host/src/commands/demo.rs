@@ -1,9 +1,9 @@
 use clevis_core::{PermissionStore, PluginSpec, Runtime};
 use clevis_manifest::Manifest;
-use clevis_rpc::ReloadRequest;
+use clevis_rpc::{ReloadRequest, RpcRequest, RPC_VERSION};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::rpc_util::invoke;
 
@@ -14,6 +14,7 @@ struct DemoConfig {
     manifest_a: PathBuf,
     manifest_b: PathBuf,
     plugin_a_v2: Option<PathBuf>,
+    iterations: usize,
 }
 
 fn parse_demo_args(args: &[String]) -> Result<DemoConfig, String> {
@@ -23,6 +24,7 @@ fn parse_demo_args(args: &[String]) -> Result<DemoConfig, String> {
         manifest_a: PathBuf::from("plugins/plugin-a/plugin.clevis"),
         manifest_b: PathBuf::from("plugins/plugin-b/plugin.clevis"),
         plugin_a_v2: None,
+        iterations: 500,
     };
     let mut index = 0;
     while index < args.len() {
@@ -51,8 +53,14 @@ fn parse_demo_args(args: &[String]) -> Result<DemoConfig, String> {
                 config.manifest_b =
                     PathBuf::from(args.get(index).ok_or("--b-manifest requires a path")?);
             }
+            "--iterations" => {
+                index += 1;
+                let raw = args.get(index).ok_or("--iterations requires a value")?;
+                config.iterations = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --iterations: {raw}"))?;
+            }
             "--permissions" => {
-                // Accepted for compatibility with older scripts; permissions now live in DB.
                 index += 1;
                 let _ = args.get(index).ok_or("--permissions requires a path")?;
             }
@@ -63,6 +71,55 @@ fn parse_demo_args(args: &[String]) -> Result<DemoConfig, String> {
     Ok(config)
 }
 
+fn plugin_spec(manifest: &Manifest) -> PluginSpec {
+    let effective = manifest.effective_services(None);
+    let services: Vec<String> = effective
+        .iter()
+        .map(|service| service.effective_path.clone())
+        .collect();
+    let logical_services: Vec<String> = effective
+        .iter()
+        .map(|service| service.logical_path.clone())
+        .collect();
+    PluginSpec {
+        id: manifest.plugin.id.clone(),
+        version: manifest.plugin.version.clone(),
+        services,
+        logical_services,
+        declared_mount: manifest.plugin.mount.clone(),
+        mount: manifest.plugin.mount.clone(),
+        interface_hash: manifest.interface_hash(),
+        state_schema: manifest.plugin.state_schema,
+        priority: manifest.plugin.priority,
+        concurrency: manifest.plugin.concurrency,
+        system: false,
+        backend: manifest.plugin.backend.clone(),
+        reloadable: true,
+        persist_config: true,
+        migrate_from_schema: None,
+    }
+}
+
+fn reload_request(manifest: &Manifest, library_path: String, config: Vec<u8>) -> ReloadRequest {
+    let spec = plugin_spec(manifest);
+    ReloadRequest {
+        plugin_id: spec.id.clone(),
+        services: spec.services,
+        logical_services: spec.logical_services,
+        library_path,
+        config,
+        version: spec.version,
+        declared_mount: spec.declared_mount,
+        mount: spec.mount,
+        interface_hash: spec.interface_hash,
+        state_schema: spec.state_schema,
+        priority: spec.priority,
+        concurrency: spec.concurrency,
+        system: false,
+        backend: spec.backend,
+    }
+}
+
 fn load_demo_runtime(
     config: &DemoConfig,
     retire_delay: Duration,
@@ -70,38 +127,27 @@ fn load_demo_runtime(
     let manifest_a = Manifest::load(&config.manifest_a).map_err(|e| e.to_string())?;
     let manifest_b = Manifest::load(&config.manifest_b).map_err(|e| e.to_string())?;
     let mut store = PermissionStore::default();
-    store.grant("demo", &manifest_a.provides[0].path);
-    store.grant("demo", &manifest_b.provides[0].path);
-    store.grant(manifest_a.plugin.id.clone(), &manifest_b.provides[0].path);
-    store.grant(manifest_b.plugin.id.clone(), &manifest_a.provides[0].path);
+    let service_a = manifest_a.effective_services(None)[0]
+        .effective_path
+        .clone();
+    let service_b = manifest_b.effective_services(None)[0]
+        .effective_path
+        .clone();
+    store.grant("demo", &service_a);
+    store.grant("demo", &service_b);
+    store.grant("demo", "/demo/events");
+    store.grant(manifest_a.plugin.id.clone(), &service_b);
+    store.grant(manifest_b.plugin.id.clone(), &service_a);
     let runtime = Arc::new(Runtime::with_policy(
         store,
         retire_delay,
         Duration::from_secs(5),
     ));
     runtime
-        .load_plugin(
-            &config.plugin_a,
-            PluginSpec {
-                services: manifest_a.service_paths(),
-                id: manifest_a.plugin.id.clone(),
-                reloadable: true,
-                persist_config: true,
-            },
-            b"{}",
-        )
+        .load_plugin(&config.plugin_a, plugin_spec(&manifest_a), b"{}")
         .map_err(|e| e.to_string())?;
     runtime
-        .load_plugin(
-            &config.plugin_b,
-            PluginSpec {
-                services: manifest_b.service_paths(),
-                id: manifest_b.plugin.id.clone(),
-                reloadable: true,
-                persist_config: true,
-            },
-            b"{}",
-        )
+        .load_plugin(&config.plugin_b, plugin_spec(&manifest_b), b"{}")
         .map_err(|e| e.to_string())?;
     Ok((runtime, manifest_a, manifest_b))
 }
@@ -109,8 +155,12 @@ fn load_demo_runtime(
 pub fn demo(args: &[String]) -> Result<(), String> {
     let config = parse_demo_args(args)?;
     let (runtime, manifest_a, manifest_b) = load_demo_runtime(&config, Duration::from_secs(5))?;
-    let service_a = &manifest_a.provides[0].path;
-    let service_b = &manifest_b.provides[0].path;
+    let service_a = manifest_a.effective_services(None)[0]
+        .effective_path
+        .clone();
+    let service_b = manifest_b.effective_services(None)[0]
+        .effective_path
+        .clone();
     let method_a_to_b = manifest_a
         .provides
         .iter()
@@ -129,8 +179,8 @@ pub fn demo(args: &[String]) -> Result<(), String> {
         .clone();
 
     println!("loaded services: {}", runtime.services().join(", "));
-    let a_to_b = invoke(&runtime, "demo", service_a, &method_a_to_b, 1)?;
-    let b_to_a = invoke(&runtime, "demo", service_b, &method_b_to_a, 2)?;
+    let a_to_b = invoke(&runtime, "demo", &service_a, &method_a_to_b, 1)?;
+    let b_to_a = invoke(&runtime, "demo", &service_b, &method_b_to_a, 2)?;
     println!("A -> B: {}", String::from_utf8_lossy(&a_to_b));
     println!("B -> A: {}", String::from_utf8_lossy(&b_to_a));
     if a_to_b != b"A -> B: pong B" || b_to_a != b"B -> A: pong A" {
@@ -147,7 +197,9 @@ pub fn reload_demo(args: &[String]) -> Result<(), String> {
         .clone()
         .ok_or("reload-demo requires --a-v2")?;
     let (runtime, manifest_a, _manifest_b) = load_demo_runtime(&config, Duration::from_secs(10))?;
-    let service_a = manifest_a.provides[0].path.clone();
+    let service_a = manifest_a.effective_services(None)[0]
+        .effective_path
+        .clone();
 
     let before = invoke(&runtime, "demo", &service_a, "ping", 1)?;
     println!("before reload: {}", String::from_utf8_lossy(&before));
@@ -167,12 +219,11 @@ pub fn reload_demo(args: &[String]) -> Result<(), String> {
     );
 
     let report = runtime
-        .reload_plugin(ReloadRequest {
-            plugin_id: manifest_a.plugin.id.clone(),
-            services: manifest_a.service_paths(),
-            library_path: plugin_a_v2.to_string_lossy().into_owned(),
-            config: b"{}".to_vec(),
-        })
+        .reload_plugin(reload_request(
+            &manifest_a,
+            plugin_a_v2.to_string_lossy().into_owned(),
+            b"{}".to_vec(),
+        ))
         .map_err(|e| e.to_string())?;
     println!(
         "reload committed: old={} new={} status={}",
@@ -195,12 +246,11 @@ pub fn reload_demo(args: &[String]) -> Result<(), String> {
         return Err("old in-flight call did not finish on v1".into());
     }
 
-    let failed = runtime.reload_plugin(ReloadRequest {
-        plugin_id: manifest_a.plugin.id.clone(),
-        services: manifest_a.service_paths(),
-        library_path: "/definitely/missing/plugin.so".into(),
-        config: b"{}".to_vec(),
-    });
+    let failed = runtime.reload_plugin(reload_request(
+        &manifest_a,
+        "/definitely/missing/plugin.so".into(),
+        b"{}".to_vec(),
+    ));
     if failed.is_ok() {
         return Err("missing candidate unexpectedly loaded".into());
     }
@@ -234,12 +284,11 @@ pub fn retire_demo(args: &[String]) -> Result<(), String> {
     let (runtime, manifest_a, _manifest_b) =
         load_demo_runtime(&config, Duration::from_millis(100))?;
     let report = runtime
-        .reload_plugin(ReloadRequest {
-            plugin_id: manifest_a.plugin.id.clone(),
-            services: manifest_a.service_paths(),
-            library_path: plugin_a_v2.to_string_lossy().into_owned(),
-            config: b"{}".to_vec(),
-        })
+        .reload_plugin(reload_request(
+            &manifest_a,
+            plugin_a_v2.to_string_lossy().into_owned(),
+            b"{}".to_vec(),
+        ))
         .map_err(|e| e.to_string())?;
     std::thread::sleep(Duration::from_millis(800));
     let status = runtime.status().map_err(|e| e.to_string())?;
@@ -264,5 +313,167 @@ pub fn retire_demo(args: &[String]) -> Result<(), String> {
         println!("old library path removed from /proc/self/maps");
     }
     println!("retire check passed");
+    Ok(())
+}
+
+pub fn bench(args: &[String]) -> Result<(), String> {
+    let config = parse_demo_args(args)?;
+    let (runtime, manifest_a, _manifest_b) = load_demo_runtime(&config, Duration::from_secs(2))?;
+    let service_a = manifest_a.effective_services(None)[0]
+        .effective_path
+        .clone();
+    let iterations = config.iterations.max(1);
+
+    // Sync benchmark across 8 threads.
+    let start = Instant::now();
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let runtime = runtime.clone();
+        let service = service_a.clone();
+        handles.push(std::thread::spawn(move || -> Result<usize, String> {
+            let mut completed = 0usize;
+            for index in 0..iterations {
+                let response = runtime
+                    .invoke(
+                        "demo",
+                        RpcRequest {
+                            version: RPC_VERSION,
+                            id: index as u64,
+                            service: service.clone(),
+                            method: "ping".into(),
+                            payload: Vec::new(),
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !response.ok {
+                    return Err("ping failed".into());
+                }
+                completed += 1;
+            }
+            Ok(completed)
+        }));
+    }
+    let mut total = 0usize;
+    for handle in handles {
+        total += handle.join().map_err(|_| "bench thread panicked")??;
+    }
+    let elapsed = start.elapsed();
+    let rps = total as f64 / elapsed.as_secs_f64();
+
+    // Concurrent slow calls should overlap with the instance pool (plugin-a concurrency 4).
+    let slow_start = Instant::now();
+    let mut slow_handles = Vec::new();
+    for _ in 0..2 {
+        let runtime = runtime.clone();
+        let service = service_a.clone();
+        slow_handles.push(std::thread::spawn(move || {
+            invoke(&runtime, "demo", &service, "slow_ping", 0)
+        }));
+    }
+    for handle in slow_handles {
+        let _ = handle.join().map_err(|_| "slow thread panicked")??;
+    }
+    let slow_elapsed = slow_start.elapsed();
+    if slow_elapsed >= Duration::from_millis(1000) {
+        return Err(format!(
+            "plugin instance pool did not overlap slow calls: {:?}",
+            slow_elapsed
+        ));
+    }
+
+    // Async task path.
+    let task_id = runtime
+        .invoke_async(
+            "demo",
+            RpcRequest {
+                version: RPC_VERSION,
+                id: 9001,
+                service: service_a.clone(),
+                method: "ping".into(),
+                payload: Vec::new(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let task_response = runtime
+        .await_task("demo", task_id)
+        .map_err(|e| e.to_string())?;
+    if !task_response.ok || task_response.payload != b"pong A" {
+        return Err("async ping failed".into());
+    }
+
+    // Streaming path.
+    let stream_id = runtime
+        .open_stream(
+            "demo",
+            RpcRequest {
+                version: RPC_VERSION,
+                id: 9002,
+                service: service_a.clone(),
+                method: "chunks".into(),
+                payload: b"bench".to_vec(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let mut chunks = Vec::new();
+    while let Some(chunk) = runtime
+        .stream_next("demo", stream_id)
+        .map_err(|e| e.to_string())?
+    {
+        chunks.push(String::from_utf8_lossy(&chunk).into_owned());
+    }
+    if chunks.len() != 3 || chunks[0] != "chunk-1:bench" {
+        return Err(format!("unexpected stream chunks: {chunks:?}"));
+    }
+
+    // Event bus and shared region paths.
+    let subscription = runtime
+        .subscribe_event("demo", None, "/demo/events/**")
+        .map_err(|e| e.to_string())?;
+    let delivered = runtime
+        .publish_event("demo", "/demo/events/ping", b"event-data")
+        .map_err(|e| e.to_string())?;
+    if delivered != 1 {
+        return Err("event was not delivered".into());
+    }
+    let event = runtime
+        .peek_event("demo", subscription, Duration::from_millis(50))
+        .map_err(|e| e.to_string())?
+        .ok_or("event missing")?;
+    if event != b"event-data" {
+        return Err("event payload mismatch".into());
+    }
+    runtime
+        .advance_event("demo", subscription)
+        .map_err(|e| e.to_string())?;
+    runtime
+        .unsubscribe_event("demo", subscription)
+        .map_err(|e| e.to_string())?;
+
+    let region = runtime
+        .create_region("demo", 1, 4096)
+        .map_err(|e| e.to_string())?;
+    let (ptr, len) = runtime
+        .map_region(region, "demo", 1)
+        .map_err(|e| e.to_string())?;
+    unsafe {
+        std::ptr::copy_nonoverlapping(b"zero-copy".as_ptr(), ptr, 9);
+        let view = std::slice::from_raw_parts(ptr, len);
+        if &view[..9] != b"zero-copy" {
+            return Err("shared region view mismatch".into());
+        }
+    }
+    if !runtime.unmap_region(region) {
+        return Err("shared region unmap failed".into());
+    }
+
+    println!(
+        "bench: iterations={} completed={} elapsed_ms={} rps={:.0} slow_parallel_ms={}",
+        iterations,
+        total,
+        elapsed.as_millis(),
+        rps,
+        slow_elapsed.as_millis()
+    );
+    println!("async/stream/event/shm checks passed");
     Ok(())
 }

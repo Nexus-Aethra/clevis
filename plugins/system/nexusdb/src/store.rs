@@ -1,3 +1,5 @@
+mod applied;
+mod audit;
 mod control;
 mod kv;
 mod records;
@@ -14,6 +16,7 @@ const KV_TABLE: &str = "kv";
 const SHARD_MARKER: &str = ".clevis-shards";
 pub(super) const RECORD_FORMAT_VERSION: i64 = 1;
 pub(super) const SNAPSHOT_RETENTION: usize = 64;
+pub(super) const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -70,7 +73,7 @@ impl Store {
 
     fn init_schema(&self) -> Result<()> {
         let mut session = self.sql_session()?;
-        let statements = [
+        let base_statements = [
             "CREATE TABLE IF NOT EXISTS plugins (
                 plugin_id TEXT PRIMARY KEY,
                 version TEXT NOT NULL,
@@ -112,23 +115,52 @@ impl Store {
                 meta_value TEXT NOT NULL
             )",
         ];
-        for statement in statements {
+        for statement in base_statements {
             sql(session.execute(statement, &[]))?;
         }
-        let meta_exists = sql(session.query(
-            "SELECT meta_key FROM meta WHERE meta_key = ? LIMIT 1",
-            &[SqlValue::from("schema_version")],
-        ))?
-        .rows
-        .first()
-        .is_some();
-        if !meta_exists {
+        let version = current_schema_version(&mut session)?;
+        let mut version = match version {
+            Some(version) => version,
+            None => {
+                sql(session.execute(
+                    "INSERT INTO meta (meta_key, meta_value) VALUES (?, ?)",
+                    &[SqlValue::from("schema_version"), SqlValue::from("1")],
+                ))?;
+                1
+            }
+        };
+        while version < SCHEMA_VERSION {
+            let next = version + 1;
+            match next {
+                2 => migrate_v1_to_v2(&mut session)?,
+                3 => migrate_v2_to_v3(&mut session)?,
+                other => {
+                    return Err(StoreError::Invalid(format!(
+                        "unknown schema migration target: {other}"
+                    )))
+                }
+            }
             sql(session.execute(
-                "INSERT INTO meta (meta_key, meta_value) VALUES (?, ?)",
-                &[SqlValue::from("schema_version"), SqlValue::from("1")],
+                "UPDATE meta SET meta_value = ? WHERE meta_key = ?",
+                &[
+                    SqlValue::from(next.to_string()),
+                    SqlValue::from("schema_version"),
+                ],
             ))?;
+            version = next;
         }
         Ok(())
+    }
+
+    pub fn schema_status(&self) -> Result<crate::rpc::types::SchemaStatusResponse> {
+        let mut session = self.sql_session()?;
+        let current = current_schema_version(&mut session)?.unwrap_or(0);
+        let pending: Vec<u32> = ((current + 1)..=SCHEMA_VERSION).collect();
+        Ok(crate::rpc::types::SchemaStatusResponse {
+            current_version: current,
+            latest_version: SCHEMA_VERSION,
+            pending,
+        })
     }
 
     fn sql_session(&self) -> Result<SqlSession> {
@@ -177,6 +209,214 @@ impl Store {
     fn list_prefix(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
         self.table()?.list_prefix(prefix).map_err(engine_error)
     }
+}
+
+fn current_schema_version(session: &mut SqlSession) -> Result<Option<u32>> {
+    let result = sql(session.query(
+        "SELECT meta_value FROM meta WHERE meta_key = ? LIMIT 1",
+        &[SqlValue::from("schema_version")],
+    ))?;
+    let Some(row) = result.rows.first() else {
+        return Ok(None);
+    };
+    let raw = sql(row.get::<String>("meta_value"))?;
+    let version: u32 = raw
+        .parse()
+        .map_err(|_| StoreError::Invalid(format!("invalid schema_version: {raw}")))?;
+    Ok(Some(version))
+}
+
+fn migrate_v1_to_v2(session: &mut SqlSession) -> Result<()> {
+    // The embedded SQL executor does not support ALTER TABLE, so rebuild the
+    // small plugin registry table with the v2 columns.
+    let existing = sql(session.query(
+        "SELECT plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, updated_at FROM plugins",
+        &[],
+    ))?
+    .rows
+    .into_iter()
+    .map(|row| {
+        Ok((
+            sql(row.get::<String>("plugin_id"))?,
+            sql(row.get::<String>("version"))?,
+            sql(row.get::<Option<String>>("mount"))?,
+            sql(row.get::<String>("manifest_path"))?,
+            sql(row.get::<String>("library_path"))?,
+            sql(row.get::<bool>("enabled"))?,
+            sql(row.get::<bool>("auto_load"))?,
+            sql(row.get::<i64>("updated_at"))?,
+        ))
+    })
+    .collect::<Result<Vec<_>>>()?;
+    sql(session.execute("DROP TABLE plugins", &[]))?;
+    sql(session.execute(
+        "CREATE TABLE plugins (
+            plugin_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            mount TEXT,
+            manifest_path TEXT NOT NULL,
+            library_path TEXT NOT NULL,
+            enabled BOOLEAN NOT NULL,
+            auto_load BOOLEAN NOT NULL,
+            artifact_hash TEXT NOT NULL,
+            state_schema INT NOT NULL,
+            priority INT NOT NULL,
+            concurrency INT NOT NULL,
+            declared_mount TEXT,
+            updated_at BIGINT NOT NULL
+        )",
+        &[],
+    ))?;
+    for (plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, updated_at) in
+        existing
+    {
+        sql(session.execute(
+            "INSERT INTO plugins (plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, artifact_hash, state_schema, priority, concurrency, declared_mount, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            &[
+                SqlValue::from(plugin_id.as_str()),
+                SqlValue::from(version.as_str()),
+                SqlValue::from(mount.clone()),
+                SqlValue::from(manifest_path.as_str()),
+                SqlValue::from(library_path.as_str()),
+                SqlValue::from(enabled),
+                SqlValue::from(auto_load),
+                SqlValue::from(""),
+                SqlValue::from(1i64),
+                SqlValue::from(0i64),
+                SqlValue::from(1i64),
+                SqlValue::from(mount),
+                SqlValue::from(updated_at),
+            ],
+        ))?;
+    }
+    let creates = [
+        "CREATE TABLE IF NOT EXISTS audit (
+            seq BIGINT PRIMARY KEY,
+            timestamp_ms BIGINT NOT NULL,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            detail TEXT NOT NULL
+        )",
+        "CREATE TABLE IF NOT EXISTS applied_resources (
+            namespace TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            spec_hash TEXT NOT NULL,
+            UNIQUE(namespace, kind, name)
+        )",
+    ];
+    for statement in creates {
+        sql(session.execute(statement, &[]))?;
+    }
+    Ok(())
+}
+
+fn migrate_v2_to_v3(session: &mut SqlSession) -> Result<()> {
+    // The embedded SQL executor does not support ALTER TABLE; rebuild the
+    // plugins table with trust_class and add scope_policies.
+    let existing = sql(session.query(
+        "SELECT plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, artifact_hash, state_schema, priority, concurrency, declared_mount, updated_at FROM plugins",
+        &[],
+    ))?
+    .rows
+    .into_iter()
+    .map(|row| {
+        Ok((
+            sql(row.get::<String>("plugin_id"))?,
+            sql(row.get::<String>("version"))?,
+            sql(row.get::<Option<String>>("mount"))?,
+            sql(row.get::<String>("manifest_path"))?,
+            sql(row.get::<String>("library_path"))?,
+            sql(row.get::<bool>("enabled"))?,
+            sql(row.get::<bool>("auto_load"))?,
+            sql(row.get::<Option<String>>("artifact_hash"))?.unwrap_or_default(),
+            sql(row.get::<Option<i64>>("state_schema"))?.unwrap_or(1) as i64,
+            sql(row.get::<Option<i64>>("priority"))?.unwrap_or(0) as i64,
+            sql(row.get::<Option<i64>>("concurrency"))?.unwrap_or(1) as i64,
+            sql(row.get::<Option<String>>("declared_mount"))?,
+            sql(row.get::<i64>("updated_at"))?,
+        ))
+    })
+    .collect::<Result<Vec<_>>>()?;
+    sql(session.execute("DROP TABLE plugins", &[]))?;
+    sql(session.execute(
+        "CREATE TABLE plugins (
+            plugin_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            mount TEXT,
+            manifest_path TEXT NOT NULL,
+            library_path TEXT NOT NULL,
+            enabled BOOLEAN NOT NULL,
+            auto_load BOOLEAN NOT NULL,
+            artifact_hash TEXT NOT NULL,
+            state_schema INT NOT NULL,
+            priority INT NOT NULL,
+            concurrency INT NOT NULL,
+            declared_mount TEXT,
+            trust_class TEXT NOT NULL,
+            updated_at BIGINT NOT NULL
+        )",
+        &[],
+    ))?;
+    for (
+        plugin_id,
+        version,
+        mount,
+        manifest_path,
+        library_path,
+        enabled,
+        auto_load,
+        artifact_hash,
+        state_schema,
+        priority,
+        concurrency,
+        declared_mount,
+        updated_at,
+    ) in existing
+    {
+        // Trust is never inferred from a previous mount path. Host startup
+        // reclassifies host-managed system packages explicitly.
+        sql(session.execute(
+            "INSERT INTO plugins (plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, artifact_hash, state_schema, priority, concurrency, declared_mount, trust_class, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            &[
+                SqlValue::from(plugin_id.as_str()),
+                SqlValue::from(version.as_str()),
+                SqlValue::from(mount.clone()),
+                SqlValue::from(manifest_path.as_str()),
+                SqlValue::from(library_path.as_str()),
+                SqlValue::from(enabled),
+                SqlValue::from(auto_load),
+                SqlValue::from(artifact_hash.as_str()),
+                SqlValue::from(state_schema),
+                SqlValue::from(priority),
+                SqlValue::from(concurrency),
+                SqlValue::from(declared_mount),
+                SqlValue::from("ordinary"),
+                SqlValue::from(updated_at),
+            ],
+        ))?;
+    }
+    sql(session.execute(
+        "CREATE TABLE IF NOT EXISTS scope_policies (
+            scope TEXT PRIMARY KEY,
+            required_trust TEXT NOT NULL,
+            default_grants TEXT NOT NULL,
+            updated_at BIGINT NOT NULL
+        )",
+        &[],
+    ))?;
+    sql(session.execute(
+        "INSERT INTO scope_policies (scope, required_trust, default_grants, updated_at) VALUES (?, ?, ?, ?)",
+        &[
+            SqlValue::from("/system"),
+            SqlValue::from("system"),
+            SqlValue::from("[]"),
+            SqlValue::from(schema::now_ms()),
+        ],
+    ))?;
+    Ok(())
 }
 
 fn check_shard_marker(data_dir: &Path, shards: usize) -> Result<()> {

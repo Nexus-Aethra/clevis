@@ -35,3 +35,10 @@
 .demo-permissions.json
 .demo-no-permissions.json
 permissions.json
+
+# Extended verification, sockets and generated staging
+.clevis-ext/
+.clevis-perm/
+artifacts/
+*.sock
+*.sock.token

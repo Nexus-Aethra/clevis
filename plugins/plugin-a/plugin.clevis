@@ -1,6 +1,7 @@
 plugin plugin-a 0.1.0
 mount /demo/a
 state 1
+concurrency 4
 
 struct RememberRequest {
   key: string
@@ -22,4 +23,5 @@ provide /demo/a 1 {
   rpc slow_ping(bytes) -> bytes
   rpc remember(RememberRequest) -> RememberResponse
   rpc recall(RememberRequest) -> RememberResponse
+  stream chunks(bytes) -> stream bytes
 }

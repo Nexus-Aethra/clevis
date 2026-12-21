@@ -11,10 +11,12 @@ use ratatui::{
 // Tokyo-night inspired palette: layered dark surfaces with soft accents.
 
 mod detail;
+mod overlay;
 mod panes;
 mod support;
 
 use detail::detail_lines;
+use overlay::{render_confirm, render_overlay};
 use panes::{render_list, render_tree};
 use support::*;
 
@@ -60,6 +62,12 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
     render_inspector(frame, columns[2], app);
     if app.details_open {
         render_details_modal(frame, columns[2], app);
+    }
+    if app.overlay.is_some() {
+        render_overlay(frame, body_area, app);
+    }
+    if app.confirm.is_some() {
+        render_confirm(frame, body_area, app);
     }
     render_footer(frame, rows[2], app);
 }
@@ -317,7 +325,18 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
     hairline(frame, sections[0], BORDER, PANEL);
 
     // Status row.
-    let status = if app.search_active {
+    let status = if app.command_open {
+        Line::from(vec![
+            Span::styled(":", Style::default().fg(BLUE)),
+            Span::styled(app.command.clone(), Style::default().fg(TEXT)),
+            Span::styled("█", Style::default().fg(BLUE)),
+        ])
+    } else if let Some(action) = &app.confirm {
+        Line::from(vec![
+            Span::styled("● 待确认  ", Style::default().fg(YELLOW)),
+            Span::styled(action.prompt(), Style::default().fg(TEXT)),
+        ])
+    } else if app.search_active {
         let matches = app.visible_keys().len();
         let mut spans = vec![
             Span::styled("搜索  ", Style::default().fg(MUTED)),
@@ -372,46 +391,52 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
     };
     let right_status = if app.model.is_some()
         && !app.search_active
+        && !app.command_open
+        && app.confirm.is_none()
+        && app.overlay.is_none()
         && app.last_error.is_none()
         && app.notice.is_none()
     {
-        Line::styled("read-only · 500ms", Style::default().fg(FAINT))
+        Line::styled("live · 500ms", Style::default().fg(FAINT))
     } else {
         Line::raw("")
     };
     render_split_line(frame, sections[1], status, right_status, PANEL);
 
     // Key hints row.
-    let hints: Vec<(&str, &str)> = if app.search_active {
+    let hints: Vec<(&str, &str)> = if app.command_open {
+        vec![("Enter", "执行"), ("Esc", "取消"), ("Bksp", "删除")]
+    } else if app.confirm.is_some() {
+        vec![("y/Enter", "确认"), ("n/Esc", "取消")]
+    } else if app.overlay.is_some() {
+        vec![("↑↓", "滚动"), ("PgUp/PgDn", "翻页"), ("Esc", "关闭")]
+    } else if app.search_active {
         vec![("Enter", "应用"), ("Esc", "清除"), ("Bksp", "删除")]
     } else if app.details_open {
         vec![("↑↓", "滚动"), ("PgUp/PgDn", "翻页"), ("Esc", "关闭")]
-    } else if app.mode == Mode::Tree {
-        let mut hints = vec![
-            ("↑↓", "移动"),
-            ("←→", "层级"),
-            ("Tab", "列表"),
-            ("Enter", "详情"),
-            ("/", "搜索"),
-            ("r", "刷新"),
-            ("q", "退出"),
-        ];
-        if !app.query.trim().is_empty() {
-            hints.insert(5, ("Esc", "清除"));
-        }
-        hints
     } else {
         let mut hints = vec![
             ("↑↓", "移动"),
             ("←→", "层级"),
-            ("Tab", "树"),
+            (
+                "Tab",
+                if app.mode == Mode::Tree {
+                    "列表"
+                } else {
+                    "树"
+                },
+            ),
             ("Enter", "详情"),
-            ("/", "搜索"),
-            ("r", "刷新"),
-            ("q", "退出"),
+            (":", "命令"),
+            ("R", "重载"),
+            ("a", "审计"),
+            ("?", "帮助"),
         ];
         if !app.query.trim().is_empty() {
-            hints.insert(5, ("Esc", "清除"));
+            hints.push(("Esc", "清除"));
+        }
+        if area.width >= 100 {
+            hints.push(("q", "退出"));
         }
         hints
     };

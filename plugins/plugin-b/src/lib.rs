@@ -12,6 +12,10 @@ struct PluginB {
 }
 
 impl Plugin for PluginB {
+    const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
+    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+    const CAPABILITIES: u64 = clevis_plugin_sdk::clevis_abi::CAP_SYNC;
+
     fn new(host: HostContext, _config: &[u8]) -> Result<Self, RpcError> {
         Ok(Self { host })
     }
@@ -28,4 +32,4 @@ impl Plugin for PluginB {
     }
 }
 
-export_plugin!(PluginB);
+export_plugin!(PluginB, "plugin-b", "0.1.0");

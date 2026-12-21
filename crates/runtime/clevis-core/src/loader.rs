@@ -1,21 +1,55 @@
 use clevis_abi::{
-    HostApi, PluginApi, PluginEntryFn, ABI_VERSION, PLUGIN_ENTRY_SYMBOL, STATUS_BUFFER_TOO_SMALL,
-    STATUS_ERROR, STATUS_NOT_FOUND, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_UNAVAILABLE,
+    PluginApi, PluginDescriptor, PluginDescriptorFn, PluginEntryFn, ABI_VERSION, CAP_SYNC,
+    HOST_API_VERSION, PLUGIN_DESCRIPTOR_SYMBOL, PLUGIN_ENTRY_SYMBOL, STATUS_BUFFER_TOO_SMALL,
+    STATUS_CANCELLED, STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED,
+    STATUS_TIMEOUT,
 };
-use clevis_rpc::{
-    decode_request, decode_response, encode_request, encode_response, PermissionRequest,
-    ReloadRequest, RpcError, RpcRequest, RpcResponse,
-};
+use clevis_rpc::{decode_response, encode_request, RpcError, RpcRequest, RpcResponse};
+use clevis_trust::{artifact_hash_hex, hex_encode};
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
 use std::ffi::c_void;
+use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use crate::runtime::{HostCallContext, Runtime};
+use crate::host_api::{host_api, HostCallContext};
+use crate::runtime::Runtime;
 use crate::{CoreError, PluginSpec};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryInfo {
+    pub plugin_id: String,
+    pub version: String,
+    pub interface_hash: u64,
+    pub state_schema: u32,
+    pub api_min: u32,
+    pub api_max: u32,
+    pub capabilities: u64,
+    pub artifact_hash: String,
+    pub descriptor_size: u32,
+}
+
+pub(crate) struct SharedLibrary {
+    library: Mutex<Option<Library>>,
+}
+
+impl SharedLibrary {
+    pub(crate) fn close(self) -> Result<(), CoreError> {
+        let mut guard = self
+            .library
+            .lock()
+            .map_err(|_| CoreError::Poisoned("shared library lock poisoned".into()))?;
+        if let Some(library) = guard.take() {
+            library
+                .close()
+                .map_err(|error| CoreError::Load(format!("dlclose failed: {error}")))?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct PluginInstance {
-    library: Option<Library>,
+    library: Option<Arc<SharedLibrary>>,
     api: PluginApi,
     instance: *mut c_void,
     _host_ctx: Box<HostCallContext>,
@@ -26,43 +60,115 @@ unsafe impl Send for PluginInstance {}
 impl PluginInstance {
     pub(crate) fn invoke(&mut self, request: RpcRequest) -> Result<RpcResponse, CoreError> {
         let request_bytes = encode_request(&request)?;
-        let mut response_bytes = Vec::with_capacity(4096);
+        let api = self.api;
+        let instance = self.instance;
+        let bytes = self.call_buffer(|ptr, cap, len| unsafe {
+            (api.invoke)(
+                instance,
+                request_bytes.as_ptr(),
+                request_bytes.len(),
+                ptr,
+                cap,
+                len,
+            )
+        })?;
+        decode_response(&bytes).map_err(CoreError::from)
+    }
 
-        for _ in 0..4 {
+    pub(crate) fn stream(&mut self, request: RpcRequest) -> Result<Vec<Vec<u8>>, CoreError> {
+        let request_bytes = encode_request(&request)?;
+        let api = self.api;
+        let instance = self.instance;
+        let bytes = self.call_buffer(|ptr, cap, len| unsafe {
+            (api.stream)(
+                instance,
+                request_bytes.as_ptr(),
+                request_bytes.len(),
+                ptr,
+                cap,
+                len,
+            )
+        })?;
+        let result: Result<Vec<Vec<u8>>, RpcError> = bincode::deserialize(&bytes)?;
+        result.map_err(core_error_from_rpc)
+    }
+
+    pub(crate) fn migrate_state(
+        &mut self,
+        from_schema: u32,
+        to_schema: u32,
+        snapshot: &[u8],
+    ) -> Result<Vec<u8>, CoreError> {
+        let api = self.api;
+        let instance = self.instance;
+        let bytes = self.call_buffer(|ptr, cap, len| unsafe {
+            (api.migrate_state)(
+                instance,
+                from_schema,
+                to_schema,
+                snapshot.as_ptr(),
+                snapshot.len(),
+                ptr,
+                cap,
+                len,
+            )
+        })?;
+        let result: Result<Vec<u8>, RpcError> = bincode::deserialize(&bytes)?;
+        result.map_err(|error| {
+            if error.code == "NOT_SUPPORTED" {
+                CoreError::NotSupported(error.to_string())
+            } else {
+                CoreError::StateMigration(error.to_string())
+            }
+        })
+    }
+
+    fn call_buffer<F>(&mut self, mut call: F) -> Result<Vec<u8>, CoreError>
+    where
+        F: FnMut(*mut u8, usize, *mut usize) -> c_int,
+    {
+        let mut response = Vec::with_capacity(4096);
+        for _ in 0..8 {
             let mut response_len = 0usize;
-            let status = unsafe {
-                (self.api.invoke)(
-                    self.instance,
-                    request_bytes.as_ptr(),
-                    request_bytes.len(),
-                    response_bytes.as_mut_ptr(),
-                    response_bytes.capacity(),
-                    &mut response_len,
-                )
-            };
+            let status = call(
+                response.as_mut_ptr(),
+                response.capacity(),
+                &mut response_len,
+            );
             match status {
                 STATUS_OK => {
-                    if response_len > response_bytes.capacity() {
+                    if response_len > response.capacity() {
                         return Err(CoreError::Plugin("invalid response length".into()));
                     }
                     unsafe {
-                        response_bytes.set_len(response_len);
+                        response.set_len(response_len);
                     }
-                    return decode_response(&response_bytes).map_err(CoreError::from);
+                    return Ok(response);
                 }
                 STATUS_BUFFER_TOO_SMALL => {
-                    let new_cap = response_len.max(response_bytes.capacity() * 2).max(4096);
-                    response_bytes.reserve(new_cap.saturating_sub(response_bytes.len()));
+                    let new_cap = response_len.max(response.capacity() * 2).max(4096);
+                    response.reserve(new_cap.saturating_sub(response.len()));
                 }
+                STATUS_NOT_SUPPORTED => {
+                    return Err(CoreError::NotSupported(
+                        "plugin method not supported".into(),
+                    ));
+                }
+                STATUS_NOT_FOUND => return Err(CoreError::NotFound("plugin response".into())),
+                STATUS_CANCELLED => {
+                    return Err(CoreError::Cancelled("plugin call cancelled".into()))
+                }
+                STATUS_TIMEOUT => return Err(CoreError::Timeout("plugin call timed out".into())),
                 STATUS_PERMISSION_DENIED => {
                     return Err(CoreError::PermissionDenied {
                         caller: "plugin".into(),
-                        service: request.service.clone(),
+                        service: "plugin".into(),
                     });
                 }
-                STATUS_NOT_FOUND => return Err(CoreError::NotFound(request.service.clone())),
                 _ => {
-                    return Err(CoreError::Plugin(format!("plugin invoke failed: {status}")));
+                    return Err(CoreError::Plugin(format!(
+                        "plugin invocation failed with status {status}"
+                    )));
                 }
             }
         }
@@ -100,20 +206,25 @@ impl PluginInstance {
     pub(crate) fn close(&mut self) -> Result<(), CoreError> {
         self.deactivate();
         self.destroy();
-        if let Some(library) = self.library.take() {
-            library
-                .close()
-                .map_err(|e| CoreError::Load(format!("dlclose failed: {e}")))?;
-        }
+        self.library.take();
         Ok(())
     }
 }
 
 impl Drop for PluginInstance {
     fn drop(&mut self) {
-        self.deactivate();
-        self.destroy();
+        if !self.instance.is_null() {
+            self.deactivate();
+            self.destroy();
+        }
+        self.library.take();
     }
+}
+
+pub(crate) struct LoadedPlugin {
+    pub(crate) instances: Vec<PluginInstance>,
+    pub(crate) library: Arc<SharedLibrary>,
+    pub(crate) info: LibraryInfo,
 }
 
 pub(crate) struct NativeLoader;
@@ -124,521 +235,235 @@ impl NativeLoader {
         spec: &PluginSpec,
         runtime: &Arc<Runtime>,
         config: &[u8],
-    ) -> Result<PluginInstance, CoreError> {
+        generation_id: u64,
+    ) -> Result<LoadedPlugin, CoreError> {
         let library = unsafe { Library::open(Some(path), RTLD_LOCAL | RTLD_NOW) }
-            .map_err(|e| CoreError::Load(e.to_string()))?;
+            .map_err(|error| CoreError::Load(error.to_string()))?;
         let entry: libloading::os::unix::Symbol<PluginEntryFn> = unsafe {
             library
                 .get(PLUGIN_ENTRY_SYMBOL)
-                .map_err(|e| CoreError::Load(e.to_string()))?
+                .map_err(|error| CoreError::Load(error.to_string()))?
         };
         let api = unsafe { entry() };
+        drop(entry);
         if api.abi_version != ABI_VERSION {
             return Err(CoreError::AbiMismatch(format!(
-                "plugin={} host={}",
+                "plugin ABI {} does not match host ABI {}",
                 api.abi_version, ABI_VERSION
             )));
         }
+        let info = validate_library(&library, path, spec)?;
 
-        let host_api = HostApi {
-            abi_version: ABI_VERSION,
-            invoke: host_invoke,
-            reload: host_reload,
-            status: host_status,
-            state_get: host_state_get,
-            state_set: host_state_set,
-            state_delete: host_state_delete,
-            grant: host_grant,
-            revoke: host_revoke,
-            permissions: host_permissions,
-            plugin_mounts: host_plugin_mounts,
-        };
-        let host_ctx = Box::new(HostCallContext {
-            runtime: Arc::downgrade(runtime),
-            caller_id: spec.id.clone(),
+        let shared = Arc::new(SharedLibrary {
+            library: Mutex::new(Some(library)),
         });
-        let instance = unsafe {
-            (api.create)(
-                &host_api,
-                host_ctx.as_ref() as *const HostCallContext as *mut c_void,
-                config.as_ptr(),
-                config.len(),
-            )
-        };
-        if instance.is_null() {
-            return Err(CoreError::Load("plugin create returned null".into()));
+        let count = spec.concurrency.max(1);
+        let mut instances = Vec::with_capacity(count);
+        for _ in 0..count {
+            let host_ctx = Box::new(HostCallContext {
+                runtime: Arc::downgrade(runtime),
+                caller_id: spec.id.clone(),
+                generation_id,
+            });
+            let host = host_api();
+            let instance = unsafe {
+                (api.create)(
+                    &host,
+                    host_ctx.as_ref() as *const HostCallContext as *mut c_void,
+                    config.as_ptr(),
+                    config.len(),
+                )
+            };
+            if instance.is_null() {
+                return Err(CoreError::Load(format!(
+                    "plugin {} create returned null",
+                    spec.id
+                )));
+            }
+            instances.push(PluginInstance {
+                library: Some(shared.clone()),
+                api,
+                instance,
+                _host_ctx: host_ctx,
+            });
         }
-        Ok(PluginInstance {
-            library: Some(library),
-            api,
-            instance,
-            _host_ctx: host_ctx,
+        Ok(LoadedPlugin {
+            instances,
+            library: shared,
+            info,
         })
     }
 }
 
-unsafe extern "C" fn host_invoke(
-    host_ctx: *mut c_void,
-    request_ptr: *const u8,
-    request_len: usize,
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || request_ptr.is_null() || response_len.is_null() {
-        return STATUS_ERROR;
-    }
-    let request_id = unsafe {
-        decode_request(std::slice::from_raw_parts(request_ptr, request_len))
-            .map(|request| request.id)
-            .unwrap_or(0)
+pub fn inspect_library(
+    path: &Path,
+    expected: Option<&PluginSpec>,
+) -> Result<LibraryInfo, CoreError> {
+    let library = unsafe { Library::open(Some(path), RTLD_LOCAL | RTLD_NOW) }
+        .map_err(|error| CoreError::Load(error.to_string()))?;
+    let entry: libloading::os::unix::Symbol<PluginEntryFn> = unsafe {
+        library
+            .get(PLUGIN_ENTRY_SYMBOL)
+            .map_err(|error| CoreError::Load(error.to_string()))?
     };
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = ctx
-            .runtime
-            .upgrade()
-            .ok_or_else(|| CoreError::Plugin("runtime dropped".into()))?;
-        let request_bytes = unsafe { std::slice::from_raw_parts(request_ptr, request_len) };
-        let request = decode_request(request_bytes)?;
-        let response = runtime.invoke(&ctx.caller_id, request)?;
-        encode_response(&response).map_err(CoreError::from)
-    });
+    let api = unsafe { entry() };
+    drop(entry);
+    if api.abi_version != ABI_VERSION {
+        return Err(CoreError::AbiMismatch(format!(
+            "plugin ABI {} does not match host ABI {}",
+            api.abi_version, ABI_VERSION
+        )));
+    }
+    let fallback = PluginSpec::new("", Vec::new());
+    validate_library(&library, path, expected.unwrap_or(&fallback))
+}
 
-    let encoded = match result {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(err)) => {
-            let response = RpcResponse {
-                version: clevis_rpc::RPC_VERSION,
-                id: request_id,
-                ok: false,
-                payload: Vec::new(),
-                error: Some(rpc_error_from_core(&err)),
-            };
-            encode_response(&response).unwrap_or_default()
-        }
-        Err(_) => {
-            let response = RpcResponse {
-                version: clevis_rpc::RPC_VERSION,
-                id: request_id,
-                ok: false,
-                payload: Vec::new(),
-                error: Some(RpcError::new("PANIC", "host rpc panicked")),
-            };
-            encode_response(&response).unwrap_or_default()
-        }
+fn validate_library(
+    library: &Library,
+    path: &Path,
+    spec: &PluginSpec,
+) -> Result<LibraryInfo, CoreError> {
+    let descriptor_fn: libloading::os::unix::Symbol<PluginDescriptorFn> = unsafe {
+        library.get(PLUGIN_DESCRIPTOR_SYMBOL).map_err(|error| {
+            CoreError::AbiMismatch(format!("missing plugin descriptor: {error}"))
+        })?
     };
-    write_bytes(response_ptr, response_cap, response_len, &encoded)
+    let descriptor_ptr = unsafe { descriptor_fn() };
+    drop(descriptor_fn);
+    if descriptor_ptr.is_null() {
+        return Err(CoreError::AbiMismatch(
+            "plugin descriptor pointer is null".into(),
+        ));
+    }
+    let descriptor = unsafe { *descriptor_ptr };
+    let computed_artifact =
+        artifact_hash_hex(path).map_err(|error| CoreError::Load(error.to_string()))?;
+    let info = validate_descriptor(&descriptor, &computed_artifact)?;
+    if !spec.id.is_empty() && info.plugin_id != spec.id {
+        return Err(CoreError::AbiMismatch(format!(
+            "descriptor plugin id {} does not match expected {}",
+            info.plugin_id, spec.id
+        )));
+    }
+    if !spec.version.is_empty() && info.version != spec.version {
+        return Err(CoreError::AbiMismatch(format!(
+            "descriptor version {} does not match manifest version {}",
+            info.version, spec.version
+        )));
+    }
+    if spec.interface_hash != 0 && info.interface_hash != spec.interface_hash {
+        return Err(CoreError::AbiMismatch(format!(
+            "interface hash mismatch for {}: plugin=0x{:016x} manifest=0x{:016x}",
+            spec.id, info.interface_hash, spec.interface_hash
+        )));
+    }
+    if spec.state_schema != 0 && info.state_schema != spec.state_schema {
+        return Err(CoreError::AbiMismatch(format!(
+            "state schema mismatch for {}: plugin={} manifest={}",
+            spec.id, info.state_schema, spec.state_schema
+        )));
+    }
+    if info.capabilities & CAP_SYNC == 0 {
+        return Err(CoreError::AbiMismatch(format!(
+            "plugin {} does not advertise synchronous RPC capability",
+            info.plugin_id
+        )));
+    }
+    Ok(info)
 }
 
-unsafe extern "C" fn host_reload(
-    host_ctx: *mut c_void,
-    request_ptr: *const u8,
-    request_len: usize,
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || request_ptr.is_null() || response_len.is_null() {
-        return STATUS_ERROR;
+fn validate_descriptor(
+    descriptor: &PluginDescriptor,
+    computed_artifact: &str,
+) -> Result<LibraryInfo, CoreError> {
+    if usize::try_from(descriptor.descriptor_size).unwrap_or(0)
+        != std::mem::size_of::<PluginDescriptor>()
+    {
+        return Err(CoreError::AbiMismatch(format!(
+            "descriptor size {} does not match host size {}",
+            descriptor.descriptor_size,
+            std::mem::size_of::<PluginDescriptor>()
+        )));
     }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = ctx
-            .runtime
-            .upgrade()
-            .ok_or_else(|| CoreError::Plugin("runtime dropped".into()))?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/reload") {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/reload".into(),
-            });
-        }
-        let request_bytes = unsafe { std::slice::from_raw_parts(request_ptr, request_len) };
-        let request: ReloadRequest = bincode::deserialize(request_bytes)?;
-        let report = runtime.reload_plugin(request)?;
-        bincode::serialize(&report).map_err(CoreError::from)
-    });
-    match result {
-        Ok(Ok(bytes)) => write_bytes(response_ptr, response_cap, response_len, &bytes),
-        Ok(Err(error)) => {
-            eprintln!("host reload failed: {error}");
-            STATUS_ERROR
-        }
-        Err(_) => STATUS_ERROR,
+    if descriptor.abi_version != ABI_VERSION {
+        return Err(CoreError::AbiMismatch(format!(
+            "descriptor ABI {} does not match host ABI {}",
+            descriptor.abi_version, ABI_VERSION
+        )));
     }
-}
-
-unsafe extern "C" fn host_status(
-    host_ctx: *mut c_void,
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || response_len.is_null() {
-        return STATUS_ERROR;
+    if descriptor.api_min > descriptor.api_max {
+        return Err(CoreError::AbiMismatch(format!(
+            "invalid API range {}..={}",
+            descriptor.api_min, descriptor.api_max
+        )));
     }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = ctx
-            .runtime
-            .upgrade()
-            .ok_or_else(|| CoreError::Plugin("runtime dropped".into()))?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/status") {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/status".into(),
-            });
-        }
-        let status = runtime.status()?;
-        bincode::serialize(&status).map_err(CoreError::from)
-    });
-    match result {
-        Ok(Ok(bytes)) => write_bytes(response_ptr, response_cap, response_len, &bytes),
-        Ok(Err(error)) => {
-            eprintln!("host status failed: {error}");
-            STATUS_ERROR
-        }
-        Err(_) => STATUS_ERROR,
+    if HOST_API_VERSION < descriptor.api_min || HOST_API_VERSION > descriptor.api_max {
+        return Err(CoreError::AbiMismatch(format!(
+            "host API {} outside plugin range {}..={}",
+            HOST_API_VERSION, descriptor.api_min, descriptor.api_max
+        )));
     }
-}
-
-fn system_grant_allowed(plugin_id: &str, service: &str) -> bool {
-    if !service.starts_with("/system/") {
-        return true;
+    let plugin_id = descriptor_string(
+        descriptor.plugin_id_ptr,
+        descriptor.plugin_id_len,
+        "plugin id",
+    )?;
+    let version = descriptor_string(descriptor.version_ptr, descriptor.version_len, "version")?;
+    if plugin_id.is_empty() || version.is_empty() {
+        return Err(CoreError::AbiMismatch(
+            "descriptor plugin id/version must not be empty".into(),
+        ));
     }
-    matches!(plugin_id, "host" | "cli" | "cli-control")
-}
-
-fn status_for_core_error(error: &CoreError) -> i32 {
-    match error {
-        CoreError::PermissionDenied { .. } | CoreError::Policy(_) => STATUS_PERMISSION_DENIED,
-        CoreError::NotFound(_) => STATUS_NOT_FOUND,
-        _ => STATUS_ERROR,
-    }
-}
-
-unsafe extern "C" fn host_grant(
-    host_ctx: *mut c_void,
-    request_ptr: *const u8,
-    request_len: usize,
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || request_ptr.is_null() || response_len.is_null() {
-        return STATUS_ERROR;
-    }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = ctx
-            .runtime
-            .upgrade()
-            .ok_or_else(|| CoreError::Plugin("runtime dropped".into()))?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/grant") {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/grant".into(),
-            });
-        }
-        let request_bytes = unsafe { std::slice::from_raw_parts(request_ptr, request_len) };
-        let request: PermissionRequest = bincode::deserialize(request_bytes)?;
-        if !system_grant_allowed(&request.plugin_id, &request.service) {
-            return Err(CoreError::Policy(format!(
-                "system service {} cannot be granted to {}",
-                request.service, request.plugin_id
+    if descriptor.artifact_hash.iter().any(|byte| *byte != 0) {
+        let embedded = hex_encode(&descriptor.artifact_hash);
+        if embedded != computed_artifact {
+            return Err(CoreError::AbiMismatch(format!(
+                "embedded artifact hash {embedded} does not match library hash {computed_artifact}"
             )));
         }
-        runtime.grant(request.plugin_id, request.service);
-        Ok(Vec::new())
-    });
-    match result {
-        Ok(Ok(bytes)) => write_bytes(response_ptr, response_cap, response_len, &bytes),
-        Ok(Err(error)) => {
-            eprintln!("host grant failed: {error}");
-            status_for_core_error(&error)
-        }
-        Err(_) => STATUS_ERROR,
     }
+    Ok(LibraryInfo {
+        plugin_id,
+        version,
+        interface_hash: descriptor.interface_hash,
+        state_schema: descriptor.state_schema_version,
+        api_min: descriptor.api_min,
+        api_max: descriptor.api_max,
+        capabilities: descriptor.capabilities,
+        artifact_hash: computed_artifact.to_string(),
+        descriptor_size: descriptor.descriptor_size,
+    })
 }
 
-unsafe extern "C" fn host_revoke(
-    host_ctx: *mut c_void,
-    request_ptr: *const u8,
-    request_len: usize,
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || request_ptr.is_null() || response_len.is_null() {
-        return STATUS_ERROR;
+fn descriptor_string(ptr: *const u8, len: usize, label: &str) -> Result<String, CoreError> {
+    if len == 0 || len > 4096 {
+        return Err(CoreError::AbiMismatch(format!(
+            "invalid descriptor {label} length: {len}"
+        )));
     }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = ctx
-            .runtime
-            .upgrade()
-            .ok_or_else(|| CoreError::Plugin("runtime dropped".into()))?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/revoke") {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/revoke".into(),
-            });
-        }
-        let request_bytes = unsafe { std::slice::from_raw_parts(request_ptr, request_len) };
-        let request: PermissionRequest = bincode::deserialize(request_bytes)?;
-        let removed = runtime.revoke(&request.plugin_id, &request.service);
-        bincode::serialize(&removed).map_err(CoreError::from)
-    });
-    match result {
-        Ok(Ok(bytes)) => write_bytes(response_ptr, response_cap, response_len, &bytes),
-        Ok(Err(error)) => {
-            eprintln!("host revoke failed: {error}");
-            status_for_core_error(&error)
-        }
-        Err(_) => STATUS_ERROR,
+    if ptr.is_null() {
+        return Err(CoreError::AbiMismatch(format!(
+            "descriptor {label} pointer is null"
+        )));
     }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    std::str::from_utf8(bytes)
+        .map(|value| value.to_string())
+        .map_err(|_| CoreError::AbiMismatch(format!("descriptor {label} is not UTF-8")))
 }
 
-unsafe extern "C" fn host_permissions(
-    host_ctx: *mut c_void,
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || response_len.is_null() {
-        return STATUS_ERROR;
-    }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = ctx
-            .runtime
-            .upgrade()
-            .ok_or_else(|| CoreError::Plugin("runtime dropped".into()))?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/snapshot")
-            && !runtime.allows(&ctx.caller_id, "/system/cli/status")
-        {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/snapshot".into(),
-            });
-        }
-        let permissions = runtime.permissions();
-        bincode::serialize(&permissions).map_err(CoreError::from)
-    });
-    match result {
-        Ok(Ok(bytes)) => write_bytes(response_ptr, response_cap, response_len, &bytes),
-        Ok(Err(error)) => {
-            eprintln!("host permissions failed: {error}");
-            status_for_core_error(&error)
-        }
-        Err(_) => STATUS_ERROR,
-    }
-}
-
-unsafe extern "C" fn host_plugin_mounts(
-    host_ctx: *mut c_void,
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || response_len.is_null() {
-        return STATUS_ERROR;
-    }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = ctx
-            .runtime
-            .upgrade()
-            .ok_or_else(|| CoreError::Plugin("runtime dropped".into()))?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/snapshot")
-            && !runtime.allows(&ctx.caller_id, "/system/cli/status")
-        {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/snapshot".into(),
-            });
-        }
-        let mounts = runtime.plugin_mounts();
-        bincode::serialize(&mounts).map_err(CoreError::from)
-    });
-    match result {
-        Ok(Ok(bytes)) => write_bytes(response_ptr, response_cap, response_len, &bytes),
-        Ok(Err(error)) => {
-            eprintln!("host plugin_mounts failed: {error}");
-            status_for_core_error(&error)
-        }
-        Err(_) => STATUS_ERROR,
-    }
-}
-
-fn state_key(plugin_id: &str, key: &[u8]) -> Vec<u8> {
-    let mut full = Vec::with_capacity(7 + plugin_id.len() + key.len());
-    full.extend_from_slice(b"state\0");
-    full.extend_from_slice(plugin_id.as_bytes());
-    full.push(0);
-    full.extend_from_slice(key);
-    full
-}
-
-pub(crate) fn config_key(plugin_id: &str) -> Vec<u8> {
-    let mut full = Vec::with_capacity(8 + plugin_id.len());
-    full.extend_from_slice(b"config\0");
-    full.extend_from_slice(plugin_id.as_bytes());
-    full
-}
-
-unsafe extern "C" fn host_state_get(
-    host_ctx: *mut c_void,
-    key_ptr: *const u8,
-    key_len: usize,
-    value_ptr: *mut u8,
-    value_cap: usize,
-    value_len: *mut usize,
-) -> i32 {
-    if host_ctx.is_null() || value_len.is_null() || (key_len > 0 && key_ptr.is_null()) {
-        return STATUS_ERROR;
-    }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let Some(runtime) = ctx.runtime.upgrade() else {
-            return STATUS_ERROR;
-        };
-        let Some(store) = runtime.state_store.as_ref() else {
-            return STATUS_UNAVAILABLE;
-        };
-        let key = if key_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(key_ptr, key_len) }
-        };
-        if key.is_empty() {
-            return STATUS_ERROR;
-        }
-        let full_key = state_key(&ctx.caller_id, key);
-        match store.get(&full_key) {
-            Ok(Some(bytes)) => unsafe { write_bytes(value_ptr, value_cap, value_len, &bytes) },
-            Ok(None) => {
-                unsafe {
-                    *value_len = 0;
-                }
-                STATUS_NOT_FOUND
-            }
-            Err(error) => {
-                eprintln!("host state_get failed: {error}");
-                STATUS_ERROR
-            }
-        }
-    });
-    result.unwrap_or(STATUS_ERROR)
-}
-
-unsafe extern "C" fn host_state_set(
-    host_ctx: *mut c_void,
-    key_ptr: *const u8,
-    key_len: usize,
-    value_ptr: *const u8,
-    value_len: usize,
-) -> i32 {
-    if host_ctx.is_null()
-        || (key_len > 0 && key_ptr.is_null())
-        || (value_len > 0 && value_ptr.is_null())
-    {
-        return STATUS_ERROR;
-    }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let Some(runtime) = ctx.runtime.upgrade() else {
-            return STATUS_ERROR;
-        };
-        let Some(store) = runtime.state_store.as_ref() else {
-            return STATUS_UNAVAILABLE;
-        };
-        let key = if key_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(key_ptr, key_len) }
-        };
-        if key.is_empty() {
-            return STATUS_ERROR;
-        }
-        let value = if value_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(value_ptr, value_len) }
-        };
-        let full_key = state_key(&ctx.caller_id, key);
-        match store.set(&full_key, value) {
-            Ok(()) => STATUS_OK,
-            Err(error) => {
-                eprintln!("host state_set failed: {error}");
-                STATUS_ERROR
-            }
-        }
-    });
-    result.unwrap_or(STATUS_ERROR)
-}
-
-unsafe extern "C" fn host_state_delete(
-    host_ctx: *mut c_void,
-    key_ptr: *const u8,
-    key_len: usize,
-) -> i32 {
-    if host_ctx.is_null() || (key_len > 0 && key_ptr.is_null()) {
-        return STATUS_ERROR;
-    }
-    let result = std::panic::catch_unwind(|| {
-        let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let Some(runtime) = ctx.runtime.upgrade() else {
-            return STATUS_ERROR;
-        };
-        let Some(store) = runtime.state_store.as_ref() else {
-            return STATUS_UNAVAILABLE;
-        };
-        let key = if key_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(key_ptr, key_len) }
-        };
-        if key.is_empty() {
-            return STATUS_ERROR;
-        }
-        let full_key = state_key(&ctx.caller_id, key);
-        match store.delete(&full_key) {
-            Ok(true) => STATUS_OK,
-            Ok(false) => STATUS_NOT_FOUND,
-            Err(error) => {
-                eprintln!("host state_delete failed: {error}");
-                STATUS_ERROR
-            }
-        }
-    });
-    result.unwrap_or(STATUS_ERROR)
-}
-
-unsafe fn write_bytes(
-    response_ptr: *mut u8,
-    response_cap: usize,
-    response_len: *mut usize,
-    bytes: &[u8],
-) -> i32 {
-    if bytes.len() > response_cap {
-        *response_len = bytes.len();
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-    if !response_ptr.is_null() {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), response_ptr, bytes.len());
-    }
-    *response_len = bytes.len();
-    STATUS_OK
-}
-
-fn rpc_error_from_core(error: &CoreError) -> RpcError {
-    match error {
-        CoreError::PermissionDenied { .. } => RpcError::new("PERMISSION_DENIED", error.to_string()),
-        CoreError::NotFound(_) => RpcError::new("NOT_FOUND", error.to_string()),
-        CoreError::GenerationRetired(_) => RpcError::new("GENERATION_RETIRED", error.to_string()),
-        _ => RpcError::new("CORE_ERROR", error.to_string()),
+fn core_error_from_rpc(error: RpcError) -> CoreError {
+    match error.code.as_str() {
+        "NOT_SUPPORTED" => CoreError::NotSupported(error.message),
+        "PERMISSION_DENIED" => CoreError::PermissionDenied {
+            caller: "plugin".into(),
+            service: error.message,
+        },
+        "NOT_FOUND" => CoreError::NotFound(error.message),
+        "CANCELLED" => CoreError::Cancelled(error.message),
+        "TIMEOUT" => CoreError::Timeout(error.message),
+        _ => CoreError::Plugin(error.to_string()),
     }
 }
 
