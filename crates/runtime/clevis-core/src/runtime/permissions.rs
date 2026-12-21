@@ -126,6 +126,29 @@ impl Runtime {
     }
 }
 
+/// Keeps the imports of a plugin that is loading active until the loading
+/// path finishes, including its health checks and state migration.
+pub(crate) struct PendingImportsGuard<'a> {
+    runtime: &'a Runtime,
+    plugin_id: String,
+}
+
+impl<'a> PendingImportsGuard<'a> {
+    pub(crate) fn new(runtime: &'a Runtime, spec: &PluginSpec) -> Self {
+        runtime.set_pending_imports(&spec.id, spec.imports.clone());
+        Self {
+            runtime,
+            plugin_id: spec.id.clone(),
+        }
+    }
+}
+
+impl Drop for PendingImportsGuard<'_> {
+    fn drop(&mut self) {
+        self.runtime.clear_pending_imports(&self.plugin_id);
+    }
+}
+
 impl Runtime {
     /// Registers the imports of a plugin that is still loading, so calls made
     /// from its create path are checked against the manifest like any other.
@@ -149,15 +172,8 @@ impl Runtime {
     /// Loaded, loading and draining plugins all answer from their manifest;
     /// `None` means the caller is not a plugin identity at all.
     pub fn declared_imports(&self, plugin_id: &str) -> Option<Vec<String>> {
-        {
-            let plugins = self
-                .plugins
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if let Some(meta) = plugins.get(plugin_id) {
-                return Some(meta.current.imports.clone());
-            }
-        }
+        // A loading generation must already answer with its own manifest, so
+        // pending wins over the generation that is still serving traffic.
         {
             let pending = self
                 .pending_imports
@@ -165,6 +181,15 @@ impl Runtime {
                 .unwrap_or_else(|error| error.into_inner());
             if let Some(imports) = pending.get(plugin_id) {
                 return Some(imports.clone());
+            }
+        }
+        {
+            let plugins = self
+                .plugins
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(meta) = plugins.get(plugin_id) {
+                return Some(meta.current.imports.clone());
             }
         }
         let retired = self
@@ -181,8 +206,9 @@ impl Runtime {
     /// Fail-closed guard for every interface call. A plugin may only call an
     /// interface it declared in its manifest imports (or one it provides
     /// itself). The decision is made on the resolved interface identity, so a
-    /// remounted interface stays reachable through its effective path, and an
-    /// unknown caller is rejected instead of being trusted.
+    /// remounted interface stays reachable through its effective path. Callers
+    /// that are not plugins are left to the permission store because the host
+    /// chooses their identity and a plugin cannot forge one.
     pub fn authorize_interface(&self, caller_id: &str, service: &str) -> Result<(), CoreError> {
         let Some(normalized) = clevis_manifest::normalize_path(service) else {
             return Err(CoreError::Policy(format!(
@@ -235,7 +261,9 @@ impl Runtime {
     /// Accepting provider and logical interface name behind a routed path.
     fn resolve_interface_owner(&self, service: &str) -> Option<(String, String)> {
         let snapshot = self.current.load_full();
-        for routes in [&snapshot.logical_routes, &snapshot.routes] {
+        // Same precedence as the router: effective routes first, then the
+        // declared logical names, so authorization matches where the call goes.
+        for routes in [&snapshot.routes, &snapshot.logical_routes] {
             if let Some(target) = routes.get(service).and_then(|targets| {
                 targets
                     .iter()

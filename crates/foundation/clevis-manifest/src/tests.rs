@@ -342,4 +342,12 @@ fn rejects_control_characters_in_descriptions() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("control characters"), "{error}");
+
+    // Format characters need a unicode escape that generated C/Go/Python
+    // literals cannot carry.
+    let error = Manifest::parse(
+        "plugin demo 1.0\ndescription Demo\u{200b}plugin\nprovide /demo 1 {\n  description Demo interface\n  rpc ping(bytes) -> bytes\n}\n",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("control characters"), "{error}");
 }

@@ -30,18 +30,6 @@ impl Runtime {
         spec: &PluginSpec,
         config: &[u8],
     ) -> Result<Arc<Generation>, CoreError> {
-        self.set_pending_imports(&spec.id, spec.imports.clone());
-        let result = self.load_generation_arc_inner(path, spec, config);
-        self.clear_pending_imports(&spec.id);
-        result
-    }
-
-    fn load_generation_arc_inner(
-        self: &Arc<Self>,
-        path: impl AsRef<Path>,
-        spec: &PluginSpec,
-        config: &[u8],
-    ) -> Result<Arc<Generation>, CoreError> {
         let path = path.as_ref().to_path_buf();
         let backend = BackendKind::parse(&spec.backend)?;
         if !backend.runtime_supported() {
@@ -90,6 +78,7 @@ impl Runtime {
             }
         }
         let spec = normalize_spec(spec);
+        let _pending = PendingImportsGuard::new(self, &spec);
         let (config, config_is_new) = self.resolve_config(&spec.id, config);
         let generation = self.load_generation_arc(&path, &spec, &config)?;
         generation.health()?;
@@ -214,6 +203,7 @@ impl Runtime {
         if spec.state_schema != old_schema {
             spec.migrate_from_schema = Some(old_schema);
         }
+        let _pending = PendingImportsGuard::new(self, &spec);
 
         let config_explicit = !request.config.is_empty();
         let config = if config_explicit {

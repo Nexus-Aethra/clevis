@@ -181,7 +181,12 @@ impl Manifest {
 /// Descriptions are embedded verbatim into generated code for several target
 /// languages, so control characters would produce unbalanced literals.
 fn reject_control_characters(label: &str, value: &str, line: usize) -> Result<(), ManifestError> {
-    if value.chars().any(|ch| ch.is_control()) {
+    // Descriptions are embedded with Rust debug escaping in every generated
+    // language, and only ASCII escapes are valid there.
+    if value
+        .chars()
+        .any(|ch| ch.escape_debug().to_string().starts_with("\\u{"))
+    {
         return Err(ManifestError::Invalid {
             line,
             message: format!("{label}: description must not contain control characters"),

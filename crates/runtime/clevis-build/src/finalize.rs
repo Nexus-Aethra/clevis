@@ -92,6 +92,17 @@ pub(super) fn finalize_artifact(
             if stale {
                 fs::write(&target, &encoded).map_err(|e| e.to_string())?;
             }
+            // The manifest itself is copied into the package, so refresh it too
+            // when only the descriptions changed.
+            let stored_manifest = package_dir.join("plugin.clevis");
+            let source_manifest =
+                fs::read(source_dir.join("plugin.clevis")).map_err(|e| e.to_string())?;
+            let stale_manifest = fs::read(&stored_manifest)
+                .map(|current| current != source_manifest)
+                .unwrap_or(true);
+            if stale_manifest {
+                fs::write(&stored_manifest, &source_manifest).map_err(|e| e.to_string())?;
+            }
             return Ok(BuiltArtifact {
                 plugin_id: manifest.plugin.id.clone(),
                 version: manifest.plugin.version.clone(),

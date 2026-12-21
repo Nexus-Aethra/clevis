@@ -107,23 +107,27 @@ impl Runtime {
         let (generation, timeout) = {
             let mut plugins = self.plugins.lock().map_err(lock_error)?;
             let meta = plugins
-                .remove(plugin_id)
+                .get(plugin_id)
+                .cloned()
                 .ok_or_else(|| CoreError::NotFound(plugin_id.into()))?;
             let timeout = if force {
                 Duration::ZERO
             } else {
                 self.drain_timeout
             };
+            // Register the draining generation before the plugin record
+            // disappears, so calls from its threads keep their manifest imports.
+            self.retired
+                .lock()
+                .map_err(lock_error)?
+                .push(meta.current.clone());
+            plugins.remove(plugin_id);
             (meta.current, timeout)
         };
         let mut snapshot = (*self.current.load_full()).clone();
         remove_plugin_routes(&mut snapshot, plugin_id);
         self.current.store(Arc::new(snapshot));
         generation.set_state(GenerationState::Draining);
-        self.retired
-            .lock()
-            .map_err(lock_error)?
-            .push(generation.clone());
 
         let start = Instant::now();
         while generation.active_calls() > 0 {

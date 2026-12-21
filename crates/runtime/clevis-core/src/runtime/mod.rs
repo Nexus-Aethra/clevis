@@ -346,6 +346,8 @@ pub struct Runtime {
 mod events;
 mod invoke;
 mod lifecycle;
+
+pub(crate) use permissions::PendingImportsGuard;
 mod migration;
 mod permissions;
 mod retire;
