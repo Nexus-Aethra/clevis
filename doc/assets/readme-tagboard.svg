@@ -1,0 +1,234 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 694" width="1200" height="694" role="img" aria-label="Clevis capability register">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070a0f"/>
+      <stop offset="0.55" stop-color="#0b1019"/>
+      <stop offset="1" stop-color="#101927"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#162030" stroke-width="1"/>
+    </pattern>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace; }
+    </style>
+  </defs>
+  <rect width="1200" height="694" fill="url(#bg)"/>
+  <rect width="1200" height="694" fill="url(#grid)" opacity="0.62"/>
+  <rect x="12" y="12" width="1176" height="670" fill="none" stroke="#263246" stroke-width="1"/>
+  <path d="M12 12h24M12 12v24M1188 12h-24M1188 12v24M12 682h24M12 682v-24M1188 682h-24M1188 682v-24" fill="none" stroke="#7aa2f7" stroke-width="2"/>
+  <text class="mono" x="28" y="40" fill="#7d8590" font-size="11" letter-spacing="2.4">CAPABILITY REGISTER // CLEVIS KERNEL // ABI v5 // RUST 2021</text>
+  <text class="mono" x="28" y="64" fill="#e6edf3" font-size="17" font-weight="700" letter-spacing="2">SYSTEM SPECIFICATION MATRIX</text>
+  <text class="mono" x="1172" y="64" fill="#565f89" font-size="10" letter-spacing="1.2" text-anchor="end">05 GROUPS / 49 TAGS</text>
+  <line x1="28" y1="78" x2="1172" y2="78" stroke="#263246" stroke-width="1"/>
+  <line x1="28" y1="96" x2="1172" y2="96" stroke="#1c2638" stroke-width="1"/>
+  <rect x="28" y="106" width="3" height="14" fill="#7aa2f7"/>
+  <text class="mono" x="40" y="117" fill="#7aa2f7" font-size="10" letter-spacing="1.4">IDENTITY</text>
+  <rect x="196" y="128" width="87" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="206" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">RUST</text>
+  <text class="mono" x="238.8" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">2021</text>
+  <rect x="291" y="128" width="67" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="291" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="301" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">ABI</text>
+  <text class="mono" x="327.1" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">v5</text>
+  <rect x="366" y="128" width="108" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="366" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="376" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">EDITION</text>
+  <text class="mono" x="428.9" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">2021</text>
+  <rect x="482" y="128" width="134" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="482" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="492" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">TOOLCHAIN</text>
+  <text class="mono" x="558.3" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">1.98.1</text>
+  <rect x="624" y="128" width="161" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="624" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="634" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">WORKSPACE</text>
+  <text class="mono" x="700.3" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">12 MEMBERS</text>
+  <rect x="793" y="128" width="81" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="793" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="803" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">CRATES</text>
+  <text class="mono" x="849.2" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">8</text>
+  <rect x="882" y="128" width="87" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="882" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="892" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">PLUGINS</text>
+  <text class="mono" x="944.9" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">4</text>
+  <rect x="977" y="128" width="81" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="977" y="128" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="987" y="145" font-size="10.5" fill="#7d8590" letter-spacing="0.3">OS</text>
+  <text class="mono" x="1006.4" y="145" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">LINUX</text>
+  <rect x="196" y="162" width="195" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="162" width="3" height="26" fill="#7aa2f7" opacity="0.85"/>
+  <text class="mono" x="206" y="179" font-size="10.5" fill="#7d8590" letter-spacing="0.3">STATUS</text>
+  <text class="mono" x="252.2" y="179" font-size="10.5" fill="#7aa2f7" letter-spacing="0.3">ACTIVE DEVELOPMENT</text>
+  <line x1="28" y1="212" x2="1172" y2="212" stroke="#1c2638" stroke-width="1"/>
+  <rect x="28" y="222" width="3" height="14" fill="#bb9af7"/>
+  <text class="mono" x="40" y="233" fill="#bb9af7" font-size="10" letter-spacing="1.4">KERNEL / NATIVE</text>
+  <rect x="196" y="244" width="175" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="244" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="206" y="261" font-size="10.5" fill="#7d8590" letter-spacing="0.3">NATIVEBACKEND</text>
+  <text class="mono" x="299.1" y="261" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">REAL .SO</text>
+  <rect x="379" y="244" width="114" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="379" y="244" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="389" y="261" font-size="10.5" fill="#7d8590" letter-spacing="0.3">LOADER</text>
+  <text class="mono" x="435.2" y="261" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">DLOPEN</text>
+  <rect x="501" y="244" width="208" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="501" y="244" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="511" y="261" font-size="10.5" fill="#7d8590" letter-spacing="0.3">FLAGS</text>
+  <text class="mono" x="550.5" y="261" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">RTLD_LOCAL | RTLD_NOW</text>
+  <rect x="717" y="244" width="188" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="717" y="244" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="727" y="261" font-size="10.5" fill="#7d8590" letter-spacing="0.3">PANIC GUARD</text>
+  <text class="mono" x="806.7" y="261" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">CATCH_UNWIND</text>
+  <rect x="913" y="244" width="128" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="913" y="244" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="923" y="261" font-size="10.5" fill="#7d8590" letter-spacing="0.3">LIB TYPE</text>
+  <text class="mono" x="982.6" y="261" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">CDYLIB</text>
+  <rect x="1049" y="244" width="101" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="1049" y="244" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="1059" y="261" font-size="10.5" fill="#7d8590" letter-spacing="0.3">RPC</text>
+  <text class="mono" x="1085.1" y="261" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">BINCODE</text>
+  <rect x="196" y="278" width="101" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="278" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="206" y="295" font-size="10.5" fill="#7d8590" letter-spacing="0.3">IDL</text>
+  <text class="mono" x="232.1" y="295" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">.CLEVIS</text>
+  <rect x="305" y="278" width="108" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="305" y="278" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="315" y="295" font-size="10.5" fill="#7d8590" letter-spacing="0.3">CODEGEN</text>
+  <text class="mono" x="367.9" y="295" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">RUST</text>
+  <rect x="421" y="278" width="215" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="421" y="278" width="3" height="26" fill="#bb9af7" opacity="0.85"/>
+  <text class="mono" x="431" y="295" font-size="10.5" fill="#7d8590" letter-spacing="0.3">TYPES</text>
+  <text class="mono" x="470.5" y="295" font-size="10.5" fill="#bb9af7" letter-spacing="0.3">STRUCT + LIST + OPTION</text>
+  <line x1="28" y1="328" x2="1172" y2="328" stroke="#1c2638" stroke-width="1"/>
+  <rect x="28" y="338" width="3" height="14" fill="#9ece6a"/>
+  <text class="mono" x="40" y="349" fill="#9ece6a" font-size="10" letter-spacing="1.4">LIFECYCLE</text>
+  <rect x="196" y="360" width="168" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="360" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="206" y="377" font-size="10.5" fill="#7d8590" letter-spacing="0.3">HOT RELOAD</text>
+  <text class="mono" x="279" y="377" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">GENERATION</text>
+  <rect x="372" y="360" width="134" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="372" y="360" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="382" y="377" font-size="10.5" fill="#7d8590" letter-spacing="0.3">ROLLBACK</text>
+  <text class="mono" x="441.6" y="377" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">ENABLED</text>
+  <rect x="514" y="360" width="101" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="514" y="360" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="524" y="377" font-size="10.5" fill="#7d8590" letter-spacing="0.3">DRAIN</text>
+  <text class="mono" x="563.5" y="377" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">LEASE</text>
+  <rect x="623" y="360" width="114" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="623" y="360" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="633" y="377" font-size="10.5" fill="#7d8590" letter-spacing="0.3">RETIRE</text>
+  <text class="mono" x="679.2" y="377" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">REAPER</text>
+  <rect x="745" y="360" width="221" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="745" y="360" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="755" y="377" font-size="10.5" fill="#7d8590" letter-spacing="0.3">DLCLOSE FAIL</text>
+  <text class="mono" x="841.4" y="377" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">RESIDENT_RETIRED</text>
+  <rect x="974" y="360" width="134" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="974" y="360" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="984" y="377" font-size="10.5" fill="#7d8590" letter-spacing="0.3">SNAPSHOT</text>
+  <text class="mono" x="1043.6" y="377" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">ARCSWAP</text>
+  <rect x="196" y="394" width="188" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="394" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="206" y="411" font-size="10.5" fill="#7d8590" letter-spacing="0.3">HOT PATH</text>
+  <text class="mono" x="265.6" y="411" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">IN-FLIGHT CALLS</text>
+  <rect x="392" y="394" width="148" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="392" y="394" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="402" y="411" font-size="10.5" fill="#7d8590" letter-spacing="0.3">UNLOAD</text>
+  <text class="mono" x="448.2" y="411" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">BEST-EFFORT</text>
+  <rect x="548" y="394" width="141" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="548" y="394" width="3" height="26" fill="#9ece6a" opacity="0.85"/>
+  <text class="mono" x="558" y="411" font-size="10.5" fill="#7d8590" letter-spacing="0.3">HEALTH</text>
+  <text class="mono" x="604.2" y="411" font-size="10.5" fill="#9ece6a" letter-spacing="0.3">PRE-COMMIT</text>
+  <line x1="28" y1="444" x2="1172" y2="444" stroke="#1c2638" stroke-width="1"/>
+  <rect x="28" y="454" width="3" height="14" fill="#e0af68"/>
+  <text class="mono" x="40" y="465" fill="#e0af68" font-size="10" letter-spacing="1.4">STORAGE / CONTROL</text>
+  <rect x="196" y="476" width="154" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="476" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="206" y="493" font-size="10.5" fill="#7d8590" letter-spacing="0.3">NEXUSDB</text>
+  <text class="mono" x="258.9" y="493" font-size="10.5" fill="#e0af68" letter-spacing="0.3">REV 4615A6E</text>
+  <rect x="358" y="476" width="134" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="358" y="476" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="368" y="493" font-size="10.5" fill="#7d8590" letter-spacing="0.3">STORAGE</text>
+  <text class="mono" x="420.9" y="493" font-size="10.5" fill="#e0af68" letter-spacing="0.3">SQL + KV</text>
+  <rect x="500" y="476" width="108" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="500" y="476" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="510" y="493" font-size="10.5" fill="#7d8590" letter-spacing="0.3">SQL TABLES</text>
+  <text class="mono" x="583" y="493" font-size="10.5" fill="#e0af68" letter-spacing="0.3">6</text>
+  <rect x="616" y="476" width="101" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="616" y="476" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="626" y="493" font-size="10.5" fill="#7d8590" letter-spacing="0.3">KV TABLE</text>
+  <text class="mono" x="685.6" y="493" font-size="10.5" fill="#e0af68" letter-spacing="0.3">kv</text>
+  <rect x="725" y="476" width="168" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="725" y="476" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="735" y="493" font-size="10.5" fill="#7d8590" letter-spacing="0.3">MOUNT</text>
+  <text class="mono" x="774.5" y="493" font-size="10.5" fill="#e0af68" letter-spacing="0.3">/system/nexusdb</text>
+  <rect x="901" y="476" width="148" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="901" y="476" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="911" y="493" font-size="10.5" fill="#7d8590" letter-spacing="0.3">SHARDS</text>
+  <text class="mono" x="957.2" y="493" font-size="10.5" fill="#e0af68" letter-spacing="0.3">MARKER LOCK</text>
+  <rect x="196" y="510" width="154" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="510" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="206" y="527" font-size="10.5" fill="#7d8590" letter-spacing="0.3">SNAPSHOTS</text>
+  <text class="mono" x="272.3" y="527" font-size="10.5" fill="#e0af68" letter-spacing="0.3">RETAIN 64</text>
+  <rect x="358" y="510" width="161" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="358" y="510" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="368" y="527" font-size="10.5" fill="#7d8590" letter-spacing="0.3">GRANTS</text>
+  <text class="mono" x="414.2" y="527" font-size="10.5" fill="#e0af68" letter-spacing="0.3">SQL AUTHORITY</text>
+  <rect x="527" y="510" width="168" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="527" y="510" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="537" y="527" font-size="10.5" fill="#7d8590" letter-spacing="0.3">SYSTEM PATHS</text>
+  <text class="mono" x="623.4" y="527" font-size="10.5" fill="#e0af68" letter-spacing="0.3">RESERVED</text>
+  <rect x="703" y="510" width="94" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="703" y="510" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="713" y="527" font-size="10.5" fill="#7d8590" letter-spacing="0.3">APPLY</text>
+  <text class="mono" x="752.5" y="527" font-size="10.5" fill="#e0af68" letter-spacing="0.3">YAML</text>
+  <rect x="805" y="510" width="168" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="805" y="510" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="815" y="527" font-size="10.5" fill="#7d8590" letter-spacing="0.3">BOOTSTRAP</text>
+  <text class="mono" x="881.3" y="527" font-size="10.5" fill="#e0af68" letter-spacing="0.3">CLEVIS.CONF</text>
+  <rect x="981" y="510" width="141" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="981" y="510" width="3" height="26" fill="#e0af68" opacity="0.85"/>
+  <text class="mono" x="991" y="527" font-size="10.5" fill="#7d8590" letter-spacing="0.3">ENV</text>
+  <text class="mono" x="1017.1" y="527" font-size="10.5" fill="#e0af68" letter-spacing="0.3">VAR EXPANSION</text>
+  <line x1="28" y1="560" x2="1172" y2="560" stroke="#1c2638" stroke-width="1"/>
+  <rect x="28" y="570" width="3" height="14" fill="#7dcfff"/>
+  <text class="mono" x="40" y="581" fill="#7dcfff" font-size="10" letter-spacing="1.4">TOOLING / OBSERVABILITY</text>
+  <rect x="196" y="592" width="134" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="592" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="206" y="609" font-size="10.5" fill="#7d8590" letter-spacing="0.3">HOST</text>
+  <text class="mono" x="238.8" y="609" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">CLEVIS-HOST</text>
+  <rect x="338" y="592" width="94" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="338" y="592" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="348" y="609" font-size="10.5" fill="#7d8590" letter-spacing="0.3">CLI</text>
+  <text class="mono" x="374.1" y="609" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">CLEVIS</text>
+  <rect x="440" y="592" width="128" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="440" y="592" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="450" y="609" font-size="10.5" fill="#7d8590" letter-spacing="0.3">TUI</text>
+  <text class="mono" x="476.1" y="609" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">TOKYO NIGHT</text>
+  <rect x="576" y="592" width="161" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="576" y="592" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="586" y="609" font-size="10.5" fill="#7d8590" letter-spacing="0.3">TREE</text>
+  <text class="mono" x="618.8" y="609" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">FOCUSED 2-LAYER</text>
+  <rect x="745" y="592" width="121" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="745" y="592" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="755" y="609" font-size="10.5" fill="#7d8590" letter-spacing="0.3">REFRESH</text>
+  <text class="mono" x="807.9" y="609" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">500 MS</text>
+  <rect x="874" y="592" width="154" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="874" y="592" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="884" y="609" font-size="10.5" fill="#7d8590" letter-spacing="0.3">CONTROL</text>
+  <text class="mono" x="936.9" y="609" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">UNIX SOCKET</text>
+  <rect x="196" y="626" width="161" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="196" y="626" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="206" y="643" font-size="10.5" fill="#7d8590" letter-spacing="0.3">STATUS</text>
+  <text class="mono" x="252.2" y="643" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">PLUGIN STATUS</text>
+  <rect x="365" y="626" width="195" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="365" y="626" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="375" y="643" font-size="10.5" fill="#7d8590" letter-spacing="0.3">SNAPSHOT</text>
+  <text class="mono" x="434.6" y="643" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">CONTROL SNAPSHOT</text>
+  <rect x="568" y="626" width="128" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="568" y="626" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="578" y="643" font-size="10.5" fill="#7d8590" letter-spacing="0.3">DEMO</text>
+  <text class="mono" x="610.8" y="643" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">STATE-DEMO</text>
+  <rect x="704" y="626" width="201" height="26" fill="#0d1522" stroke="#2c3850" stroke-width="1"/>
+  <rect x="704" y="626" width="3" height="26" fill="#7dcfff" opacity="0.85"/>
+  <text class="mono" x="714" y="643" font-size="10.5" fill="#7d8590" letter-spacing="0.3">VERIFY</text>
+  <text class="mono" x="760.2" y="643" font-size="10.5" fill="#7dcfff" letter-spacing="0.3">HOT RELOAD + RETIRE</text>
+</svg>
