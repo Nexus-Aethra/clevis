@@ -30,6 +30,36 @@ pub(super) fn detail_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                 kv_accent("path", node.path.clone()),
                 kv("children", node.children.len().to_string()),
             ];
+            let trust = if clevis_rpc::is_system_path(&node.path) {
+                "system"
+            } else {
+                "ordinary"
+            };
+            lines.push(kv("trust_domain", trust.into()));
+            if let Some(policy) = model.scope_policy(&node.path) {
+                lines.push(kv("required_trust", policy.required_trust.clone()));
+                let defaults = if policy.default_grants.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    policy.default_grants.join(", ")
+                };
+                lines.push(kv("default_grants", defaults));
+            }
+            let covering = model.grants_in_subtree(&node.path);
+            lines.push(blank());
+            lines.push(section("子树授权", width));
+            if covering.is_empty() {
+                lines.push(muted("(none)"));
+            } else {
+                for (caller, grant) in covering {
+                    lines.push(Line::from(vec![
+                        Span::styled("✓ ", Style::default().fg(GREEN)),
+                        Span::styled(caller, Style::default().fg(TEXT)),
+                        Span::styled(" → ", Style::default().fg(FAINT)),
+                        Span::styled(grant, Style::default().fg(BLUE)),
+                    ]));
+                }
+            }
             if !node.children.is_empty() {
                 lines.push(blank());
                 lines.push(section("内容", width));
@@ -132,6 +162,7 @@ fn plugin_detail(model: &Model, node: &Node, width: usize) -> Vec<Line<'static>>
     let mut lines = vec![
         kv_accent("path", plugin.path.clone()),
         kv("version", plugin.version.clone()),
+        kv("trust_class", plugin.trust_class.clone()),
         kv_spans(
             "generation",
             vec![
@@ -149,17 +180,25 @@ fn plugin_detail(model: &Model, node: &Node, width: usize) -> Vec<Line<'static>>
         kv("backend", model.backend.clone()),
         section("授权", width),
     ];
-    if plugin.grants.is_empty() {
+    if plugin.effective_grants.is_empty() {
         lines.push(muted("(none)"));
     } else {
-        for grant in &plugin.grants {
+        for grant in &plugin.effective_grants {
+            let source = if plugin.grants.contains(grant) {
+                "direct"
+            } else if plugin.inherited_grants.contains(grant) {
+                "inherited"
+            } else {
+                "effective"
+            };
             lines.push(Line::from(vec![
                 Span::styled("✓ ", Style::default().fg(GREEN)),
                 Span::styled(grant.clone(), Style::default().fg(TEXT)),
+                Span::styled(format!(" · {source}"), Style::default().fg(MUTED)),
             ]));
         }
     }
-    lines.push(muted("权限粒度：caller → service"));
+    lines.push(muted("权限粒度：caller → path subtree (segment boundary)"));
     lines.push(muted("NativeBackend 可信，无逐操作限制"));
     lines.push(blank());
     lines.push(section("接口", width));

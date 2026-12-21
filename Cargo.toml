@@ -4,6 +4,8 @@ members = [
   "crates/foundation/clevis-rpc",
   "crates/foundation/clevis-manifest",
   "crates/foundation/clevis-codegen",
+  "crates/foundation/clevis-trust",
+  "crates/runtime/clevis-build",
   "crates/runtime/clevis-core",
   "crates/runtime/clevis-plugin-sdk",
   "crates/app/clevis-host",

@@ -1,6 +1,6 @@
 use crate::rpc::types::{
     AppendSnapshotResponse, ControlLoadResponse, GrantRecord, PathRecord, PluginRecord,
-    SnapshotMeta, SnapshotResponse, StatsResponse,
+    ScopePoliciesLoadResponse, ScopePolicyRecord, SnapshotMeta, SnapshotResponse, StatsResponse,
 };
 use nexusdb::sql::{SqlSession, SqlValue};
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ impl Store {
         let mut session = self.sql_session()?;
         let mut plugins = Vec::new();
         for row in sql(session.query(
-            "SELECT plugin_id, version, mount, manifest_path, library_path, enabled, auto_load FROM plugins ORDER BY plugin_id",
+            "SELECT plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, artifact_hash, state_schema, priority, concurrency, declared_mount, trust_class FROM plugins ORDER BY plugin_id",
             &[],
         ))?
         .rows
@@ -28,6 +28,12 @@ impl Store {
                 library_path: sql(row.get::<String>("library_path"))?,
                 enabled: sql(row.get::<bool>("enabled"))?,
                 auto_load: sql(row.get::<bool>("auto_load"))?,
+                artifact_hash: sql(row.get::<Option<String>>("artifact_hash"))?.unwrap_or_default(),
+                state_schema: sql(row.get::<Option<i64>>("state_schema"))?.unwrap_or(1) as u32,
+                priority: sql(row.get::<Option<i64>>("priority"))?.unwrap_or(0) as u32,
+                concurrency: sql(row.get::<Option<i64>>("concurrency"))?.unwrap_or(1) as u32,
+                declared_mount: sql(row.get::<Option<String>>("declared_mount"))?,
+                trust_class: sql(row.get::<String>("trust_class"))?,
             });
         }
         let mut paths = Vec::new();
@@ -80,19 +86,24 @@ impl Store {
         .first()
         .is_some();
         let now = now_ms();
-        let mount = SqlValue::from(record.mount.clone());
         let params = [
             SqlValue::from(record.version.as_str()),
-            mount,
+            SqlValue::from(record.mount.clone()),
             SqlValue::from(record.manifest_path.as_str()),
             SqlValue::from(record.library_path.as_str()),
             SqlValue::from(record.enabled),
             SqlValue::from(record.auto_load),
+            SqlValue::from(record.artifact_hash.as_str()),
+            SqlValue::from(record.state_schema as i64),
+            SqlValue::from(record.priority as i64),
+            SqlValue::from(record.concurrency as i64),
+            SqlValue::from(record.declared_mount.clone()),
+            SqlValue::from(record.trust_class.as_str()),
             SqlValue::from(now),
         ];
         if exists {
             sql(session.execute(
-                "UPDATE plugins SET version = ?, mount = ?, manifest_path = ?, library_path = ?, enabled = ?, auto_load = ?, updated_at = ? WHERE plugin_id = ?",
+                "UPDATE plugins SET version = ?, mount = ?, manifest_path = ?, library_path = ?, enabled = ?, auto_load = ?, artifact_hash = ?, state_schema = ?, priority = ?, concurrency = ?, declared_mount = ?, trust_class = ?, updated_at = ? WHERE plugin_id = ?",
                 &[
                     params[0].clone(),
                     params[1].clone(),
@@ -101,12 +112,18 @@ impl Store {
                     params[4].clone(),
                     params[5].clone(),
                     params[6].clone(),
+                    params[7].clone(),
+                    params[8].clone(),
+                    params[9].clone(),
+                    params[10].clone(),
+                    params[11].clone(),
+                    params[12].clone(),
                     SqlValue::from(record.plugin_id.as_str()),
                 ],
             ))?;
         } else {
             sql(session.execute(
-                "INSERT INTO plugins (plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO plugins (plugin_id, version, mount, manifest_path, library_path, enabled, auto_load, artifact_hash, state_schema, priority, concurrency, declared_mount, trust_class, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 &[
                     SqlValue::from(record.plugin_id.as_str()),
                     params[0].clone(),
@@ -116,6 +133,12 @@ impl Store {
                     params[4].clone(),
                     params[5].clone(),
                     params[6].clone(),
+                    params[7].clone(),
+                    params[8].clone(),
+                    params[9].clone(),
+                    params[10].clone(),
+                    params[11].clone(),
+                    params[12].clone(),
                 ],
             ))?;
         }
@@ -243,6 +266,106 @@ impl Store {
         }
     }
 
+    pub fn load_scope_policies(&self) -> Result<ScopePoliciesLoadResponse> {
+        let mut session = self.sql_session()?;
+        let mut policies = Vec::new();
+        for row in sql(session.query(
+            "SELECT scope, required_trust, default_grants, updated_at FROM scope_policies ORDER BY scope",
+            &[],
+        ))?
+        .rows
+        {
+            let raw_grants = sql(row.get::<String>("default_grants"))?;
+            let default_grants: Vec<String> = serde_json::from_str(&raw_grants)
+                .map_err(|error| StoreError::Invalid(format!("scope default_grants: {error}")))?;
+            policies.push(ScopePolicyRecord {
+                scope: sql(row.get::<String>("scope"))?,
+                required_trust: sql(row.get::<String>("required_trust"))?,
+                default_grants,
+                updated_at: sql(row.get::<i64>("updated_at"))? as u64,
+            });
+        }
+        Ok(ScopePoliciesLoadResponse { policies })
+    }
+
+    pub fn put_scope_policy(&self, policy: &ScopePolicyRecord) -> Result<bool> {
+        if policy.scope.trim().is_empty() {
+            return Err(StoreError::Invalid("empty scope".into()));
+        }
+        let grants = serde_json::to_string(&policy.default_grants)
+            .map_err(|error| StoreError::Invalid(format!("encode default_grants: {error}")))?;
+        let mut session = self.sql_session()?;
+        sql(session.begin())?;
+        let outcome = (|| -> Result<()> {
+            let exists = sql(session.query(
+                "SELECT scope FROM scope_policies WHERE scope = ? LIMIT 1",
+                &[SqlValue::from(policy.scope.as_str())],
+            ))?
+            .rows
+            .first()
+            .is_some();
+            if exists {
+                sql(session.execute(
+                    "UPDATE scope_policies SET required_trust = ?, default_grants = ?, updated_at = ? WHERE scope = ?",
+                    &[
+                        SqlValue::from(policy.required_trust.as_str()),
+                        SqlValue::from(grants.as_str()),
+                        SqlValue::from(policy.updated_at as i64),
+                        SqlValue::from(policy.scope.as_str()),
+                    ],
+                ))?;
+            } else {
+                sql(session.execute(
+                    "INSERT INTO scope_policies (scope, required_trust, default_grants, updated_at) VALUES (?, ?, ?, ?)",
+                    &[
+                        SqlValue::from(policy.scope.as_str()),
+                        SqlValue::from(policy.required_trust.as_str()),
+                        SqlValue::from(grants.as_str()),
+                        SqlValue::from(policy.updated_at as i64),
+                    ],
+                ))?;
+            }
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => {
+                sql(session.commit())?;
+                Ok(true)
+            }
+            Err(error) => {
+                let _ = session.rollback();
+                Err(error)
+            }
+        }
+    }
+
+    pub fn delete_scope_policy(&self, scope: &str) -> Result<bool> {
+        if scope == "/system" {
+            return Err(StoreError::Invalid(
+                "the /system scope policy cannot be removed".into(),
+            ));
+        }
+        let mut session = self.sql_session()?;
+        sql(session.begin())?;
+        let outcome = (|| -> Result<bool> {
+            let result = sql(session.execute(
+                "DELETE FROM scope_policies WHERE scope = ?",
+                &[SqlValue::from(scope)],
+            ))?;
+            Ok(result.affected > 0)
+        })();
+        match outcome {
+            Ok(value) => {
+                sql(session.commit())?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = session.rollback();
+                Err(error)
+            }
+        }
+    }
+
     pub fn append_snapshot(
         &self,
         timestamp_ms: u64,
@@ -287,13 +410,25 @@ impl Store {
             &[],
         ))?;
         let Some(row) = result.rows.first() else {
-            return Ok(SnapshotResponse {
-                found: false,
-                seq: 0,
-                timestamp_ms: 0,
-                reason: String::new(),
-                payload: Vec::new(),
-            });
+            return Ok(empty_snapshot());
+        };
+        Ok(SnapshotResponse {
+            found: true,
+            seq: sql(row.get::<i64>("seq"))? as u64,
+            timestamp_ms: sql(row.get::<i64>("timestamp_ms"))? as u64,
+            reason: sql(row.get::<String>("reason"))?,
+            payload: sql(row.get::<String>("payload"))?.into_bytes(),
+        })
+    }
+
+    pub fn get_snapshot(&self, seq: u64) -> Result<SnapshotResponse> {
+        let mut session = self.sql_session()?;
+        let result = sql(session.query(
+            "SELECT seq, timestamp_ms, reason, payload FROM snapshots WHERE seq = ? LIMIT 1",
+            &[SqlValue::from(seq as i64)],
+        ))?;
+        let Some(row) = result.rows.first() else {
+            return Ok(empty_snapshot());
         };
         Ok(SnapshotResponse {
             found: true,
@@ -342,6 +477,16 @@ impl Store {
             return Ok(0);
         };
         Ok(sql(row.get::<i64>("total"))? as u64)
+    }
+}
+
+fn empty_snapshot() -> SnapshotResponse {
+    SnapshotResponse {
+        found: false,
+        seq: 0,
+        timestamp_ms: 0,
+        reason: String::new(),
+        payload: Vec::new(),
     }
 }
 

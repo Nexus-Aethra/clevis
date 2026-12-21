@@ -10,6 +10,38 @@ pub enum ManifestError {
     Invalid { line: usize, message: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    Rpc,
+    Async,
+    Stream,
+    Subscribe,
+    Mmap,
+}
+
+impl MethodKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rpc => "rpc",
+            Self::Async => "rpc_async",
+            Self::Stream => "stream",
+            Self::Subscribe => "subscribe",
+            Self::Mmap => "mmap",
+        }
+    }
+
+    pub fn keyword(value: &str) -> Option<Self> {
+        match value {
+            "rpc" => Some(Self::Rpc),
+            "rpc_async" => Some(Self::Async),
+            "stream" => Some(Self::Stream),
+            "subscribe" => Some(Self::Subscribe),
+            "mmap" => Some(Self::Mmap),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Manifest {
     pub plugin: PluginMeta,
@@ -24,6 +56,11 @@ pub struct PluginMeta {
     pub version: String,
     pub mount: Option<String>,
     pub state_schema: u32,
+    pub priority: u32,
+    pub concurrency: usize,
+    pub backend: String,
+    pub build_backend: Option<String>,
+    pub artifact: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +79,7 @@ pub struct FieldSpec {
 pub struct ImportSpec {
     pub path: String,
     pub version: u32,
+    pub optional: bool,
     pub methods: Vec<String>,
     pub method_specs: Vec<MethodSpec>,
 }
@@ -53,11 +91,21 @@ pub struct ProvideSpec {
     pub methods: Vec<MethodSpec>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MethodSpec {
     pub name: String,
     pub input: String,
     pub output: String,
+    pub kind: MethodKind,
+}
+
+/// A provided interface mapped through the plugin's effective mount point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveService {
+    pub logical_path: String,
+    pub effective_path: String,
+    pub version: u32,
+    pub methods: Vec<MethodSpec>,
 }
 
 /// Type expression used by structured RPC declarations and struct fields.
@@ -147,6 +195,11 @@ impl Manifest {
                 version: String::new(),
                 mount: None,
                 state_schema: 1,
+                priority: 0,
+                concurrency: 1,
+                backend: "native".into(),
+                build_backend: None,
+                artifact: None,
             },
             types: Vec::new(),
             imports: Vec::new(),
@@ -154,6 +207,7 @@ impl Manifest {
         };
         let mut section: Option<Section> = None;
         let mut state_declared = false;
+        let mut plugin_declared = false;
 
         for (index, raw) in text.lines().enumerate() {
             let line_no = index + 1;
@@ -176,8 +230,22 @@ impl Manifest {
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 match parts.as_slice() {
                     [keyword, id, version] if *keyword == "plugin" => {
+                        if plugin_declared {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: "duplicate plugin declaration".into(),
+                            });
+                        }
+                        validate_plugin_id(id, line_no)?;
+                        if version.trim().is_empty() {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: "plugin version is empty".into(),
+                            });
+                        }
                         manifest.plugin.id = (*id).into();
                         manifest.plugin.version = (*version).into();
+                        plugin_declared = true;
                     }
                     [keyword, path] if *keyword == "mount" => {
                         if manifest.plugin.mount.is_some() {
@@ -206,6 +274,48 @@ impl Manifest {
                         manifest.plugin.state_schema = parsed;
                         state_declared = true;
                     }
+                    [keyword, value] if *keyword == "priority" => {
+                        manifest.plugin.priority =
+                            value.parse().map_err(|_| ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("invalid priority: {value}"),
+                            })?;
+                    }
+                    [keyword, value] if *keyword == "concurrency" => {
+                        let parsed: usize = value.parse().map_err(|_| ManifestError::Invalid {
+                            line: line_no,
+                            message: format!("invalid concurrency: {value}"),
+                        })?;
+                        if parsed == 0 || parsed > 256 {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: "concurrency must be between 1 and 256".into(),
+                            });
+                        }
+                        manifest.plugin.concurrency = parsed;
+                    }
+                    [keyword, value] if *keyword == "backend" => {
+                        if !matches!(*value, "native" | "process" | "wasm") {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("unsupported backend: {value}"),
+                            });
+                        }
+                        manifest.plugin.backend = (*value).into();
+                    }
+                    [keyword, value] if *keyword == "build" => {
+                        if !matches!(*value, "cargo" | "npm" | "git" | "local") {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("unsupported build backend: {value}"),
+                            });
+                        }
+                        manifest.plugin.build_backend = Some((*value).into());
+                    }
+                    [keyword, path] if *keyword == "artifact" => {
+                        validate_relative_artifact(path, line_no)?;
+                        manifest.plugin.artifact = Some((*path).into());
+                    }
                     [keyword, name, "{"] if *keyword == "struct" => {
                         validate_type_name(name, line_no)?;
                         if manifest.types.iter().any(|item| item.name == *name) {
@@ -220,16 +330,48 @@ impl Manifest {
                         });
                         section = Some(Section::Struct(manifest.types.len() - 1));
                     }
-                    [keyword, path, version, "{"] if *keyword == "import" => {
+                    [keyword, path, version, "optional", "{"] if *keyword == "import" => {
+                        validate_path(path, line_no)?;
+                        if manifest.imports.iter().any(|item| item.path == *path) {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("duplicate import: {path}"),
+                            });
+                        }
                         manifest.imports.push(ImportSpec {
                             path: (*path).into(),
                             version: parse_version(version, line_no)?,
+                            optional: true,
+                            methods: Vec::new(),
+                            method_specs: Vec::new(),
+                        });
+                        section = Some(Section::Import(manifest.imports.len() - 1));
+                    }
+                    [keyword, path, version, "{"] if *keyword == "import" => {
+                        validate_path(path, line_no)?;
+                        if manifest.imports.iter().any(|item| item.path == *path) {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("duplicate import: {path}"),
+                            });
+                        }
+                        manifest.imports.push(ImportSpec {
+                            path: (*path).into(),
+                            version: parse_version(version, line_no)?,
+                            optional: false,
                             methods: Vec::new(),
                             method_specs: Vec::new(),
                         });
                         section = Some(Section::Import(manifest.imports.len() - 1));
                     }
                     [keyword, path, version, "{"] if *keyword == "provide" => {
+                        validate_path(path, line_no)?;
+                        if manifest.provides.iter().any(|item| item.path == *path) {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("duplicate provide: {path}"),
+                            });
+                        }
                         manifest.provides.push(ProvideSpec {
                             path: (*path).into(),
                             version: parse_version(version, line_no)?,
@@ -249,25 +391,16 @@ impl Manifest {
 
             match section {
                 Some(Section::Import(import_index)) => {
+                    let methods = parse_methods(line, line_no, true)?;
                     let import = &mut manifest.imports[import_index];
-                    if line.starts_with("rpc ") {
-                        let method = parse_rpc(line, line_no)?;
+                    for method in methods {
                         import.methods.push(method.name.clone());
                         import.method_specs.push(method);
-                    } else {
-                        for name in line.split_whitespace() {
-                            import.methods.push((*name).into());
-                            import.method_specs.push(MethodSpec {
-                                name: (*name).into(),
-                                input: "bytes".into(),
-                                output: "bytes".into(),
-                            });
-                        }
                     }
                 }
                 Some(Section::Provide(provide_index)) => {
-                    let provide = &mut manifest.provides[provide_index];
-                    provide.methods.push(parse_rpc(line, line_no)?);
+                    let methods = parse_methods(line, line_no, false)?;
+                    manifest.provides[provide_index].methods.extend(methods);
                 }
                 Some(Section::Struct(type_index)) => {
                     let field = parse_field(line, line_no)?;
@@ -307,8 +440,27 @@ impl Manifest {
                 message: "state schema must be >= 1".into(),
             });
         }
+        if self.plugin.concurrency == 0 || self.plugin.concurrency > 256 {
+            return Err(ManifestError::Invalid {
+                line,
+                message: "concurrency must be between 1 and 256".into(),
+            });
+        }
+        if !matches!(self.plugin.backend.as_str(), "native" | "process" | "wasm") {
+            return Err(ManifestError::Invalid {
+                line,
+                message: format!("unsupported backend: {}", self.plugin.backend),
+            });
+        }
         if let Some(mount) = &self.plugin.mount {
             validate_path(mount, line)?;
+            if mount.starts_with("/system") && mount != "/system" && !mount.starts_with("/system/")
+            {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!("invalid mount path: {mount}"),
+                });
+            }
         }
 
         let mut type_names = HashSet::new();
@@ -393,6 +545,12 @@ impl Manifest {
             validate_path(&import.path, line)?;
             let mut methods = HashSet::new();
             for method in &import.method_specs {
+                if !is_identifier(&method.name) {
+                    return Err(ManifestError::Invalid {
+                        line,
+                        message: format!("invalid import method name: {}", method.name),
+                    });
+                }
                 if !methods.insert(method.name.clone()) {
                     return Err(ManifestError::Invalid {
                         line,
@@ -411,6 +569,163 @@ impl Manifest {
     pub fn service_paths(&self) -> Vec<String> {
         self.provides.iter().map(|item| item.path.clone()).collect()
     }
+
+    /// Maps provided interfaces through the effective mount. Interfaces under
+    /// the declared mount are relocated; explicit absolute system interfaces
+    /// stay at their declared path.
+    pub fn effective_services(&self, mount_override: Option<&str>) -> Vec<EffectiveService> {
+        let declared = self.plugin.mount.as_deref();
+        let effective_mount = mount_override.or(declared);
+        self.provides
+            .iter()
+            .map(|provide| EffectiveService {
+                logical_path: provide.path.clone(),
+                effective_path: effective_service_path(declared, effective_mount, &provide.path),
+                version: provide.version,
+                methods: provide.methods.clone(),
+            })
+            .collect()
+    }
+
+    pub fn interface_hash(&self) -> u64 {
+        let mut hash = Fnv64::new();
+        hash.field(self.plugin.id.as_bytes());
+        for ty in &self.types {
+            hash.field(b"struct");
+            hash.field(ty.name.as_bytes());
+            for field in &ty.fields {
+                hash.field(field.name.as_bytes());
+                hash.field(field.ty.as_bytes());
+            }
+        }
+        for provide in &self.provides {
+            hash.field(b"provide");
+            hash.field(provide.path.as_bytes());
+            hash.field(&provide.version.to_le_bytes());
+            for method in &provide.methods {
+                hash_method(&mut hash, method);
+            }
+        }
+        for import in &self.imports {
+            hash.field(b"import");
+            hash.field(import.path.as_bytes());
+            hash.field(&import.version.to_le_bytes());
+            hash.field(&[u8::from(import.optional)]);
+            for method in &import.method_specs {
+                hash_method(&mut hash, method);
+            }
+        }
+        hash.finish()
+    }
+}
+
+fn hash_method(hash: &mut Fnv64, method: &MethodSpec) {
+    hash.field(method.name.as_bytes());
+    hash.field(method.kind.as_str().as_bytes());
+    hash.field(method.input.as_bytes());
+    hash.field(method.output.as_bytes());
+}
+
+struct Fnv64(u64);
+
+impl Fnv64 {
+    fn new() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+
+    fn field(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+        self.0 ^= 0xff;
+        self.0 = self.0.wrapping_mul(0x100000001b3);
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+pub fn normalize_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('/') || trimmed.contains("..") {
+        return None;
+    }
+    if trimmed.contains(char::is_whitespace) || trimmed.contains('\0') {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for segment in trimmed.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment == "." || segment == ".." {
+            return None;
+        }
+        segments.push(segment);
+    }
+    if segments.is_empty() {
+        Some("/".into())
+    } else {
+        Some(format!("/{}", segments.join("/")))
+    }
+}
+
+pub fn is_path_within(parent: &str, child: &str) -> bool {
+    let Some(parent) = normalize_path(parent) else {
+        return false;
+    };
+    let Some(child) = normalize_path(child) else {
+        return false;
+    };
+    if parent == "/" {
+        return true;
+    }
+    child == parent
+        || (child.starts_with(&parent) && child.as_bytes().get(parent.len()) == Some(&b'/'))
+}
+
+pub fn path_suffix(root: &str, path: &str) -> Option<String> {
+    let root = normalize_path(root)?;
+    let normalized = normalize_path(path)?;
+    if root == "/" {
+        return Some(normalized.trim_start_matches('/').to_string());
+    }
+    if normalized == root {
+        Some(String::new())
+    } else if normalized.starts_with(&root) && normalized.as_bytes().get(root.len()) == Some(&b'/')
+    {
+        Some(normalized[root.len() + 1..].to_string())
+    } else {
+        None
+    }
+}
+
+pub fn join_paths(root: &str, suffix: &str) -> String {
+    let root = normalize_path(root).unwrap_or_else(|| "/".into());
+    let suffix = suffix.trim_matches('/');
+    if suffix.is_empty() {
+        root
+    } else if root == "/" {
+        format!("/{suffix}")
+    } else {
+        format!("{root}/{suffix}")
+    }
+}
+
+pub fn effective_service_path(
+    declared_mount: Option<&str>,
+    effective_mount: Option<&str>,
+    service: &str,
+) -> String {
+    let (Some(declared), Some(effective)) = (declared_mount, effective_mount) else {
+        return service.to_string();
+    };
+    let Some(suffix) = path_suffix(declared, service) else {
+        return service.to_string();
+    };
+    join_paths(effective, &suffix)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -449,24 +764,123 @@ fn validate_method_types(
 }
 
 fn parse_version(value: &str, line: usize) -> Result<u32, ManifestError> {
-    value.parse().map_err(|_| ManifestError::Invalid {
+    let parsed: u32 = value.parse().map_err(|_| ManifestError::Invalid {
         line,
         message: format!("invalid version: {value}"),
-    })
+    })?;
+    if parsed == 0 {
+        return Err(ManifestError::Invalid {
+            line,
+            message: "interface/state version must be >= 1".into(),
+        });
+    }
+    Ok(parsed)
 }
 
-fn parse_rpc(line: &str, line_no: usize) -> Result<MethodSpec, ManifestError> {
-    let rest = line
-        .strip_prefix("rpc ")
-        .ok_or_else(|| ManifestError::Invalid {
+fn validate_plugin_id(value: &str, line: usize) -> Result<(), ManifestError> {
+    if value.is_empty()
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return Err(ManifestError::Invalid {
+            line,
+            message: format!("invalid plugin id: {value}"),
+        });
+    }
+    Ok(())
+}
+
+fn validate_relative_artifact(path: &str, line: usize) -> Result<(), ManifestError> {
+    if path.trim().is_empty() || path.starts_with('/') || path.contains("..") {
+        return Err(ManifestError::Invalid {
+            line,
+            message: format!("invalid artifact path: {path}"),
+        });
+    }
+    Ok(())
+}
+
+fn parse_methods(
+    line: &str,
+    line_no: usize,
+    allow_bare: bool,
+) -> Result<Vec<MethodSpec>, ManifestError> {
+    let first = line.split_whitespace().next().unwrap_or("");
+    if MethodKind::keyword(first).is_some() {
+        return Ok(vec![parse_method(line, line_no)?]);
+    }
+    if !allow_bare {
+        return Err(ManifestError::Invalid {
             line: line_no,
-            message: format!("expected rpc declaration: {line}"),
+            message: format!("expected rpc/stream/subscribe declaration: {line}"),
+        });
+    }
+    let mut methods = Vec::new();
+    for name in line.split_whitespace() {
+        if !is_identifier(name) {
+            return Err(ManifestError::Invalid {
+                line: line_no,
+                message: format!("invalid method name: {name}"),
+            });
+        }
+        methods.push(MethodSpec {
+            name: name.into(),
+            input: "bytes".into(),
+            output: "bytes".into(),
+            kind: MethodKind::Rpc,
+        });
+    }
+    Ok(methods)
+}
+
+fn parse_method(line: &str, line_no: usize) -> Result<MethodSpec, ManifestError> {
+    let (keyword, rest) =
+        line.split_once(char::is_whitespace)
+            .ok_or_else(|| ManifestError::Invalid {
+                line: line_no,
+                message: format!("expected method declaration: {line}"),
+            })?;
+    let kind = MethodKind::keyword(keyword).ok_or_else(|| ManifestError::Invalid {
+        line: line_no,
+        message: format!("unsupported method kind: {keyword}"),
+    })?;
+    let rest = rest.trim();
+    if kind == MethodKind::Subscribe {
+        let open = rest.find('(').ok_or_else(|| ManifestError::Invalid {
+            line: line_no,
+            message: format!("expected (event type): {line}"),
         })?;
+        let close = rest.rfind(')').ok_or_else(|| ManifestError::Invalid {
+            line: line_no,
+            message: format!("expected ): {line}"),
+        })?;
+        if close <= open || !rest[close + 1..].trim().is_empty() {
+            return Err(ManifestError::Invalid {
+                line: line_no,
+                message: format!("invalid subscribe declaration: {line}"),
+            });
+        }
+        let name = rest[..open].trim();
+        let event = rest[open + 1..close].trim();
+        if name.is_empty() || event.is_empty() {
+            return Err(ManifestError::Invalid {
+                line: line_no,
+                message: format!("invalid subscribe declaration: {line}"),
+            });
+        }
+        return Ok(MethodSpec {
+            name: name.into(),
+            input: "bytes".into(),
+            output: event.into(),
+            kind,
+        });
+    }
     let (left, right) = rest
         .split_once("->")
         .ok_or_else(|| ManifestError::Invalid {
             line: line_no,
-            message: format!("expected -> in rpc declaration: {line}"),
+            message: format!("expected -> in method declaration: {line}"),
         })?;
     let left = left.trim();
     let right = right.trim();
@@ -481,22 +895,30 @@ fn parse_rpc(line: &str, line_no: usize) -> Result<MethodSpec, ManifestError> {
     if close <= open {
         return Err(ManifestError::Invalid {
             line: line_no,
-            message: format!("invalid rpc declaration: {line}"),
+            message: format!("invalid method declaration: {line}"),
         });
     }
     let name = left[..open].trim().to_string();
     let input = left[open + 1..close].trim().to_string();
-    let output = right.to_string();
+    let mut output = right.to_string();
+    if kind == MethodKind::Stream {
+        if let Some(stripped) = output.strip_prefix("stream ") {
+            output = stripped.trim().to_string();
+        } else if output == "stream" {
+            output.clear();
+        }
+    }
     if name.is_empty() || input.is_empty() || output.is_empty() {
         return Err(ManifestError::Invalid {
             line: line_no,
-            message: format!("invalid rpc declaration: {line}"),
+            message: format!("invalid method declaration: {line}"),
         });
     }
     Ok(MethodSpec {
         name,
         input,
         output,
+        kind,
     })
 }
 
@@ -525,7 +947,7 @@ fn parse_field(line: &str, line_no: usize) -> Result<FieldSpec, ManifestError> {
 }
 
 fn validate_path(path: &str, line: usize) -> Result<(), ManifestError> {
-    if !path.starts_with('/') || path.contains("..") {
+    if normalize_path(path).is_none() {
         return Err(ManifestError::Invalid {
             line,
             message: format!("invalid interface path: {path}"),
@@ -625,6 +1047,8 @@ mod tests {
         let text = r#"
 plugin plugin-a 0.1.0
 mount /demo/a
+priority 7
+concurrency 4
 
 import /demo/b 1 {
   ping
@@ -639,6 +1063,8 @@ provide /demo/a 1 {
         assert_eq!(manifest.plugin.id, "plugin-a");
         assert_eq!(manifest.plugin.mount.as_deref(), Some("/demo/a"));
         assert_eq!(manifest.plugin.state_schema, 1);
+        assert_eq!(manifest.plugin.priority, 7);
+        assert_eq!(manifest.plugin.concurrency, 4);
         assert!(manifest.types.is_empty());
         assert_eq!(manifest.imports[0].methods, vec!["ping"]);
         assert_eq!(manifest.imports[0].method_specs[0].input, "bytes");
@@ -675,6 +1101,109 @@ provide /demo 1 {
         assert_eq!(manifest.types[1].fields[1].ty, "list<string>");
         assert_eq!(manifest.provides[0].methods[0].input, "EchoRequest");
         assert_eq!(manifest.provides[0].methods[0].output, "EchoResponse");
+    }
+
+    #[test]
+    fn parses_stream_async_subscribe_and_optional_imports() {
+        let text = r#"
+plugin demo 1.0.0
+mount /demo
+backend process
+build cargo
+artifact target/release/libdemo.so
+
+import /upstream 2 optional {
+  rpc ping(bytes) -> bytes
+  stream watch(bytes) -> stream bytes
+  subscribe changes(bytes)
+}
+
+provide /demo 1 {
+  rpc_async work(bytes) -> bytes
+  stream chunks(bytes) -> stream bytes
+  subscribe notices(bytes)
+  mmap buffer(bytes) -> bytes
+}
+"#;
+        let manifest = Manifest::parse(text).unwrap();
+        assert_eq!(manifest.plugin.backend, "process");
+        assert_eq!(manifest.plugin.build_backend.as_deref(), Some("cargo"));
+        assert!(manifest.imports[0].optional);
+        assert_eq!(manifest.imports[0].method_specs[1].kind, MethodKind::Stream);
+        assert_eq!(
+            manifest.imports[0].method_specs[2].kind,
+            MethodKind::Subscribe
+        );
+        assert_eq!(manifest.provides[0].methods[0].kind, MethodKind::Async);
+        assert_eq!(manifest.provides[0].methods[1].kind, MethodKind::Stream);
+        assert_eq!(manifest.provides[0].methods[1].output, "bytes");
+        assert_eq!(manifest.provides[0].methods[2].kind, MethodKind::Subscribe);
+        assert_eq!(manifest.provides[0].methods[3].kind, MethodKind::Mmap);
+    }
+
+    #[test]
+    fn rewrites_services_through_effective_mount() {
+        let manifest = Manifest::parse(
+            "plugin plugin-a 0.1.0
+mount /demo/a
+provide /demo/a 1 {
+  rpc ping(bytes) -> bytes
+}
+",
+        )
+        .unwrap();
+        let services = manifest.effective_services(Some("/team/alpha/a"));
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].logical_path, "/demo/a");
+        assert_eq!(services[0].effective_path, "/team/alpha/a");
+        assert_eq!(
+            effective_service_path(
+                Some("/system/nexusdb"),
+                Some("/team/db"),
+                "/system/nexusdb/kv"
+            ),
+            "/team/db/kv"
+        );
+        assert!(is_path_within("/books", "/books/list"));
+        assert!(!is_path_within("/books", "/bookshelf"));
+        assert_eq!(path_suffix("/books", "/books/a/b").as_deref(), Some("a/b"));
+    }
+
+    #[test]
+    fn interface_hash_is_stable_and_changes_with_schema() {
+        let base = Manifest::parse(
+            "plugin demo 1.0.0
+mount /demo
+state 1
+provide /demo 1 {
+  rpc ping(bytes) -> bytes
+}
+",
+        )
+        .unwrap();
+        let same = Manifest::parse(
+            "plugin demo 1.0.0
+mount /elsewhere
+state 1
+concurrency 4
+provide /demo 1 {
+  rpc ping(bytes) -> bytes
+}
+",
+        )
+        .unwrap();
+        assert_eq!(base.interface_hash(), same.interface_hash());
+        let changed = Manifest::parse(
+            "plugin demo 1.0.0
+mount /demo
+state 1
+provide /demo 1 {
+  rpc ping(string) -> bytes
+}
+",
+        )
+        .unwrap();
+        assert_ne!(base.interface_hash(), changed.interface_hash());
     }
 
     #[test]
@@ -763,5 +1292,23 @@ mount relative/path
         )
         .unwrap_err();
         assert!(error.to_string().contains("invalid interface path"));
+    }
+
+    #[test]
+    fn rejects_zero_concurrency_and_bad_backend() {
+        let error = Manifest::parse(
+            "plugin demo 1.0
+concurrency 0
+",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("concurrency"));
+        let error = Manifest::parse(
+            "plugin demo 1.0
+backend container
+",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unsupported backend"));
     }
 }

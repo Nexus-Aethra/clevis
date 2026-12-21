@@ -20,6 +20,14 @@ struct HostDeleteRequest {
   key: bytes
 }
 
+struct HostListRequest {
+  prefix: bytes
+}
+
+struct HostListResponse {
+  keys: list<bytes>
+}
+
 struct PluginRecord {
   plugin_id: string
   version: string
@@ -28,6 +36,12 @@ struct PluginRecord {
   library_path: string
   enabled: bool
   auto_load: bool
+  artifact_hash: string
+  state_schema: u32
+  priority: u32
+  concurrency: u32
+  declared_mount: option<string>
+  trust_class: string
 }
 
 struct PathRecord {
@@ -89,6 +103,10 @@ struct SnapshotResponse {
   payload: bytes
 }
 
+struct SnapshotSeqRequest {
+  seq: u64
+}
+
 struct SnapshotMeta {
   seq: u64
   timestamp_ms: u64
@@ -101,6 +119,85 @@ struct ListSnapshotsRequest {
 
 struct ListSnapshotsResponse {
   snapshots: list<SnapshotMeta>
+}
+
+struct AuditEvent {
+  seq: u64
+  timestamp_ms: u64
+  actor: string
+  action: string
+  target: string
+  outcome: string
+  detail: string
+}
+
+struct AuditAppendRequest {
+  timestamp_ms: u64
+  actor: string
+  action: string
+  target: string
+  outcome: string
+  detail: string
+}
+
+struct AuditAppendResponse {
+  seq: u64
+}
+
+struct AuditListRequest {
+  limit: u32
+  plugin_id: option<string>
+  action: option<string>
+}
+
+struct AuditListResponse {
+  events: list<AuditEvent>
+}
+
+struct AppliedResourceRecord {
+  namespace: string
+  kind: string
+  name: string
+  spec_hash: string
+}
+
+struct AppliedLoadRequest {
+}
+
+struct AppliedLoadResponse {
+  resources: list<AppliedResourceRecord>
+}
+
+struct AppliedReplaceRequest {
+  namespace: string
+  resources: list<AppliedResourceRecord>
+}
+
+struct SchemaStatusRequest {
+}
+
+struct SchemaStatusResponse {
+  current_version: u32
+  latest_version: u32
+  pending: list<u32>
+}
+
+struct ScopePolicyRecord {
+  scope: string
+  required_trust: string
+  default_grants: list<string>
+  updated_at: u64
+}
+
+struct ScopePoliciesLoadRequest {
+}
+
+struct ScopePoliciesLoadResponse {
+  policies: list<ScopePolicyRecord>
+}
+
+struct ScopeKeyRequest {
+  scope: string
 }
 
 struct RecordPutRequest {
@@ -186,6 +283,7 @@ provide /system/nexusdb/host 1 {
   rpc get(HostGetRequest) -> HostGetResponse
   rpc set(HostSetRequest) -> bool
   rpc delete(HostDeleteRequest) -> bool
+  rpc list(HostListRequest) -> HostListResponse
 }
 
 provide /system/nexusdb/control 1 {
@@ -197,7 +295,15 @@ provide /system/nexusdb/control 1 {
   rpc replace_grants(ReplaceGrantsRequest) -> bool
   rpc append_snapshot(AppendSnapshotRequest) -> AppendSnapshotResponse
   rpc latest_snapshot(LatestSnapshotRequest) -> SnapshotResponse
+  rpc get_snapshot(SnapshotSeqRequest) -> SnapshotResponse
   rpc list_snapshots(ListSnapshotsRequest) -> ListSnapshotsResponse
+  rpc append_audit(AuditAppendRequest) -> AuditAppendResponse
+  rpc list_audit(AuditListRequest) -> AuditListResponse
+  rpc load_applied(AppliedLoadRequest) -> AppliedLoadResponse
+  rpc replace_applied(AppliedReplaceRequest) -> bool
+  rpc load_scope_policies(ScopePoliciesLoadRequest) -> ScopePoliciesLoadResponse
+  rpc put_scope_policy(ScopePolicyRecord) -> bool
+  rpc delete_scope_policy(ScopeKeyRequest) -> bool
 }
 
 provide /system/nexusdb/record 1 {
@@ -217,4 +323,5 @@ provide /system/nexusdb/kv 1 {
 provide /system/nexusdb/admin 1 {
   rpc flush(FlushRequest) -> bool
   rpc stats(StatsRequest) -> StatsResponse
+  rpc schema(SchemaStatusRequest) -> SchemaStatusResponse
 }

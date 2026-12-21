@@ -23,15 +23,15 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 
 | 维度 | 实现 |
 | --- | --- |
-| 原生边界 | `repr(C)` 固定宽度 ABI，ABI v5；Rust 动态库 `cdylib` |
-| 调用模型 | 同步一元 RPC；bincode 帧；`RpcRequest / RpcResponse` |
-| 接口定义 | 简洁行式 DSL `.clevis`：`struct`、`state`、`import`、`provide`、`rpc` |
-| 代码生成 | `clevis rpc generate` 生成类型、客户端、常量与 `STATE_SCHEMA` |
-| 热更新 | 不可变 `RegistrySnapshot`（`ArcSwap`）+ generation lease + drain/retire/reaper |
-| 控制面 | SQL 表保存 `plugins / paths / grants / records / snapshots / meta` |
-| 持久化 | 独立系统插件 `/system/nexusdb`，SQL 与 KV 混合存储 |
-| 声明式控制 | `clevis apply -f resources.yaml` 动态控制挂载与权限 |
-| 可观测性 | `clevis plugin status / snapshot / tui` |
+| 原生边界 | `repr(C)` 固定宽度 ABI，ABI v6 + 静态 `PluginDescriptor`；Rust 动态库 `cdylib` |
+| 调用模型 | 一元 RPC，以及异步 task handle、响应流、事件总线与共享 mmap region；bincode 帧 |
+| 接口定义 | 简洁行式 DSL `.clevis`：`struct`、`state`、`import`、`provide`、`rpc / rpc_async / stream / subscribe / mmap`、`priority`、`concurrency`、`backend` |
+| 代码生成 | `clevis rpc generate` 与 `clevis sdk generate` 生成 Rust / C / TypeScript / Python / Go SDK 与稳定 IR JSON |
+| 热更新 | 不可变 `RegistrySnapshot`（`ArcSwap`）+ generation 实例池 + services 集合变化 + drain/retire/reaper |
+| 控制面 | SQL 表保存 `plugins / paths / grants / records / snapshots / audit / applied_resources / meta` |
+| 持久化 | 独立系统插件 `/system/nexusdb`，SQL schema v3 与 KV 混合存储 |
+| 声明式控制 | `clevis apply -f resources.yaml` 支持多命名空间、dry-run、prune、`Delete`、挂载路由与信任校验 |
+| 可观测性 | `clevis` CLI、`clevis tui` 操作面、快照查询/回放/恢复、审计日志与代际历史 |
 
 ---
 
@@ -39,21 +39,30 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 
 | 内核能力 | 状态 | 说明 |
 | --- | --- | --- |
-| NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL \| RTLD_NOW`；入口符号 `clevis_plugin_entry` |
-| ABI v5 | ✅ | `HostApi` 提供 invoke / reload / status / state / grant / revoke / permissions / plugin_mounts |
-| 路径化路由 | ✅ | `/demo/a`、`/system/nexusdb` 等 VFS 风格服务路径 |
-| 结构化 IDL | ✅ | `struct` 字段 + `rpc name(Input) -> Output`；基础类型、`list<T>`、`option<T>` |
-| 类型化 RPC | ✅ | bincode `encode_typed / decode_typed`，保留旧 `bytes` 方法兼容 |
-| 热重载 | ✅ | 新 generation 先健康检查，再原子切换路由 |
-| 回滚 | ✅ | 旧 generation 保留在 retired 列表，可切回 |
-| 安全退役 | ✅ | 活跃调用归零前不卸载；dlclose 失败显式 `ResidentRetired` |
-| 权限存储 | ✅ | SQL `grants` 表为权威；Runtime 使用 `ArcSwap<PermissionStore>` |
-| 权限边界 | ✅ | `/system/**` 服务不可授予普通插件；内部身份仅 bootstrap 注入 |
-| 插件状态 | ✅ | `host.state_get/set/delete` → 宿主适配器 → KV `state\0...` |
-| 系统持久化 | ✅ | `/system/nexusdb` 默认挂载，SQL + KV 混合，重启恢复 |
-| 声明式 apply | ✅ | YAML `Plugin` / `Grant` 资源，动态改挂载、授权并写快照 |
-| 配置与环境变量 | ✅ | `clevis.conf` 支持字面量、`$VAR`、`${VAR}`；shard 数标记锁 |
-| TUI | ✅ | 聚焦两层路径预览、k9s 风格深色分层配色、500ms 自动刷新（只读） |
+| NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL \| RTLD_NOW`；静态 descriptor + ABI 校验；多实例 generation 池 |
+| ABI v6 | ✅ | 静态 `PluginDescriptor`（id/version/interface hash/state schema/capabilities）；`HostApi` v6 |
+| 路径化路由 | ✅ | 挂载后的 effective 路由 + logical 接口路由；段边界挂载校验；按 priority 选择 provider；聚合节点子树授权 |
+| 结构化 IDL | ✅ | `struct` + `rpc/rpc_async/stream/subscribe/mmap`；稳定 IR JSON 导出 |
+| 类型化 RPC | ✅ | bincode `encode_typed / decode_typed`；协议版本校验并兼容旧 `bytes` 方法 |
+| 热重载 | ✅ | 支持 services 集合变化、挂载 remount、配置热更新；旧代自然排空 |
+| 回滚 | ✅ | 旧 generation 保留在 retired 列表；可 rollback 或从快照恢复 |
+| 安全退役 | ✅ | 活跃调用归零前不卸载；排空/dlclose 未完成显式 `resident_retired` |
+| 在线生命周期 | ✅ | `plugin unload/disable/enable`、在线 reload/rollback、drain 超时与 force |
+| 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
+| 权限边界 | ✅ | 显式 `trust_class`；普通插件不可挂载或获得 `/system/**`；系统准入要求签名校验（宿主受管 `system/**` 目录除外）；运行时守卫拒绝越权系统调用 |
+| 聚合节点作用域 | ✅ | `/team/alpha` 级授权覆盖整个子树（段边界）；scope policy 默认授权由挂载其下的插件继承；remount/remove 立即重算有效权限 |
+| 系统准入 | ✅ | `plugin.admit` 校验签名/hash 后提升为 `trust_class=system`；制品被篡改后重启 fail-closed，并写审计 |
+| 控制 socket 认证 | ✅ | Unix socket + token 文件 0600、peer UID 校验、认证 `ControlEnvelope`；审计表记录操作 |
+| 插件状态 | ✅ | `host.state_get/set/delete` → 宿主适配器 → KV `state\0...`；reload 时按 state schema 迁移 |
+| 系统持久化 | ✅ | `/system/nexusdb` 默认挂载，SQL schema v3 迁移、`trust_class`、`scope_policies`、audit/applied 表、按 seq 读取快照 |
+| 声明式 apply | ✅ | 多 namespace YAML、dry-run、prune、`Delete`、真实挂载路由、授权替换、信任校验 |
+| 配置管理 | ✅ | `clevis.conf` 环境变量引用 + 热重载；插件 config get/set 热应用；`retire_delay_ms`/`drain_timeout_ms`/默认并发 |
+| 信任与供应链 | ✅ | SHA-256 artifact/interface hash、Ed25519 detached 签名、permissive/strict 信任策略、不可变安装目录 |
+| 异步 / 流式 RPC | ✅ | 宿主 `TaskHandle`、响应流、事件 bus（publish/subscribe/poll）、共享 mmap region；SDK 回调 |
+| BuildBackend | ✅ | Cargo / npm / Git / Local 后端、provenance `artifact.json`、`clevis build`、install/update 包管理 |
+| 多语言 SDK | ✅ | Rust / C / TypeScript / Python / Go 生成器，client/server/both/types/docs 模式与 `sdk check` |
+| 插件后端 | ◐ | capability token 签发与策略已实现；Native 可执行；Process/Wasm token 已定义，隔离运行时属 Stage 3 |
+| TUI | ✅ | 聚焦两层路径预览、k9s 风格深色配色、500ms 刷新；命令面板、操作、审计/历史/配置浮层 |
 
 ---
 
@@ -72,14 +81,16 @@ crates/
   foundation/                        稳定契约层（不依赖运行时）
     clevis-abi/                      C ABI、错误码、HostApi / PluginApi
     clevis-rpc/                      RPC 帧、权限表、ControlSnapshot 等共享协议类型
-    clevis-manifest/                 .clevis DSL 解析与校验
-    clevis-codegen/                  Rust 绑定生成
+    clevis-manifest/                 .clevis DSL 解析、校验、挂载/接口 hash
+    clevis-codegen/                  IDL IR + Rust/C/TypeScript/Python/Go 生成器
+    clevis-trust/                    SHA-256 哈希、Ed25519 签名、信任策略
   runtime/                           运行时层
-    clevis-core/                     lib.rs · runtime.rs · loader.rs
-    clevis-plugin-sdk/               插件导出宏、HostContext
+    clevis-core/                     lib.rs · runtime.rs · loader.rs · host_api.rs · events.rs · regions.rs · tasks.rs · backend.rs
+    clevis-plugin-sdk/               导出宏、HostContext、descriptor/stream/event/shm 辅助
+    clevis-build/                    BuildBackend trait + Cargo/npm/Git/Local 后端
   app/                               应用层
-    clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · system/ · commands/
-    clevis-cli/                      CLI 命令与 TUI
+    clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · control/ · system/ · commands/
+    clevis-cli/                      CLI 命令与可操作 TUI
 plugins/
   cli-control/                       /system/cli/*
   plugin-a/                          /demo/a（v1 / v2 feature）
@@ -102,7 +113,7 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          无锁热路径读取
   ├─ Lease.active_calls                  保护在途调用
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + HostApi v5
+  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v6
         │
         ▼
 Plugin .so ── /demo/a · /demo/b · /system/cli-control · /system/nexusdb
@@ -141,19 +152,25 @@ provide /demo/a 1 {
 }
 ~~~
 
-### 04.2 生成绑定
+清单扩展支持 `priority N`、`concurrency N`、`backend native|process|wasm`、`build cargo|npm|git|local`、`artifact PATH`、可选依赖（`import /path 1 optional { ... }`），以及 `rpc`、`rpc_async`、`stream`、`subscribe`、`mmap` 方法类型。
+
+### 04.2 生成绑定与 SDK
 
 ~~~bash
 clevis rpc generate plugins/plugin-a
 clevis rpc check    plugins/plugin-a
+clevis idl export   plugins/plugin-a --out plugin-a.idl.json
+clevis sdk generate plugins/plugin-a --lang rust --mode both --out sdk/rust
+clevis sdk check    plugins/plugin-a --lang rust --mode both --out sdk/rust
 ~~~
 
-生成内容包含：
+生成的 Rust 代码包含：
 
-- `pub const STATE_SCHEMA: u32`；
+- `pub const STATE_SCHEMA`、`INTERFACE_HASH`、`PLUGIN_ID`、`PLUGIN_VERSION`；
 - `types` 模块：带 `Serialize / Deserialize` 的结构体；
-- `imports::<service>::Client`：类型化 RPC 客户端；
-- `provides::<service>`：路径与方法常量。
+- `imports::<service>::Client`：同步、async task 与 stream 客户端；
+- `provides::<service>`：路径、方法与 kind 常量；
+- `clevis sdk generate` 还可生成 C、TypeScript、Python、Go SDK 文件与 `sdk.json`（包含文件 hash、interface hash 和 generator 版本）。
 
 ### 04.3 插件侧入口
 
@@ -166,6 +183,9 @@ struct PluginA {
 }
 
 impl Plugin for PluginA {
+    const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
+    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+
     fn new(host: HostContext, _config: &[u8]) -> Result<Self, RpcError> {
         Ok(Self { host })
     }
@@ -177,20 +197,26 @@ impl Plugin for PluginA {
     }
 }
 
-export_plugin!(PluginA);
+export_plugin!(PluginA, "plugin-a", "0.1.0");
 ~~~
 
-### 04.4 ABI v5 HostApi
+### 04.4 ABI v6 HostApi
 
 | 回调 | 作用 |
 | --- | --- |
 | `invoke` | 插件调用其他路径服务，走宿主权限与路由 |
+| `invoke_async / task_await / task_status / task_cancel` | 绑定 generation lease 的异步 RPC task handle |
+| `invoke_stream / stream_next / stream_cancel` | 流式 RPC 分块读取 |
 | `reload` | 控制插件请求加载新 generation |
-| `status` | 获取当前与 retired generation 状态 |
+| `status` | 获取当前/retired generation、task 与 stream 状态 |
 | `state_get / state_set / state_delete` | 按插件 id 隔离的持久状态 |
 | `grant / revoke` | 在线更新权限表 |
 | `permissions` | 读取当前权限快照 |
 | `plugin_mounts` | 读取 apply 设置的挂载覆盖，用于生成控制快照 |
+| `event_publish / event_subscribe / event_poll / event_unsubscribe` | 带 topic 权限匹配的宿主事件 bus |
+| `shm_create / shm_map / shm_unmap` | 绑定 generation 生命周期的宿主 mmap 共享 region |
+
+协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。
 
 ---
 
@@ -230,11 +256,14 @@ candidate →│ Preparing │ ────────────────�
 
 热重载保证：
 
-- 旧请求在旧 generation 上自然完成；
-- 新请求进入新 generation；
-- 候选加载失败或健康检查失败时保留当前 generation；
-- 失败候选不会污染当前路由；
-- 回滚窗口内可切回旧 generation。
+- 旧请求在旧 generation 上自然完成；新请求进入新 generation；
+- 候选加载、descriptor 校验、健康检查与可选状态迁移在 commit 前完成；
+- 允许 services 集合变化；路由按 provider 冲突与 priority 规则原子重建；
+- 候选失败不会污染当前路由，保留当前 generation；
+- 回滚窗口内可切回旧 generation，也可通过快照恢复；
+- 每个 generation 可配置多个实例（`concurrency N`），让独立调用并行执行；
+- 在线 `unload/disable` 立即移除路由，完成排空或返回 `resident_retired`，并持久化 `enabled=false`；
+- reaper 线程仅持有 Weak runtime，回滚窗口不会阻止 DB 句柄释放。
 
 ---
 
@@ -246,24 +275,29 @@ candidate →│ Preparing │ ────────────────�
 
 | 服务 | 后端 | 权限 |
 | --- | --- | --- |
-| `/system/nexusdb/host` | KV `kv` | 仅内部 `host` |
-| `/system/nexusdb/control` | SQL 表 | 仅内部 `host` |
+| `/system/nexusdb/host` | KV `kv` | 仅内部 `host`（get/set/delete/list prefix） |
+| `/system/nexusdb/control` | SQL 表 | 仅内部 `host`（插件/路径/授权/scope 策略、按 seq 快照、audit、applied） |
 | `/system/nexusdb/record` | SQL `records` | 仅内部 `host` |
 | `/system/nexusdb/kv` | KV `kv` | 仅内部 `host` |
-| `/system/nexusdb/admin` | SQL + KV | 仅内部 `host` |
+| `/system/nexusdb/admin` | SQL + KV | 仅内部 `host`（`flush`、`stats`、`schema`） |
 
 普通插件不能获得 `/system/**` 授权，也不调用存储插件的内部服务；它们只通过 `host.state_get/set/delete` 访问自己命名空间的持久状态。
 
 ### 06.2 SQL 表
 
 ~~~sql
+schema v3（meta.schema_version=3；v1→v2→v3 通过重建 plugins 表兼容嵌入式 SQL，不使用 ALTER TABLE）
 plugins    (plugin_id PK, version, mount, manifest_path, library_path,
-            enabled, auto_load, updated_at)
+            enabled, auto_load, artifact_hash, state_schema, priority,
+            concurrency, declared_mount, trust_class, updated_at)
 paths      (path PK, plugin_id, kind, version)
-grants     (plugin_id, service, UNIQUE(plugin_id, service))
+grants     (plugin_id, service, UNIQUE(plugin_id, service))  -- 显式授权，按路径子树匹配
+scope_policies (scope PK, required_trust, default_grants TEXT / JSON, updated_at)
 records    (namespace, record_key, format_version, schema_version,
             payload BLOB, updated_at, UNIQUE(namespace, record_key))
-snapshots  (seq PK, timestamp_ms, reason, payload TEXT / JSON)
+snapshots  (seq PK, timestamp_ms, reason, payload TEXT / JSON，保留 64 条)
+audit      (seq PK, timestamp_ms, actor, action, target, outcome, detail)
+applied_resources (namespace, kind, name, spec_hash, UNIQUE(namespace, kind, name))
 meta       (meta_key PK, meta_value)
 ~~~
 
@@ -303,13 +337,15 @@ db_shards 1
 
 ### 07.1 权限模型
 
-- 内部身份 `host` 获得全部 `/system/nexusdb/*` 服务；
-- 内部身份 `cli`、`cli-control` 获得 `/system/cli/*` 服务；
-- 以上 bootstrap 权限只存在内存中，不写入 SQL `grants`；
-- 普通插件授权以 SQL `grants` 表为权威：`(plugin_id, service)`；
-- `host.grant` 回调与 apply 都拒绝把 `/system/**` 服务授予普通插件；
-- 在线 `clevis grant / revoke` 立即更新 Runtime `ArcSwap<PermissionStore>`，无需重启；
-- `clevis-control` 快照通过宿主 `permissions` 回调读取当前权限。
+- 内部身份 `host` 获得全部 `/system/nexusdb/*`；`cli`、`cli-control` 获得 `/system/cli/*`；bootstrap 权限只存在内存中，永不写入 SQL `grants`；
+- 显式授权以 SQL `grants` 表为权威：`(plugin_id, service)`；授权按段边界覆盖节点自身与后代（`/team/alpha` 匹配 `/team/alpha/a`，不匹配 `/team/alpha2`）；
+- 聚合节点 `scope_policies` 定义 `default_grants`，由挂载在该作用域下的插件继承；有效授权 = 显式授权 + 祖先策略默认值；scope 写入使用显式 SQL 事务保证崩溃后持久；
+- `clevis scope list|get|set|remove` 管理聚合策略；`/system` 预置 `required_trust=system` 且默认授权为空（最小权限）；默认模板禁止覆盖 `/system/cli/grant`、`/system/cli/revoke`；
+- `trust_class`（`ordinary`/`system`）显式持久化于 `plugins`，绝不由声明或挂载路径推断；`<plugin_dir>/system/**` 是宿主受管系统来源，其他插件必须经签名校验后准入；
+- `clevis plugin admit <id> --mount /system/<path>` 是已认证管理员操作：重新校验 manifest/hash/签名，以 `system=true` 重载，持久化 `trust_class` 并写快照/审计；插件没有准入或 remount 的宿主回调；
+- 普通插件不能挂载到 `/system`、不能获得 `/system/**` 授权；即使权限表被错误写入，运行时也会拒绝普通身份调用 `/system/**`；拒绝 `/` 授权和通配符；
+- 在线 `clevis grant / revoke` 规范化路径、立即更新 Runtime 显式授权（`ArcSwap`），返回考虑祖先继承后的 `effective`，并持久化显式授权（系统显式授权只对系统调用方保留）；
+- 快照输出包含 `trust_class`、直接 `grants`、`inherited_grants`、`effective_grants` 与 `scope_policies`；快照恢复不会回退系统插件/信任，重启时被篡改的系统制品直接拒绝。TUI 通过认证控制 socket 读取可见有效授权。
 
 ### 07.2 YAML Apply
 
@@ -346,7 +382,13 @@ spec:
 - 新插件提供 `manifest` 后自动加载；已加载插件修改 `library / manifest` 触发 reload；
 - `Grant.services` 是该插件的完整普通授权集合，apply 替换旧授权并立即生效；
 - 拒绝 `/system/**` 授权、拒绝将挂载放入 `/system`、拒绝操作 `host / cli / cli-control`；
-- 每次 apply 追加一条 `apply` 快照。
+- 挂载变化立即重建真实运行时路由（effective 路径 = mount + 后缀；logical 接口路径仍可供 import 解析）；
+- `--dry-run` 校验并输出计划，不修改 runtime 或 DB；
+- `--prune` 删除同 namespace 中本次文档缺失的已 apply 资源；
+- `kind: Delete` + `spec.targetKind: Plugin|Grant` 执行显式删除；
+- 多 namespace（`metadata.namespace` 或 `--namespace`）在 `applied_resources` 中独立追踪；
+- `Plugin` 支持 `priority`、`concurrency`；同优先级 provider 冲突和挂载重叠会被拒绝；
+- 每次 apply 追加 `apply` 快照与审计事件。
 
 ---
 
@@ -358,15 +400,27 @@ spec:
 | --- | --- |
 | `clevis rpc generate <plugin-dir>` | 从 `.clevis` 生成 Rust 类型与客户端 |
 | `clevis rpc check <plugin-dir>` | 校验生成绑定是否最新 |
-| `clevis grant <id> <service> --socket PATH` | 在线授予服务权限并写入 SQL |
-| `clevis revoke <id> <service> --socket PATH` | 在线撤销服务权限 |
+| `clevis grant <id> <path> --socket PATH` | 在线授予节点/子树访问权（段边界）并写入 SQL |
+| `clevis revoke <id> <path> --socket PATH` | 撤销直接授权并返回剩余有效权限 |
+| `clevis scope list|get|set|remove` | 管理聚合节点 scope policy 与继承默认授权 |
+| `clevis plugin admit <id> --mount /system/<path>` | 校验签名/hash，提升为 `trust_class=system`，重映射路由并审计 |
 | `clevis apply -f FILE --socket PATH` | 提交 YAML 声明式资源 |
-| `clevis plugin reload <id> --library PATH --manifest FILE` | 触发无中断热重载 |
-| `clevis plugin status --socket PATH` | 输出 Runtime generation 状态 |
-| `clevis snapshot --socket PATH` | 输出控制面快照（与 TUI 同源） |
-| `clevis tui attach --socket PATH` | 打开只读控制台 |
-| `clevis-host serve --config clevis.conf` | 启动宿主与控制 socket |
-| `clevis-host state-demo` | 演示默认挂载、SQL/KV 持久化、重开恢复 |
+| `clevis plugin reload <id|--all> [--library --manifest]` | 触发无中断热重载 |
+| `clevis plugin rollback|unload|disable|enable <id>` | 在线生命周期操作并写审计 |
+| `clevis plugin status --socket PATH` | 输出 generation/task/stream 状态 |
+| `clevis snapshot [list|show|diff|replay|restore]` | 查询、对比、演练或恢复控制面快照 |
+| `clevis audit [--limit N] [--plugin-id ID] [--action NAME]` | 查询 SQL 审计事件 |
+| `clevis config get|set|reload` | 读写插件配置（热应用）与宿主配置热加载 |
+| `clevis build <source> [--backend cargo|npm|git|local]` | 构建带 provenance 的不可变制品包 |
+| `clevis install|update <package-dir>` | 安装/更新不可变插件包并热重载 |
+| `clevis trust keygen|sign|verify` | Ed25519 密钥生成、动态库签名、信任校验 |
+| `clevis idl export`、`clevis sdk list|generate|check|pack` | 稳定 IR JSON 与多语言 SDK 生成 |
+| `clevis migrate status` | 查看 SQL schema 版本与插件 state schema |
+| `clevis backend list|info|capabilities` | 查看构建后端与插件后端/capability token 矩阵 |
+| `clevis call <service> <method>` | 通过认证宿主控制面发起路由 RPC |
+| `clevis tui attach --socket PATH` | 打开可操作控制台 |
+| `clevis-host serve --config clevis.conf` | 启动宿主、token 保护的 Unix socket 与带审计的控制面 |
+| `clevis-host bench` | 运行同步/并行/async/stream/event/共享内存检查 |
 
 ### 08.2 TUI 预览
 
@@ -383,7 +437,7 @@ spec:
   </table>
 </div>
 
-TUI 设计要点：Tokyo-night 风格深色分层配色、无树形连接符、选中行深蓝底 + 左侧蓝标记、围绕焦点显示两层路径预览、500ms 自动刷新、首版只读。
+TUI 设计要点：Tokyo-night 风格深色分层配色、无树形连接符、选中行深蓝底 + 左侧蓝标记、围绕焦点显示两层路径预览、500ms 自动刷新。当前已可操作：`:` 打开命令面板，`R` 重载、`B` 回滚、`U` 卸载、`D` 禁用、`E` 启用、`a` 审计、`H` generation 历史、`c` 配置查看、`?` 帮助；聚合节点详情展示 trust 域、scope policy 与覆盖该子树的授权；`grant/revoke <caller> [path]` 默认作用于选中节点，`scope [path] [grants...]` 更新聚合默认授权，`admit <id> /system/<path>` 进入确认层。危险操作会弹出确认层。
 
 ---
 
@@ -404,9 +458,11 @@ cargo build --release --workspace
 # 一键验收：stage 1 双插件 RPC；stage 2 热重载 / rollback / retire；
 # stage 3 默认挂载 nexusdb、SQL+KV 持久化、在线 grant/revoke、apply、重启恢复
 ./scripts/demo.sh
+./scripts/verify-extended.sh
+./scripts/verify-permissions.sh
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`：
+演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed：
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -422,9 +478,18 @@ clevis-host serve --config .clevis/clevis.conf
 | 默认系统挂载 | 启动后服务包含 `/system/nexusdb/*` |
 | 配置与环境变量 | 字面量 / `$VAR` / `${VAR}` 均可解析；缺失变量启动报错 |
 | Shard 锁 | 同一数据目录改 shard 数报 `shard count mismatch` |
-| 权限边界 | 普通插件申请 `/system/nexusdb/*` 授予被拒绝 |
+| 权限边界 | 普通插件申请 `/system/nexusdb/*` 或 `/system/agent-b` 被拒绝；即使权限表被写坏运行时也拒绝系统调用 |
+| 聚合授权 | `grant plugin-b /team/alpha` 覆盖后代；`/team/alpha2` 不匹配；revoke 后拒绝 |
+| Scope 策略 | `scope set /team/alpha --default-grants /team/alpha/a` 出现在 `inherited_grants` 并生效，移除后拒绝；`/system` 默认授权一次配置供全部系统插件继承 |
+| 系统准入 | 未签名 `plugin admit` 被拒绝；签名准入设置 `trust_class=system`、路由 `/system/**` 且重启保持；被篡改库 fail-closed |
 | Apply | 改挂载为 `/team/alpha/a` 后 `clevis snapshot` 立即显示，重启保持 |
 | 热重载 | 旧 in-flight 调用在 v1 完成，新调用走 v2，失败候选不影响当前 generation |
+| 控制认证 | socket 与 token 文件权限 0600；错误 token 返回 `AUTH_FAILED`；校验 peer UID |
+| 信任 | 严格策略下 `clevis trust verify plugin-a` 通过；未签名包被拒绝 |
+| 快照恢复 | `clevis snapshot restore <seq>` 恢复目标路由/配置；`replay` 只输出计划 |
+| 状态迁移 | 插件 state schema 1→2 reload 通过 `migrate_state` 保留数据 |
+| 安装 | `clevis build` + `plugin install` 写入不可变包；重启从 `.clevis-packages` 加载 |
+| 基准 | `clevis-host bench` 通过并行实例池、async/stream/event/shm 检查 |
 
 ---
 
@@ -432,12 +497,13 @@ clevis-host serve --config .clevis/clevis.conf
 
 | 路径 | 内容 |
 | --- | --- |
-| [crates/foundation](crates/foundation) | `clevis-abi`、`clevis-rpc`、`clevis-manifest`、`clevis-codegen` |
-| [crates/runtime](crates/runtime) | `clevis-core`、`clevis-plugin-sdk` |
+| [crates/foundation](crates/foundation) | `clevis-abi`、`clevis-rpc`、`clevis-manifest`、`clevis-codegen`、`clevis-trust` |
+| [crates/runtime](crates/runtime) | `clevis-core`、`clevis-plugin-sdk`、`clevis-build` |
 | [crates/app](crates/app) | `clevis-host`、`clevis-cli`（含 TUI） |
 | [plugins/system/nexusdb](plugins/system/nexusdb) | SQL + KV 系统存储插件 |
 | [plugins/cli-control](plugins/cli-control) | `/system/cli/*` 控制面插件 |
 | [plugins/plugin-a](plugins/plugin-a)、[plugins/plugin-b](plugins/plugin-b) | 演示与测试插件 |
+| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh) | 核心、扩展与权限/系统作用域端到端验收 |
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC 协议、编码与权限说明 |
 | [doc/storage-plugin.md](doc/storage-plugin.md) | NexusDB 系统插件、SQL/KV、配置、apply |
@@ -452,34 +518,36 @@ clevis-host serve --config .clevis/clevis.conf
 
 **已落地**
 
-- ABI v5 + 原生 cdylib 插件装载；
-- 路径化 RPC、类型化 IDL 与 Rust codegen；
-- generation 热重载、rollback、drain/retire/reaper、ResidentRetired 暴露；
-- NexusDB 系统插件 + SQL/KV 混合持久化 + shard 标记锁；
-- SQL 控制面（插件注册表、路径、权限、版本化记录、快照）；
-- `/system/**` 权限边界、在线 grant/revoke；
-- YAML 声明式 apply 与 TUI 只读控制台。
+- ABI v6 + descriptor/interface hash/state schema 校验 + 原生 cdylib 插件装载；
+- 挂载路由 + logical 接口路由、聚合节点子树授权、scope 策略继承、显式 `trust_class`、签名系统准入与运行时系统路径守卫；结构化 IDL IR 与 Rust/C/TypeScript/Python/Go SDK 生成；
+- generation 热重载（含 services 集合变化）、rollback、drain/retire/reaper、ResidentRetired、在线 unload/disable/enable；
+- 实例池并发、async TaskHandle、stream、事件 bus、共享 mmap region 与协议版本校验；
+- NexusDB 系统插件 + SQL v3 迁移（`trust_class`、`scope_policies`）/KV 持久化/shard 标记锁/审计/applied/快照历史；
+- 制品签名（Ed25519 + SHA-256）、permissive/strict 信任策略、不可变安装包目录、Cargo/npm/Git/Local BuildBackend；
+- SQL 控制面 + 0600 token 认证 Unix socket、审计、快照 list/show/diff/replay/restore、scope 策略管理、系统准入、配置热加载与插件配置编辑；
+- YAML apply 支持 dry-run、prune、Delete、多 namespace 与真实挂载/路由约束；
+- 可操作 TUI：命令面板、确认层、generation 历史/审计/配置浮层；
+- 插件 state schema 迁移钩子；Native/Process/Wasm capability token 签发与策略。
 
 **边界**
 
 - NativeBackend 将插件视为可信原生代码，不做逐操作沙箱；
-- 控制 socket 当前无 token 认证，仅适合受信任本机环境；
-- TUI 首版只读，尚未接入 reload / rollback / revoke 等危险操作；
-- `nexusdb` 系统插件不可热重载，生命周期跟随宿主进程；
-- NexusDB 已有数据目录不支持直接修改 shard 数；
-- 普通插件不开放任意 SQL，也不可获取 `/system/**` 服务授权。
+- ProcessBackend / WasmBackend 隔离执行属于 Stage 3；当前已实现 capability token 签发/策略和后端可用性报告，本宿主构建会拒绝非 native 后端；
+- SharedRegion 当前是宿主进程内零拷贝 mmap；跨进程 fd 传递与零拷贝数据面协议留待后续；
+- NexusDB 已有数据目录不支持直接修改 shard 数；SQL v1→v2→v3 迁移通过重建 plugins 表完成；快照恢复回退普通插件/普通授权，但不会回退系统信任或 scope 策略；
+- 普通插件永远不能获取 `/system/**` 授权或任意 SQL 访问；`/system` 是唯一固定受信根（不因路径名叫 `/sys` 自动提权）；系统默认模板排除控制面写操作路径（`/system/cli/grant|revoke`）；
+- 状态迁移要求插件实现 `migrate_state`；拒绝 schema 降级。
 
 **下一步**
 
-- ProcessBackend / WasmBackend 隔离能力；
-- 异步 RPC、stream、subscribe 与共享内存数据面；
-- 控制 socket 认证、审计事件与 TUI 操作面；
-- BuildBackend / 插件包不可变目录与签名校验；
-- 离线数据迁移工具（按新 shard 数重建数据目录）。
+- 在现有 capability token/backend 契约后接入 Stage 3 ProcessBackend 与 WasmBackend 隔离运行时；
+- 跨进程 SharedRegion fd 传递与零拷贝 RPC 数据面；
+- 按新 shard 数重建数据目录的离线迁移工具；
+- 更完整的多 provider alias/standby 控制与按方法粒度的 schema 兼容校验。
 
 ---
 
 <div align="center">
   <img src="doc/assets/readme-banner.svg" alt="CLEVIS" width="100%" />
-  <p><sub>CLEVIS // NATIVE PLUGIN KERNEL // RUST // ABI v5 · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></sub></p>
+  <p><sub>CLEVIS // NATIVE PLUGIN KERNEL // RUST // ABI v6 · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></sub></p>
 </div>

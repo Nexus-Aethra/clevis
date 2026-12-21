@@ -26,6 +26,10 @@ struct NexusDbPlugin {
 }
 
 impl Plugin for NexusDbPlugin {
+    const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
+    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+    const CAPABILITIES: u64 = clevis_plugin_sdk::clevis_abi::CAP_SYNC;
+
     fn new(host: HostContext, config: &[u8]) -> Result<Self, RpcError> {
         let config: Config = if config.is_empty() {
             Config::default()
@@ -62,6 +66,11 @@ impl Plugin for NexusDbPlugin {
                 let request: HostDeleteRequest = decode_typed(&request.payload)?;
                 let deleted = map_store(self.store.host_delete(&request.key))?;
                 encode_typed(&deleted)
+            }
+            (system_nexusdb_host::PATH, system_nexusdb_host::LIST) => {
+                let request: HostListRequest = decode_typed(&request.payload)?;
+                let keys = map_store(self.store.host_list(&request.prefix))?;
+                encode_typed(&HostListResponse { keys })
             }
             (system_nexusdb_control::PATH, system_nexusdb_control::LOAD) => {
                 let _request: ControlLoadRequest = decode_typed(&request.payload)?;
@@ -107,10 +116,50 @@ impl Plugin for NexusDbPlugin {
                 let response = map_store(self.store.latest_snapshot())?;
                 encode_typed(&response)
             }
+            (system_nexusdb_control::PATH, system_nexusdb_control::GET_SNAPSHOT) => {
+                let request: SnapshotSeqRequest = decode_typed(&request.payload)?;
+                let response = map_store(self.store.get_snapshot(request.seq))?;
+                encode_typed(&response)
+            }
             (system_nexusdb_control::PATH, system_nexusdb_control::LIST_SNAPSHOTS) => {
                 let request: ListSnapshotsRequest = decode_typed(&request.payload)?;
                 let snapshots = map_store(self.store.list_snapshots(request.limit))?;
                 encode_typed(&ListSnapshotsResponse { snapshots })
+            }
+            (system_nexusdb_control::PATH, system_nexusdb_control::APPEND_AUDIT) => {
+                let request: AuditAppendRequest = decode_typed(&request.payload)?;
+                let response = map_store(self.store.append_audit(&request))?;
+                encode_typed(&response)
+            }
+            (system_nexusdb_control::PATH, system_nexusdb_control::LIST_AUDIT) => {
+                let request: AuditListRequest = decode_typed(&request.payload)?;
+                let events = map_store(self.store.list_audit(&request))?;
+                encode_typed(&AuditListResponse { events })
+            }
+            (system_nexusdb_control::PATH, system_nexusdb_control::LOAD_APPLIED) => {
+                let request: AppliedLoadRequest = decode_typed(&request.payload)?;
+                let response = map_store(self.store.load_applied(&request))?;
+                encode_typed(&response)
+            }
+            (system_nexusdb_control::PATH, system_nexusdb_control::REPLACE_APPLIED) => {
+                let request: AppliedReplaceRequest = decode_typed(&request.payload)?;
+                let ok = map_store(self.store.replace_applied(&request))?;
+                encode_typed(&ok)
+            }
+            (system_nexusdb_control::PATH, system_nexusdb_control::LOAD_SCOPE_POLICIES) => {
+                let _request: ScopePoliciesLoadRequest = decode_typed(&request.payload)?;
+                let response = map_store(self.store.load_scope_policies())?;
+                encode_typed(&response)
+            }
+            (system_nexusdb_control::PATH, system_nexusdb_control::PUT_SCOPE_POLICY) => {
+                let request: ScopePolicyRecord = decode_typed(&request.payload)?;
+                let ok = map_store(self.store.put_scope_policy(&request))?;
+                encode_typed(&ok)
+            }
+            (system_nexusdb_control::PATH, system_nexusdb_control::DELETE_SCOPE_POLICY) => {
+                let request: ScopeKeyRequest = decode_typed(&request.payload)?;
+                let ok = map_store(self.store.delete_scope_policy(&request.scope))?;
+                encode_typed(&ok)
             }
             (system_nexusdb_record::PATH, system_nexusdb_record::PUT) => {
                 let request: RecordPutRequest = decode_typed(&request.payload)?;
@@ -176,6 +225,11 @@ impl Plugin for NexusDbPlugin {
                 let response = map_store(self.store.stats())?;
                 encode_typed(&response)
             }
+            (system_nexusdb_admin::PATH, system_nexusdb_admin::SCHEMA) => {
+                let _request: SchemaStatusRequest = decode_typed(&request.payload)?;
+                let response = map_store(self.store.schema_status())?;
+                encode_typed(&response)
+            }
             _ => Err(RpcError::new("NOT_FOUND", "unknown nexusdb method")),
         }
     }
@@ -189,4 +243,4 @@ fn map_store<T>(result: Result<T, StoreError>) -> Result<T, RpcError> {
     result.map_err(|error| RpcError::new("STORE", error.to_string()))
 }
 
-export_plugin!(NexusDbPlugin);
+export_plugin!(NexusDbPlugin, "nexusdb", "0.1.0");

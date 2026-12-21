@@ -1,8 +1,8 @@
 # Clevis 设计文档
 
-- 文档版本：0.1
-- 状态：设计草案
-- 日期：2026-12-18
+- 文档版本：0.2
+- 状态：设计基线；Stage 1/2 与扩展控制面已实现（见第 17、20 节及 `doc/stage-2-results.md`），Stage 3 隔离运行时待接入
+- 日期：2026-12-21（初版 2026-12-18）
 - 关联调研：../research/rust-agent-plugin-frameworks.md
 
 ## 1. 目标与非目标
@@ -101,43 +101,31 @@ Clevis 第一版不包含：
 
 ## 4. Workspace 结构
 
+实际代码按 `foundation -> runtime -> app` 三层组织（详见 `doc/code-layout.md`）：
+
     clevis/
       Cargo.toml
       crates/
-        clevis/              # 宿主二进制
-        clevis-cli/          # 通用 RPC 命令行客户端
-        clevis-abi/          # C ABI、descriptor、错误码
-        clevis-idl/          # IDL 解析、schema、校验
-        clevis-codegen/      # IDL IR、generator host、SDK 打包
-        clevis-sdk/          # 插件 SDK
-        clevis-macros/       # 入口、vtable、shim 宏
-        clevis-loader/       # 发现、验证、加载
-        clevis-registry/     # 服务注册表与快照
-        clevis-router/       # RPC 路由与 lease
-        clevis-rpc/          # sync/async/stream/subscribe/shm
-        clevis-build/        # BuildBackend 协议与构建管线
-        clevis-hotreload/    # generation、drain、retire、reaper
-        clevis-policy/       # 挂载、信任与 backend capability 策略
-        clevis-testkit/      # fixture、benchmark、集成测试
-      plugins/
-        system/
-          cli-control/
-        build/
-          cargo/
-          npm/
-        codegen/
-          rust/
-          c/
-          typescript/
-          python/
-          go/
+        foundation/
+          clevis-abi/          # C ABI v6、PluginDescriptor、HostApi/PluginApi、错误码
+          clevis-rpc/          # RPC 帧、ControlEnvelope、控制请求/响应、快照与权限
+          clevis-manifest/     # .clevis DSL、校验、effective 路由、interface hash
+          clevis-codegen/      # IDL IR JSON、Rust/C/TypeScript/Python/Go 生成器
+          clevis-trust/        # SHA-256、Ed25519、信任策略
         runtime/
-          tools/
-          models/
-          storage/
-          channels/
-          hooks/
+          clevis-core/         # runtime/loader/host_api/events/regions/tasks/backend
+          clevis-plugin-sdk/   # Plugin trait、HostContext、export_plugin!
+          clevis-build/        # BuildBackend 与 Cargo/npm/Git/Local 实现
+        app/
+          clevis-host/         # config/adapter/apply/control/system/commands
+          clevis-cli/          # CLI 控制面与 TUI
+      plugins/
+        cli-control/
+        plugin-a/
+        plugin-b/
+        system/nexusdb/        # SQL + KV 系统存储插件
       doc/
+      scripts/                 # demo.sh、verify-extended.sh
       research/
 
 ## 5. 插件包结构
@@ -568,12 +556,15 @@ SDK 可以发布到 crates.io、npm、PyPI 等生态，也可以作为源码 ven
     api_min: u32
     api_max: u32
     capabilities: u64
-    entrypoint: *const c_char
+    plugin_id_ptr: *const u8
+    plugin_id_len: usize
+    version_ptr: *const u8
+    version_len: usize
     artifact_hash: [u8; 32]
     state_schema_version: u32
     reserved: u32
 
-descriptor 必须是静态、进程生命周期数据，或由 generation 明确持有。
+descriptor 为静态、进程生命周期数据，由导出的 `clevis_plugin_descriptor()` 返回；加载器校验 size、ABI、API 范围、id/version、interface hash、state schema、artifact hash 与能力位。入口符号为 `clevis_plugin_entry()`，返回 `PluginApi` vtable。
 
 ### 8.3 VTable
 
@@ -1409,15 +1400,18 @@ clevis dev 用于插件开发：
 
 持久化由挂载在 `/system/nexusdb` 的原生系统插件提供，宿主不直接链接 NexusDB：
 
-- SQL 表保存结构化控制面数据：`plugins`、`paths`、`grants`、`records`、`snapshots`、`meta`；
-- KV 表 `kv` 保存不透明数据：`state\0{plugin_id}\0{key}`、`config\0{plugin_id}`、`kv/{namespace}/{key}`；
+- SQL schema v3 表保存结构化控制面数据：`plugins`（含 artifact_hash/state_schema/priority/concurrency/declared_mount/`trust_class`）、`paths`、`grants`、`scope_policies`、`records`、`snapshots`、`audit`、`applied_resources`、`meta`；v1→v2→v3 通过重建 `plugins` 回填完成，v2→v3 不从旧 mount 推断系统信任；
+- KV 表 `kv` 保存不透明数据：`state\0{plugin_id}\0{key}`、`config\0{plugin_id}`、`kv/{namespace}/{key}`，`host.list` 支持前缀列举供状态迁移；
 - 宿主通过 `PluginStateStore` 适配器把 `StateStore` 转发到 `/system/nexusdb/host`；
 - 插件注册表、路径、权限和运行时快照以 DB 为权威，启动时默认挂载 `nexusdb` 并恢复；
 - 插件目录由 `clevis.conf` 配置，支持字面量路径或 `$VAR` / `${VAR}` 环境变量；
-- 权限支持在线 `grant/revoke`（ABI v5 宿主回调），Runtime 使用 `ArcSwap<PermissionStore>` 原子更新；
-- `/system/**` 服务不可授予普通插件；普通插件状态只通过 `host.state_*` 访问；
-- 支持 `clevis apply -f resources.yaml` 声明式调和插件挂载与权限，并写入快照；
-- 配置文件仅作 bootstrap 定位，DB 控制面为权威；插件配置只持久化显式变更；`db_shards` 首次初始化后写入 `.clevis-shards` 标记并拒绝不一致配置。
+- 权限支持在线 `grant/revoke`（ABI v6 宿主回调），Runtime 使用 `ArcSwap<PermissionStore>` 原子保存显式与继承授权；授权按段边界覆盖节点子树，聚合节点 `scope_policies` 提供默认授权继承；
+- `trust_class` 显式持久化（ordinary/system），`<plugin_dir>/system/**` 为宿主受管系统来源，其他插件必须经 `plugin.admit` 校验签名/hash 后准入；系统插件默认模板由 `/system` scope 配置，且禁止覆盖控制面写路径；
+- `/system/**` 服务与挂载不可授予/开放给普通插件，运行时对所有 RPC 入口二次校验调用方是否为系统身份；普通插件状态只通过 `host.state_*` 访问；
+- 支持 `clevis apply -f resources.yaml`（多 namespace、dry-run、prune、Delete、挂载路由、授权替换、信任校验）并写入快照；
+- 控制面支持认证 socket（token 0600 + peer UID + 协议校验）、在线 reload/rollback/unload/disable/enable/install/update/admit、scope list/get/set/remove、快照 list/get/diff/restore、审计查询、配置 get/set/reload、信任校验、backend 列表与 migrate 状态；
+- 配置文件仅作 bootstrap 定位，DB 控制面为权威；插件配置只持久化显式变更；`db_shards` 首次初始化后写入 `.clevis-shards` 标记并拒绝不一致配置；热重载只允许可变项；
+- 普通插件升级时按 `state_schema` 调用 `migrate_state`，失败恢复旧状态并拒绝 commit。
 
 详细布局见 `doc/storage-plugin.md`。
 
@@ -1555,28 +1549,21 @@ clevis dev 用于插件开发：
 
 第一阶段完成标志是：一个宿主进程可以加载 echo 插件、通过路由调用、安全卸载，并在此基础上升级到 echo v2，且旧调用不中断。
 
-### 阶段 2：RPC 扩展
+### 阶段 2：RPC 扩展（已实现，详见 `doc/stage-2-results.md`）
 
-- IDL parser、稳定 IR 与 generator 插件协议
-- Rust/C generator
-- TypeScript/Python/Go generator
-- 虚拟接口与多语言 SDK 版本校验
-- CLI idl、sdk、mount、backend 命令
-- async TaskHandle
-- stream
-- subscribe
-- NpmBackend
-- GitBackend
-- ProcessBackend/WasmBackend capability token
+- IDL parser、稳定 IR（`clevis-manifest`、`clevis-codegen/src/ir.rs`）与 generator
+- Rust / C / TypeScript / Python / Go generator 与 `sdk generate/check/list/pack`
+- interface hash / state schema 与 SDK 校验
+- CLI idl、sdk、build、install/update、backend、apply 命令
+- async TaskHandle、stream、subscribe（事件 bus）
+- Cargo / npm / Git / Local BuildBackend 与 provenance
+- Process/Wasm capability token 签发与策略矩阵（隔离执行留待阶段 3）
+- 挂载路由、依赖校验、priority、并发实例池、控制面认证/审计、快照回放与恢复
 
-### 阶段 3：数据与隔离
+### 阶段 3：数据与隔离（部分实现）
 
-- mmap / SharedRegion
-- zero-copy data plane
-- ProcessBackend
-- WasmBackend
-- 构建隔离
-- 完整 benchmark 和压力测试
+- 已实现：宿主进程内匿名 mmap SharedRegion（零拷贝）、事件总线、任务/流生命周期与生成级租约
+- 待实现：跨进程 fd passing 与零拷贝数据面、ProcessBackend 隔离执行、WasmBackend 隔离执行、构建隔离、隔离后端下的完整 benchmark/压力测试
 
 ## 21. 关键风险
 

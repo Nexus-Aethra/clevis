@@ -20,6 +20,23 @@ impl Store {
         self.delete_raw(key)
     }
 
+    pub fn host_list(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        if prefix.is_empty() {
+            return Err(super::StoreError::Invalid(
+                "host list prefix must not be empty".into(),
+            ));
+        }
+        let keys = self.list_prefix(prefix)?;
+        let mut out = Vec::new();
+        for key in keys {
+            if validate_host_key(&key).is_ok() {
+                out.push(key);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     // ---- general raw KV ----
 
     fn kv_base(namespace: &str) -> Result<Vec<u8>> {

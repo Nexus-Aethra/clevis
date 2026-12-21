@@ -1,3 +1,7 @@
+#[rustfmt::skip]
+#[path = "generated/rpc/mod.rs"]
+mod rpc;
+
 use clevis_manifest::Manifest;
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{
@@ -47,6 +51,10 @@ struct CliControl {
 }
 
 impl Plugin for CliControl {
+    const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
+    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+    const CAPABILITIES: u64 = clevis_plugin_sdk::clevis_abi::CAP_SYNC;
+
     fn new(host: HostContext, config: &[u8]) -> Result<Self, RpcError> {
         let config: Config = if config.is_empty() {
             Config::default()
@@ -101,13 +109,39 @@ impl Plugin for CliControl {
                         "plugin id does not match manifest",
                     ));
                 }
+                let mounts = self.host.plugin_mounts().unwrap_or_default();
+                let override_mount = mounts.get(&request.plugin_id).cloned();
+                let effective = manifest.effective_services(override_mount.as_deref());
+                let services: Vec<String> = effective
+                    .iter()
+                    .map(|item| item.effective_path.clone())
+                    .collect();
+                let logical_services: Vec<String> = effective
+                    .iter()
+                    .map(|item| item.logical_path.clone())
+                    .collect();
+                let mount = override_mount.or_else(|| manifest.plugin.mount.clone());
+                let system = mount
+                    .as_deref()
+                    .map(|value| value == "/system" || value.starts_with("/system/"))
+                    .unwrap_or(false);
                 let report = self
                     .host
                     .reload(ReloadRequest {
-                        services: manifest.service_paths(),
                         plugin_id: manifest.plugin.id.clone(),
+                        services,
+                        logical_services,
                         library_path: request.library_path,
                         config: Vec::new(),
+                        version: manifest.plugin.version.clone(),
+                        declared_mount: manifest.plugin.mount.clone(),
+                        mount,
+                        interface_hash: manifest.interface_hash(),
+                        state_schema: manifest.plugin.state_schema,
+                        priority: manifest.plugin.priority,
+                        concurrency: manifest.plugin.concurrency,
+                        system,
+                        backend: manifest.plugin.backend.clone(),
                     })
                     .map_err(|e| RpcError::new("RELOAD", e.to_string()))?;
                 self.manifests
@@ -165,22 +199,27 @@ impl CliControl {
                 .current
                 .iter()
                 .find(|generation| generation.plugin_id == plugin_id);
+            let override_mount = mount_overrides.get(&plugin_id).cloned();
             let services = current
                 .map(|generation| generation.services.clone())
-                .or_else(|| manifest.as_ref().map(|item| item.service_paths()))
-                .unwrap_or_default();
-            let path = mount_overrides
-                .get(&plugin_id)
-                .cloned()
                 .or_else(|| {
-                    manifest
-                        .as_ref()
-                        .and_then(|manifest| manifest.plugin.mount.clone())
+                    manifest.as_ref().map(|item| {
+                        item.effective_services(override_mount.as_deref())
+                            .into_iter()
+                            .map(|service| service.effective_path)
+                            .collect()
+                    })
                 })
+                .unwrap_or_default();
+            let declared_mount = manifest.as_ref().and_then(|item| item.plugin.mount.clone());
+            let path = override_mount
+                .clone()
+                .or_else(|| declared_mount.clone())
                 .unwrap_or_else(|| common_service_path(&services));
-            let version = manifest
-                .as_ref()
-                .map(|item| item.plugin.version.clone())
+            let version = current
+                .map(|generation| generation.version.clone())
+                .filter(|value| !value.is_empty())
+                .or_else(|| manifest.as_ref().map(|item| item.plugin.version.clone()))
                 .unwrap_or_else(|| "unknown".into());
             let retired = status
                 .retired
@@ -195,7 +234,7 @@ impl CliControl {
                 .unwrap_or_default();
             grants.sort();
             plugins.push(PluginSnapshot {
-                plugin_id,
+                plugin_id: plugin_id.clone(),
                 version,
                 path,
                 generation: current.map(|generation| generation.id).unwrap_or_default(),
@@ -207,8 +246,29 @@ impl CliControl {
                     .unwrap_or_default(),
                 services,
                 manifest: manifest.as_ref().map(manifest_info),
+                effective_grants: grants.clone(),
                 grants,
+                inherited_grants: Vec::new(),
                 retired,
+                trust_class: current
+                    .map(|generation| generation.trust_class.clone())
+                    .unwrap_or_else(|| "ordinary".into()),
+                enabled: true,
+                auto_load: true,
+                artifact_hash: current
+                    .map(|generation| generation.artifact_hash.clone())
+                    .unwrap_or_default(),
+                library_path: String::new(),
+                manifest_path: self.manifests.get(&plugin_id).cloned().unwrap_or_default(),
+                state_schema: current
+                    .map(|generation| generation.state_schema)
+                    .or_else(|| manifest.as_ref().map(|item| item.plugin.state_schema))
+                    .unwrap_or(1),
+                priority: current
+                    .map(|generation| generation.priority)
+                    .or_else(|| manifest.as_ref().map(|item| item.plugin.priority))
+                    .unwrap_or(0),
+                declared_mount,
             });
         }
         plugins.sort_by(|left, right| {
@@ -219,6 +279,8 @@ impl CliControl {
         Ok(ControlSnapshot {
             backend: "NativeBackend".into(),
             plugins,
+            scope_policies: Vec::new(),
+            snapshot_seq: 0,
         })
     }
 }
@@ -234,6 +296,7 @@ fn manifest_info(manifest: &Manifest) -> PluginManifestInfo {
                 path: item.path.clone(),
                 version: item.version,
                 methods: item.methods.clone(),
+                optional: item.optional,
             })
             .collect(),
         provides: manifest
@@ -249,10 +312,17 @@ fn manifest_info(manifest: &Manifest) -> PluginManifestInfo {
                         name: method.name.clone(),
                         input: method.input.clone(),
                         output: method.output.clone(),
+                        kind: method.kind.as_str().into(),
                     })
                     .collect(),
             })
             .collect(),
+        mount: manifest.plugin.mount.clone(),
+        state_schema: manifest.plugin.state_schema,
+        priority: manifest.plugin.priority,
+        concurrency: manifest.plugin.concurrency,
+        backend: manifest.plugin.backend.clone(),
+        interface_hash: format!("{:016x}", manifest.interface_hash()),
     }
 }
 
@@ -307,4 +377,4 @@ mod tests {
     }
 }
 
-export_plugin!(CliControl);
+export_plugin!(CliControl, "cli-control", "0.1.0");

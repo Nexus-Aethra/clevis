@@ -1,45 +1,48 @@
 # NexusDB 系统存储插件（/system/nexusdb）
 
-- 状态：已实现
-- 日期：2026-12-20
+- 状态：已实现（SQL schema v3）
+- 日期：2026-12-21
 - 关联：`doc/clevis-design.md`、`doc/rpc-v1.md`
 
 ## 1. 定位
 
 NexusDB 以原生系统插件形式打包为 `plugins/system/nexusdb`（crate `clevis-system-nexusdb`，产物 `libclevis_system_nexusdb.so`），挂载在 `/system/nexusdb`。
 
-宿主 `clevis-host` 不直接依赖 NexusDB；只有存储插件的 `.so` 链接 NexusDB。核心仍通过 `clevis_core::StateStore` 抽象访问持久状态，由宿主侧的 `PluginStateStore` 适配器通过 RPC 转发到存储插件。
+宿主 `clevis-host` 不直接依赖 NexusDB；只有存储插件的 `.so` 链接 NexusDB。核心通过 `clevis_core::StateStore` 抽象访问持久状态，由宿主侧 `PluginStateStore` 适配器通过 RPC 转发到存储插件。
 
-宿主启动时默认最先加载 `<plugin_dir>/system/nexusdb`，再把其余发现的插件加载进来。
+宿主启动时最先加载 `<plugin_dir>/system/nexusdb`，再按依赖拓扑加载其他插件。
 
 ## 2. 服务
 
 | 服务路径 | 后端 | 权限 | 说明 |
 | --- | --- | --- | --- |
-| `/system/nexusdb/host` | KV `kv` | 仅宿主内部身份 `host` | 保存 `state\0...`、`config\0...` |
-| `/system/nexusdb/control` | SQL 表 | 仅宿主内部身份 `host` | 插件注册表、路径、权限、快照 |
-| `/system/nexusdb/record` | SQL 表 `records` | 仅宿主内部身份 `host` | 带 `schema_version` 的结构化记录 |
-| `/system/nexusdb/kv` | KV `kv` | 仅宿主内部身份 `host` | 通用原始 KV、前缀扫描 |
-| `/system/nexusdb/admin` | SQL + KV | 仅宿主内部身份 `host` | `flush`、`stats` |
+| `/system/nexusdb/host` | KV `kv` | 仅内部身份 `host` | `get/set/delete/list`，保存 `state\0...`、`config\0...` 并支持前缀列举 |
+| `/system/nexusdb/control` | SQL 表 | 仅内部身份 `host` | 插件注册表（含 `trust_class`）、路径、权限、scope policies、快照（按 seq 读取/列举）、审计、applied resources |
+| `/system/nexusdb/record` | SQL 表 `records` | 仅内部身份 `host` | 带 `schema_version` 的结构化记录 `put/get/delete/list` |
+| `/system/nexusdb/kv` | KV `kv` | 仅内部身份 `host` | 通用原始 KV `get/set/delete/list` |
+| `/system/nexusdb/admin` | SQL + KV | 仅内部身份 `host` | `flush`、`stats`、`schema` 状态查询 |
 
-普通插件没有任何 `/system/**` 服务的授权，也不能通过 `clevis grant` 或 apply 获得：`/system` 是系统命名空间，宿主回调与 apply 会拒绝向非内部身份授予系统路径服务。普通插件的持久化只通过 `host.state_get/set/delete`（由宿主 `PluginStateStore` 适配器转发到 `/system/nexusdb/host`）。`/record`、`/kv`、`/admin` 保留给宿主内部工具和运维。
+普通插件没有任何 `/system/**` 服务授权，也不能通过 `grant` 或 apply 获得：宿主回调与 apply 会拒绝向非内部身份授予系统路径服务。普通插件的持久化只通过 `host.state_get/set/delete`（经 `PluginStateStore` 转发到 `/system/nexusdb/host`）。
 
-存储插件自身标记为 `reloadable: false`，宿主拒绝热重载它，避免新旧 generation 同时打开同一个 NexusDB 目录。
+`nexusdb` 是受保护系统插件，宿主拒绝在线 reload/卸载它，避免新旧 generation 同时打开同一个数据目录。
 
 ## 3. SQL + KV 混合布局
 
-NexusDB 嵌入式实例使用 database `clevis`。
+数据库名为 `clevis`。SQL 负责结构化控制面/记录，KV 负责不透明状态、配置与原始 KV。
 
-### 3.1 SQL 表（结构化数据）
+### 3.1 SQL 表（schema v3）
 
-- `plugins`：`plugin_id PK, version, mount, manifest_path, library_path, enabled, auto_load, updated_at`
+- `plugins`：`plugin_id PK, version, mount, manifest_path, library_path, enabled, auto_load, artifact_hash, state_schema, priority, concurrency, declared_mount, trust_class, updated_at`
 - `paths`：`path PK, plugin_id, kind(mount/service/mount+service), version`
-- `grants`：`plugin_id, service, UNIQUE(plugin_id, service)`
+- `grants`：`plugin_id, service, UNIQUE(plugin_id, service)`；`service` 为规范化路径（节点或子树前缀，`/**` 落库前归一为子树根）
+- `scope_policies`：`scope PK, required_trust, default_grants TEXT(JSON array), updated_at`；预置 `/system`（`required_trust=system`、空默认授权）
 - `records`：`namespace, record_key, format_version, schema_version, payload BLOB, updated_at, UNIQUE(namespace, record_key)`
-- `snapshots`：`seq PK, timestamp_ms, reason, payload TEXT(JSON)`
-- `meta`：`meta_key PK, meta_value`
+- `snapshots`：`seq PK, timestamp_ms, reason, payload TEXT(JSON)`，保留最近 64 条，支持按 seq 读取
+- `audit`：`seq PK, timestamp_ms, actor, action, target, outcome, detail`，记录控制面与鉴权操作
+- `applied_resources`：`namespace, kind, name, spec_hash, UNIQUE(namespace, kind, name)`，记录 apply 管理的资源归属
+- `meta`：`meta_key PK, meta_value`，保存 `schema_version` 等元数据
 
-表在插件初始化时用 `CREATE TABLE IF NOT EXISTS` 幂等创建。`replace_paths`、`replace_all_paths`、`replace_grants` 在 SQL 事务中完成。
+表在插件初始化时用 `CREATE TABLE IF NOT EXISTS` 幂等创建。嵌入式 SQL 执行器不支持 `ALTER TABLE`，迁移分两步：v1→v2 重建 `plugins`（新增 artifact_hash/state_schema/priority/concurrency/declared_mount）并创建 `audit`、`applied_resources`；v2→v3 再次重建 `plugins` 新增 `trust_class`（**迁移旧数据一律写 `ordinary`，绝不由旧 mount 推断系统信任**）并创建 `scope_policies`、预置 `/system`。`replace_paths`、`replace_all_paths`、`replace_grants`、`put_scope_policy`、`delete_scope_policy` 等写操作均在显式 SQL 事务中提交，保证宿主异常终止后 WAL 可重放。
 
 ### 3.2 KV 表（不透明数据）
 
@@ -47,16 +50,15 @@ KV 使用 table `kv`：
 
 | 物理 key | 写入方 | Value |
 | --- | --- | --- |
-| `state\0{plugin_id}\0{key}` | `/system/nexusdb/host` | 插件私有状态字节 |
+| `state\0{plugin_id}\0{key}` | `/system/nexusdb/host` | 插件私有状态字节（按插件前缀列出供状态迁移） |
 | `config\0{plugin_id}` | `/system/nexusdb/host` | 插件配置快照字节 |
 | `kv/{namespace}/{key}` | `/system/nexusdb/kv` | 任意二进制 value |
 
-`namespace` 只允许 `[A-Za-z0-9._-]+`。旧版的 `record/` KV 前缀不再使用，结构化记录改存 SQL `records` 表。
+`namespace` 只允许 `[A-Za-z0-9._-]+`。旧版 `record/` KV 前缀不再使用，结构化记录改存 SQL `records` 表。
 
-### 3.3 两类“状态”
+### 3.3 快照语义
 
-- 插件持久状态：`state\0...` / `config\0...`，插件跨重载、跨重启恢复。
-- 某时刻运行时状态：`snapshots` 表，每次启动、reload、grant、revoke 后追加一行，`payload` 为 `ControlSnapshot` JSON；首版保留最近 64 条，用于审计和观察，不自动恢复。
+每次启动、reload、rollback、unload/enable/disable、grant/revoke、apply、config 变更、install/update、snapshot restore 后追加一行 `ControlSnapshot` JSON（包含生效挂载、plugin 元数据、权限与状态 schema）并写审计。快照保留最近 64 条；`snapshot list/get/diff/replay/restore` 可读取历史、生成差异、dry-run 回放或恢复（需仍存在对应插件包与 manifest）。
 
 ## 4. 配置与插件目录
 
@@ -67,120 +69,138 @@ plugin_dir ./plugins
 data_dir ./.clevis-data
 control_socket ./.clevis-control.sock
 db_shards 1
-
-# 也可以引用环境变量
-# plugin_dir ${CLEVIS_PLUGIN_DIR}
-# data_dir $CLEVIS_DATA_DIR
-# db_shards ${CLEVIS_DB_SHARDS}
+trust_policy permissive
+trusted_keys ./trusted.pub
+retire_delay_ms 5000
+drain_timeout_ms 5000
+default_concurrency 1
 ```
 
 规则：
 
-- 配置项优先级：CLI 参数（`--plugin-dir`、`--data-dir`、`--control-socket`、`--db-shards`）> 配置文件 > 环境变量兜底（`CLEVIS_PLUGIN_DIR`、`CLEVIS_DATA_DIR`、`CLEVIS_CONTROL_SOCKET`、`CLEVIS_DB_SHARDS`）> 默认值；
-- 配置值支持字面量、`$VAR`、`${VAR}`；变量未设置或为空时启动报错；
-- 配置文件中的相对字面量路径相对于配置文件所在目录解析；CLI 或环境变量给出的相对路径相对于当前工作目录；
-- 默认值：`plugin_dir = ./plugins`、`data_dir = ./.clevis-data`、`control_socket = ./.clevis-control.sock`、`db_shards = 1`；
-- `db_shards` 必须为 `1..=available_parallelism()`；NexusDB 路由是 `hash % shards` 且不持久化路由位置，已有数据目录不支持直接修改 shard 数；
-- 插件首次成功打开数据目录后写入 `.clevis-shards` 标记，之后启动若配置的 shard 数与标记不一致会直接失败，避免静默数据缺失；旧数据目录无标记时按 1 shard 处理；
-- `clevis.conf` 只承担 bootstrap 定位职责，每次启动会读取，但不会把文件配置写回 DB 覆盖控制面状态；
-- 控制面状态以 SQL 为权威：启动发现只写入有差异的 `plugins`/`paths`，并保留 apply 管理的 `mount`、`enabled`、`autoLoad`；
-- 普通插件 `config\0{plugin_id}` 只在首次或显式提供新旧配置时写入，后续启动继承 DB 中已有配置，不再每次重写；`nexusdb` 与 `cli-control` 的 bootstrap/派生配置不写入 DB。
+- 配置项优先级：CLI 参数 > 配置文件 > 环境变量兜底 > 默认值；
+- 配置值支持字面量、`$VAR`、`${VAR}`；变量未设置或为空时启动报错；相对字面量路径相对于配置文件所在目录，CLI/环境变量相对路径相对于当前工作目录；
+- 默认值：`plugin_dir=./plugins`、`data_dir=./.clevis-data`、`control_socket=./.clevis-control.sock`、`db_shards=1`、`trust_policy=permissive`、`retire_delay_ms=5000`、`drain_timeout_ms=5000`、`default_concurrency=1`；
+- `db_shards` 必须为 `1..=available_parallelism()`；已有数据目录首次成功打开后写入 `.clevis-shards` 标记，后续配置不一致直接失败，禁止原地修改 shard 数；
+- 配置热重载（`config.reload`）只应用可变项（信任策略、密钥路径、延迟、默认并发），拒绝修改 `plugin_dir`、`data_dir`、`control_socket`、`db_shards`；
+- `clevis.conf` 只做 bootstrap 定位，不覆盖 DB 控制面；普通插件 config 首次或显式提供时写入 DB，后续启动继承；`nexusdb` 与 `cli-control` 的派生配置不持久化；
+- `trust_policy` 为 `permissive`（允许未签名但拒绝坏签名）或 `strict`（普通插件必须有受信有效签名）；`trusted_keys` 指向可信公钥列表文件。
 
-插件目录包布局：
+插件目录布局：
 
 ```text
 <plugin_dir>/
   system/nexusdb/
     plugin.clevis
     libclevis_system_nexusdb.so
+  system/cli-control/
+    plugin.clevis
+    libclevis_cli_control.so
   <group>/<plugin-dir>/
     plugin.clevis
     <one .so>
+  .clevis-packages/<plugin-id>/<version>-<hash12>/
+    plugin.clevis
+    <library>.so
+    <library>.so.sig
 ```
 
-宿主扫描 `plugin_dir` 下所有包含 `plugin.clevis` 的目录，要求每个包目录恰好一个 `.so`；将插件记录与路径同步进 SQL `plugins`、`paths`。发现的插件默认 `enabled=true`、`auto_load=true`，`nexusdb` 始终最先加载，`cli-control` 优先于普通插件。
+发现阶段跳过隐藏目录与 `.clevis-packages`，隐藏包仓库由 DB `plugins` 记录优先驱动；每个包目录恰好一个 `.so`，发现时计算 artifact SHA-256 并记录。`<plugin_dir>/system/**` 下的插件候选 `trust_class=system`，其余为 `ordinary`；现有 DB 的 `system` 记录只有在 artifact hash 未变且签名仍有效时才保留，否则 fail-closed。普通插件 manifest 声明 `/system` 挂载直接拒绝。`nexusdb` 始终最先加载，`cli-control` 位于受管系统目录并优先于普通插件；依赖按 import 拓扑排序，循环依赖按确定顺序打破，required import 缺失或版本不兼容时记录 pending/失败状态。
 
 ## 5. 启动流程
 
-1. 解析配置，得到 `plugin_dir`、`data_dir`、`control_socket`；
-2. 创建 Runtime，注入内存 bootstrap 权限：`host -> /system/nexusdb/*`，`cli/cli-control -> /system/cli/*`；
+1. 解析配置，得到目录、socket、分片与信任策略；构造 TrustStore（可选加载可信公钥）；
+2. 创建 Runtime，注入内部内存 bootstrap 权限：`host -> /system/nexusdb/*`，`cli/cli-control -> /system/cli/*`；
 3. 从 `<plugin_dir>/system/nexusdb` 加载系统存储插件，传入 `{"data_dir": ..., "shards": N}`；
-4. 扫描 `plugin_dir`，只把有差异的 `plugins` / `paths` 同步进 SQL；
-5. 读取 SQL `grants`，与 bootstrap 权限合并后原子替换 Runtime 权限表；
-6. 加载启用的插件（`cli-control` 优先）；
-7. 追加 `startup` 快照；
-8. `serve` 开始监听 Unix control socket。
+4. 运行 SQL schema 迁移，从 SQL `plugins` 恢复 DB 管理的记录（含 `.clevis-packages` 安装结果）；再扫描 `plugin_dir` 同步有差异的插件元数据；
+5. 读取 SQL `scope_policies`（缺失时种子 `/system`）与 SQL `grants`，与 bootstrap 权限合并后原子替换 Runtime 显式权限；
+6. 按 `record.trust_class` 校验 artifact hash 与签名（受管 `system/**` 可免签名；其余系统插件必须已验证签名）；按依赖拓扑加载启用插件（`cli-control` 优先）；
+   - 启动/重载后按插件挂载点计算祖先 scope 的 `default_grants`，写入 Runtime 继承权限并用于 `effective_grants`；
+7. 传入旧 `state_schema`，在新代上执行 `migrate_state`（仅当新插件声明更高 schema 且存在状态键时）；
+8. 追加 `startup` 快照与审计；
+9. `serve` 绑定 Unix control socket（0600）、生成 token 文件（0600）并开始监听。
 
-## 6. 权限与在线控制
+## 6. 权限、认证与在线控制
 
-- 用户/插件授权以 SQL `grants` 表为权威，按 `(plugin_id, service)` 存储；
-- 内部身份 `host`、`cli`、`cli-control` 的 bootstrap 权限只在内存中维护，不写入 DB；
-- `/system/**` 服务不可授予普通插件：`host.grant` 与 apply 都会拒绝这类授权；
-- ABI v5 的 `HostApi` 包含 `grant`、`revoke`、`permissions`、`plugin_mounts` 回调；
-- `cli-control` 的 `grant/revoke` 调用宿主回调更新 Runtime 权限，`serve` 在请求成功后同步写回 SQL `grants` 并追加快照；
-- `clevis grant/revoke <plugin-id> <service> --socket PATH` 通过 control socket 生效，无需重启宿主；
-- `clevis snapshot --socket PATH` 返回当前控制面快照（与 TUI 使用同一接口）。
+- 权限模型：显式授权（`grants`）+ 聚合节点策略（`scope_policies`）+ 内部 bootstrap；有效权限 = 直接 + 继承，按段边界匹配；
+- 内部身份 `host`、`cli`、`cli-control` 的 bootstrap 权限只在内存中存在，不写入 DB；系统插件显式授权可持久化，普通插件的 `/system/**` 授权始终拒绝并在启动/同步时过滤；
+- `trust_class` 显式分类：`system` 插件不能由 apply/install/update 管理；`plugin.admit` 校验签名与 hash 后将其挂入 `/system/<path>`，写入 DB/快照/审计；篡改库文件后重启报错 fail-closed；
+- 运行时 `allows` 对 `/system/**` 二次校验调用方身份：内部身份或系统插件；普通插件即使权限表被错误写入也拒绝；
+- 聚合节点 `scope_policies`：默认授权由挂载其下的插件自动继承；`scope set/remove` 实时重算；系统默认模板禁止覆盖 `/system/cli/grant|revoke`；
+- 控制 socket 每次启动生成随机 32 字节 token 写入 `<socket>.token`（0600）、socket 自身 0600、新建父目录 0700；请求必须经过 `ControlEnvelope` 协议版本、peer UID（`SO_PEERCRED`）与常量时间 token 校验，失败返回 `AUTH_FAILED` 并写审计；
+- CLI 支持 `--token`、`--token-file`、`CLEVIS_CONTROL_TOKEN` 或自动读取 `<socket>.token`；
+- 控制方法由宿主 `/system/host/control` 处理：`snapshot.current`、`status`、`plugin.reload/rollback/unload/disable/enable/install/update/admit`、`scope.list/get/set/remove`、`snapshot.list/get/diff/restore`、`config.get/set/reload`、`audit.list`、`call`、`migrate.status`、`trust.verify`、`grant/revoke`、`backend.list`，以及 `/system/host/apply`；
+- `plugin.unload` 强制停止时若活跃调用未在 drain 超时内归零，NativeBackend 不会悬空 destroy，而是标记 `resident_retired` 并报告原因；`disable` 同时停用/设为未启用，`enable` 设为启用并加载；
+- `plugin.install/update` 从构建产物目录校验 descriptor 与签名后复制到不可变 `.clevis-packages/<id>/<version>-<hash12>/`，随后加载/重载并写 DB、快照与审计；旧版本目录保留供回滚或快照恢复。
 
 ## 7. 声明式 apply（YAML）
 
-`clevis apply -f resources.yaml --socket PATH` 通过控制 socket 把资源提交给运行中的宿主（服务 `/system/host/apply`），宿主立即调和 DB、Runtime 权限和插件挂载元数据，并追加一条 `apply` 快照。
+`clevis apply -f resources.yaml` 经 `/system/host/apply` 提交，支持原始 YAML 文档或 JSON 信封：
 
-支持两种资源：
+```json
+{"yaml": "...", "namespace": "team-a", "prune": false, "dryRun": false}
+```
+
+资源示例：
 
 ```yaml
 apiVersion: clevis/v1
 kind: Plugin
 metadata:
   name: plugin-a
+  namespace: team-a
 spec:
-  mount: /team/alpha/a       # 可选，覆盖插件挂载路径
-  manifest: plugin-a/plugin.clevis  # 可选，相对 plugin_dir
-  library: plugin-a/libclevis_plugin_a.so # 可选，相对 plugin_dir
-  version: "0.1.0"           # 可选
-  enabled: true              # 可选
-  autoLoad: true             # 可选
+  version: "0.1.0"
+  mount: /team/alpha/a
+  manifest: plugin-a/plugin.clevis
+  library: plugin-a/libclevis_plugin_a.so
+  enabled: true
+  autoLoad: true
+  priority: 10
+  concurrency: 4
 ---
 apiVersion: clevis/v1
 kind: Grant
 metadata:
   name: plugin-a
 spec:
-  services:
-    - /demo/b
+  services: [/demo/b]
+---
+apiVersion: clevis/v1
+kind: Delete
+metadata:
+  name: plugin-a
+  namespace: team-a
+spec:
+  targetKind: Plugin
 ```
 
 规则：
 
-- `Plugin` 以 `metadata.name` 为 plugin id；省略的可选字段保留现有值；
-- 新插件需要提供 `manifest`（`library` 省略时从 manifest 同目录寻找唯一 `.so`）；
-- `mount` 必须是以 `/` 开头的普通路径，不能位于 `/system` 下；挂载变化即时反映到 `paths` 表、DB 快照和 TUI 快照；
-- `Grant` 的 `services` 是该插件的完整目标授权集合，apply 会替换该插件原有普通授权；不能授权 `/system/**`，也不能操作内部身份 `host`、`cli`、`cli-control`；
-- 已加载插件修改 `library`/`manifest` 会触发 reload，失败则整体返回错误；未加载且启用的插件会被加载；
-- `enabled=false` 或 `autoLoad=false` 写入注册表，对已加载插件不强制卸载，下次宿主启动生效；
-- 挂载与权限变化不需要重启宿主，重启后从 SQL 恢复。
+- 多 namespace：资源可通过 `metadata.namespace` 指定，`--namespace` 或信封 `namespace` 提供默认值；`applied_resources` 按 namespace 记录归属；
+- `prune` 只清理本次 touched namespace 中缺失的资源（若同一资源仍被其他 namespace 拥有则跳过）；`dryRun` 只生成计划与差异，不写 DB、不改运行时；
+- `Plugin` 省略的可选字段保留现有值；新插件需提供 `manifest`（`library` 省略时从 manifest 同目录寻找唯一 `.so`）；`mount` 必须为 `/` 开头且不在 `/system` 下；挂载与接口集合变化会真实执行 remount/reload（`effective_services` 路由）；
+- `Grant` 的 `services` 是该插件完整普通授权集合并替换其普通授权；支持聚合节点路径（按段边界覆盖子树）与 `/**` 归一化；禁止授予 `/`、`/system/**` 或操作内部身份；
+- `Delete` 的 `spec.targetKind` 为 `Plugin` 或 `Grant`；删除插件前先做 desired-state import 校验，有依赖者会被拒绝，需在同一文档删除依赖闭包；
+- apply 变更写入 DB、快照与审计；dry-run 同样返回 action 列表（`created/updated/deleted/pruned` 等）。
 
-## 8. 演示与验证
+## 8. 测试与演示
 
 ```bash
 ./scripts/demo.sh
+./scripts/verify-extended.sh
+./scripts/verify-permissions.sh
 ```
 
-stage 3 覆盖：
+演示与扩展验证覆盖：环境变量配置、`/system/nexusdb` 默认挂载、插件状态/配置经宿主适配器持久化、SQL records 与 KV、普通插件禁授 `/system/**`、在线 grant/revoke/reload/rollback/unload/disable/enable、挂载路由 `/team/alpha/a`、apply dry-run/prune/多 namespace/Delete、严格信任与 token 认证、snapshot list/get/diff/restore、审计、schema v3 迁移、插件 state schema 迁移、构建后端与 `.clevis-packages` 安装/重启持久。`verify-permissions.sh` 专项覆盖：聚合子树授权与边界、revoke 效果、scope 默认继承与移除、系统准入签名要求、普通调用方系统路由/授权拒绝、系统 scope 默认与控制面路径保护、审计、重启持久与篡改库 fail-closed。
 
-- 配置文件用 `${CLEVIS_PLUGIN_DIR}` 等环境变量解析路径；
-- 宿主默认挂载 `/system/nexusdb`；
-- plugin-a 状态经 `host.state_set` -> `/system/nexusdb/host` -> KV 持久化；
-- 宿主内部以 `host` 身份验证 SQL `records` 的 `schema_version` 读写和 KV 原始读写；
-- 重载 plugin-a 后状态仍在；
-- 撤销权限后调用立即被拒绝，重新授权后恢复；
-- 普通插件申请 `/system/nexusdb/kv` 授权被拒绝；
-- `serve` 下在线 grant/revoke/reload、`apply` 修改挂载与授权、`snapshot` 展示新挂载路径；
-- 重启 `serve` 后 apply 的挂载与授权仍从 DB 恢复。
+NexusDB crate 单测覆盖：SQL/KV/audit/applied/snapshot/scope policy 更新与删除重开持久性、v1 与 v2 数据库迁移 v3（且不从旧 mount 推断系统信任）、`.clevis-shards` 标记锁。
 
 ## 9. 当前边界
 
-- 不向普通插件开放任意 SQL 或 `/system/**` 服务；普通插件持久状态用 `host.state_*`，后续如需结构化插件数据再设计宿主代理 API。
+- 不向普通插件开放任意 SQL 或 `/system/**` 服务；后续如需结构化插件数据再设计宿主代理 API。
 - `nexusdb` 系统插件不可热重载，生命周期跟随宿主进程。
-- 快照历史保留最近 64 条，暂不做自动回滚恢复。
+- 快照保留最近 64 条；restore 依赖对应插件包与 manifest 仍可用，不负责重新构建二进制；restore 只回退普通插件与显式授权，不回退 `trust_class`/系统插件，也不改写 scope policies。
 - 旧版本 KV 中的 `record/` 前缀数据不做自动迁移。
-- apply 的 `enabled`/`autoLoad` 变更对已加载插件只写注册表，不执行强制卸载。
+- 事件总线为进程内有界队列、at-most-once；共享 region 为宿主进程内匿名 mmap 零拷贝，跨进程 fd passing 与 Process/Wasm 隔离运行时属 Stage 3。
+- NativeBackend 将插件视为可信原生代码，不提供逐操作沙箱；Process/Wasm 仅完成 capability token 签发/校验与后端策略矩阵，执行隔离尚未接入。

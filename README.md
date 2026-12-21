@@ -24,15 +24,15 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 
 | Dimension | Implementation |
 | --- | --- |
-| Native boundary | `repr(C)` fixed-width ABI, ABI v5; Rust `cdylib` plugins |
-| Call model | Synchronous unary RPC; bincode frames; `RpcRequest / RpcResponse` |
-| Interface definition | Concise line DSL `.clevis`: `struct`, `state`, `import`, `provide`, `rpc` |
-| Code generation | `clevis rpc generate` emits types, clients, constants and `STATE_SCHEMA` |
-| Hot update | Immutable `RegistrySnapshot` (`ArcSwap`) + generation lease + drain/retire/reaper |
-| Control plane | SQL tables `plugins / paths / grants / records / snapshots / meta` |
-| Persistence | Dedicated system plugin `/system/nexusdb` with SQL + KV hybrid storage |
-| Declarative control | `clevis apply -f resources.yaml` dynamically changes mounts and grants |
-| Observability | `clevis plugin status / snapshot / tui` |
+| Native boundary | `repr(C)` fixed-width ABI, ABI v6 + static `PluginDescriptor`; Rust `cdylib` plugins |
+| Call model | Unary RPC plus async task handles, response streams, event bus and shared mmap regions; bincode frames |
+| Interface definition | Concise line DSL `.clevis`: `struct`, `state`, `import`, `provide`, `rpc / rpc_async / stream / subscribe / mmap`, `priority`, `concurrency`, `backend` |
+| Code generation | `clevis rpc generate` and `clevis sdk generate` emit Rust / C / TypeScript / Python / Go SDKs + stable IR JSON |
+| Hot update | Immutable `RegistrySnapshot` (`ArcSwap`) + generation pool + service-set changes + drain/retire/reaper |
+| Control plane | SQL tables `plugins / paths / grants / records / snapshots / audit / applied_resources / meta` |
+| Persistence | Dedicated system plugin `/system/nexusdb` with SQL schema v3 + KV hybrid storage |
+| Declarative control | `clevis apply -f resources.yaml` with namespaces, dry-run, prune, `Delete`, mount routing and trust checks |
+| Observability | `clevis` CLI, `clevis tui` operational console, snapshots/replay/restore, audit log and generation history |
 
 ---
 
@@ -40,21 +40,30 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 
 | Kernel capability | Status | Notes |
 | --- | --- | --- |
-| NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL / RTLD_NOW`; entry symbol `clevis_plugin_entry` |
-| ABI v5 | ✅ | `HostApi` exposes invoke / reload / status / state / grant / revoke / permissions / plugin_mounts |
-| Path-based routing | ✅ | VFS-style service paths such as `/demo/a` and `/system/nexusdb` |
-| Structured IDL | ✅ | `struct` fields + `rpc name(Input) -> Output`; primitives, `list<T>`, `option<T>` |
-| Typed RPC | ✅ | bincode `encode_typed / decode_typed`; legacy `bytes` methods stay compatible |
-| Hot reload | ✅ | Candidate generation passes health check before atomic route swap |
-| Rollback | ✅ | Previous generation is kept in the retired list and can be restored |
-| Safe retirement | ✅ | Never unload while active calls remain; failed dlclose surfaces `ResidentRetired` |
-| Permission storage | ✅ | SQL `grants` is authoritative; Runtime uses `ArcSwap<PermissionStore>` |
-| Permission boundary | ✅ | `/system/**` services cannot be granted to ordinary plugins; internal identities use bootstrap grants only |
-| Plugin state | ✅ | `host.state_get/set/delete` → host adapter → KV `state\0...` |
-| System persistence | ✅ | `/system/nexusdb` mounted by default, SQL + KV, restored across restarts |
-| Declarative apply | ✅ | YAML `Plugin` / `Grant` resources change mounts and grants and append snapshots |
-| Config & env vars | ✅ | `clevis.conf` supports literals, `$VAR` and `${VAR}`; shard count is marker-locked |
-| TUI | ✅ | Focused two-layer path preview, k9s-inspired dark layered palette, 500 ms refresh (read-only) |
+| NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL / RTLD_NOW`; descriptor + ABI validation; multi-instance generation pool |
+| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v6 |
+| Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
+| Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
+| Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
+| Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; old generation drains |
+| Rollback | ✅ | Previous generation stays in retired list; rollback or snapshot restore switches routes back |
+| Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
+| Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags |
+| Permission storage | ✅ | SQL `grants` explicit grants + `scope_policies` defaults; effective = direct + inherited; Runtime uses `ArcSwap` explicit/inherited stores |
+| Permission boundary | ✅ | Explicit `trust_class`; ordinary plugins can never mount or receive `/system/**`; system admission requires verified signature unless from host-managed `system/**`; runtime guard blocks system calls |
+| Aggregate-node scopes | ✅ | Grant on `/team/alpha` covers its whole subtree (segment boundary); scope policy grants inherited by plugins mounted below; remove/remount recomputes effective permissions |
+| System admission | ✅ | `plugin.admit` verifies signature/hash and promotes a plugin to `trust_class=system`; tampered artifacts fail closed on restart; audit recorded |
+| Control socket auth | ✅ | Unix socket + token file mode 0600, peer UID check, authenticated `ControlEnvelope`; audit table records actions |
+| Plugin state | ✅ | `host.state_get/set/delete` → host adapter → KV `state\0...`; schema migration hook on reload |
+| System persistence | ✅ | `/system/nexusdb` mounted by default, SQL schema v3 migrations, `trust_class`, `scope_policies`, audit/applied tables, snapshots by seq |
+| Declarative apply | ✅ | Multi-namespace YAML, dry-run, prune, `Delete`, mount routing, grant replacement, trust verification |
+| Config management | ✅ | `clevis.conf` env refs + hot reload; plugin config get/set + hot apply; `retire_delay_ms`/`drain_timeout_ms`/default concurrency |
+| Trust & supply chain | ✅ | SHA-256 artifact/interface hashes, Ed25519 detached signatures, permissive/strict trust policy, immutable install layout |
+| Async / streaming RPC | ✅ | Host `TaskHandle`, response streams, event bus (subscribe/publish/poll), shared mmap regions; SDK host callbacks |
+| BuildBackend | ✅ | Cargo / npm / Git / Local backends, provenance `artifact.json`, `clevis build`, install/update packages |
+| Multi-language SDK | ✅ | Rust / C / TypeScript / Python / Go generators, modes client/server/both/types/docs, `sdk check` |
+| Plugin backends | ◐ | Capability token authority + policy; Native executes; Process/Wasm capability tokens defined but execution isolation is Stage 3 |
+| TUI | ✅ | Focused two-layer path preview, k9s-inspired dark palette, 500 ms refresh; command palette, actions, audit/history/config overlays |
 
 ---
 
@@ -73,14 +82,16 @@ crates/
   foundation/                        stable contracts (no runtime dependency)
     clevis-abi/                      C ABI, status codes, HostApi / PluginApi
     clevis-rpc/                      RPC frames, permission table, ControlSnapshot types
-    clevis-manifest/                 .clevis DSL parser and validation
-    clevis-codegen/                  Rust binding generator
+    clevis-manifest/                 .clevis DSL parser, validation, mount/interface hashing
+    clevis-codegen/                  IDL IR + Rust/C/TypeScript/Python/Go generators
+    clevis-trust/                    SHA-256 hashing, Ed25519 signatures, trust policy
   runtime/                           runtime layer
-    clevis-core/                     lib.rs · runtime.rs · loader.rs
-    clevis-plugin-sdk/               export macro, HostContext, panic guard
+    clevis-core/                     lib.rs · runtime.rs · loader.rs · host_api.rs · events.rs · regions.rs · tasks.rs · backend.rs
+    clevis-plugin-sdk/               export macro, HostContext, descriptor/stream/event/shm helpers
+    clevis-build/                    BuildBackend trait + Cargo/npm/Git/Local backends
   app/                               application layer
-    clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · system/ · commands/
-    clevis-cli/                      CLI commands and TUI
+    clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · control/ · system/ · commands/
+    clevis-cli/                      CLI commands and actionable TUI
 plugins/
   cli-control/                       /system/cli/*
   plugin-a/                          /demo/a (v1 / v2 feature)
@@ -103,7 +114,7 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          lock-free hot path reads
   ├─ Lease.active_calls                  protects in-flight calls
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + HostApi v5
+  └─ NativeLoader                        dlopen + descriptor validation + HostApi v6
         │
         ▼
 Plugin .so ── /demo/a · /demo/b · /system/cli-control · /system/nexusdb
@@ -142,19 +153,25 @@ provide /demo/a 1 {
 }
 ~~~
 
-### 04.2 Generated Bindings
+Manifest extensions include `priority N`, `concurrency N`, `backend native|process|wasm`, `build cargo|npm|git|local`, `artifact PATH`, optional imports (`import /path 1 optional { ... }`), and method kinds `rpc`, `rpc_async`, `stream`, `subscribe`, `mmap`.
+
+### 04.2 Generated Bindings & SDKs
 
 ~~~bash
 clevis rpc generate plugins/plugin-a
 clevis rpc check    plugins/plugin-a
+clevis idl export   plugins/plugin-a --out plugin-a.idl.json
+clevis sdk generate plugins/plugin-a --lang rust --mode both --out sdk/rust
+clevis sdk check    plugins/plugin-a --lang rust --mode both --out sdk/rust
 ~~~
 
-Generated code includes:
+Generated Rust code includes:
 
-- `pub const STATE_SCHEMA: u32`;
+- `pub const STATE_SCHEMA`, `INTERFACE_HASH`, `PLUGIN_ID`, `PLUGIN_VERSION`;
 - a `types` module with `Serialize / Deserialize` structs;
-- typed clients in `imports::<service>::Client`;
-- path and method constants in `provides::<service>`.
+- typed clients in `imports::<service>::Client` (sync, async task handles and streams);
+- path, method and kind constants in `provides::<service>`;
+- `clevis sdk generate` additionally emits C, TypeScript, Python and Go SDK files plus `sdk.json` with file hashes, interface hash and generator version.
 
 ### 04.3 Plugin-side Entry Point
 
@@ -167,6 +184,9 @@ struct PluginA {
 }
 
 impl Plugin for PluginA {
+    const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
+    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+
     fn new(host: HostContext, _config: &[u8]) -> Result<Self, RpcError> {
         Ok(Self { host })
     }
@@ -178,20 +198,28 @@ impl Plugin for PluginA {
     }
 }
 
-export_plugin!(PluginA);
+export_plugin!(PluginA, "plugin-a", "0.1.0");
 ~~~
 
-### 04.4 ABI v5 HostApi
+`export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances.
+
+### 04.4 ABI v6 HostApi
 
 | Callback | Purpose |
 | --- | --- |
 | `invoke` | Call another route with host permission checks and routing |
+| `invoke_async / task_await / task_status / task_cancel` | Async RPC task handles bound to a generation lease |
+| `invoke_stream / stream_next / stream_cancel` | Streaming RPC chunks |
 | `reload` | Request a new generation load from a control plugin |
-| `status` | Read current and retired generation state |
+| `status` | Read current and retired generation state, tasks and streams |
 | `state_get / state_set / state_delete` | Per-plugin isolated durable state |
 | `grant / revoke` | Update the runtime permission table online |
 | `permissions` | Read the current permission snapshot |
 | `plugin_mounts` | Read apply-managed mount overrides for control snapshots |
+| `event_publish / event_subscribe / event_poll / event_unsubscribe` | Host event bus with topic-pattern permissions |
+| `shm_create / shm_map / shm_unmap` | Host-owned mmap shared regions bound to generation lifetime |
+
+Protocol validation rejects requests whose version does not match `RPC_VERSION`; `RpcRequest`, control envelopes and descriptor fields carry explicit versions.
 
 ---
 
@@ -229,11 +257,14 @@ candidate →│ Preparing │ ────────────────�
 
 Hot reload guarantees:
 
-- Old requests finish on the old generation;
-- New requests route to the new generation;
-- Failed candidate load or health check keeps the current generation;
-- Failed candidates never pollute current routes;
-- Previous generation can be restored within the rollback window.
+- Old requests finish on the old generation; new requests route to the new generation;
+- Candidate load, descriptor check, health check and optional state migration complete before commit;
+- Service-set changes are allowed; routes are rebuilt atomically with provider conflict/priority checks;
+- Failed candidates never pollute current routes and keep the current generation;
+- Previous generation can be restored within the rollback window or via snapshot restore;
+- Multiple plugin instances per generation (`concurrency N`) let independent calls run in parallel;
+- Online `unload/disable` removes routes immediately, drains or returns `resident_retired`, and persists `enabled=false`.
+- `reaper` threads hold only a weak runtime reference, so rollback windows never keep DB handles alive.
 
 ---
 
@@ -245,24 +276,29 @@ Hot reload guarantees:
 
 | Service | Backend | Permission |
 | --- | --- | --- |
-| `/system/nexusdb/host` | KV `kv` | internal `host` only |
-| `/system/nexusdb/control` | SQL tables | internal `host` only |
+| `/system/nexusdb/host` | KV `kv` | internal `host` only (get/set/delete/list prefix) |
+| `/system/nexusdb/control` | SQL tables | internal `host` only (plugins/paths/grants/scope policies, snapshots by seq, audit, applied resources) |
 | `/system/nexusdb/record` | SQL `records` | internal `host` only |
 | `/system/nexusdb/kv` | KV `kv` | internal `host` only |
-| `/system/nexusdb/admin` | SQL + KV | internal `host` only |
+| `/system/nexusdb/admin` | SQL + KV | internal `host` only (`flush`, `stats`, `schema`) |
 
 Ordinary plugins can never be granted `/system/**` services; they access durable state only through `host.state_get/set/delete`.
 
 ### 06.2 SQL Tables
 
 ~~~sql
+schema v3 (meta.schema_version = 3; v1 -> v2 -> v3 rebuilds plugins without ALTER TABLE)
 plugins    (plugin_id PK, version, mount, manifest_path, library_path,
-            enabled, auto_load, updated_at)
+            enabled, auto_load, artifact_hash, state_schema, priority,
+            concurrency, declared_mount, trust_class, updated_at)
 paths      (path PK, plugin_id, kind, version)
-grants     (plugin_id, service, UNIQUE(plugin_id, service))
+grants     (plugin_id, service, UNIQUE(plugin_id, service))  -- explicit grants, path subtree
+scope_policies (scope PK, required_trust, default_grants TEXT / JSON, updated_at)
 records    (namespace, record_key, format_version, schema_version,
             payload BLOB, updated_at, UNIQUE(namespace, record_key))
-snapshots  (seq PK, timestamp_ms, reason, payload TEXT / JSON)
+snapshots  (seq PK, timestamp_ms, reason, payload TEXT / JSON, retention 64)
+audit      (seq PK, timestamp_ms, actor, action, target, outcome, detail)
+applied_resources (namespace, kind, name, spec_hash, UNIQUE(namespace, kind, name))
 meta       (meta_key PK, meta_value)
 ~~~
 
@@ -302,13 +338,15 @@ db_shards 1
 
 ### 07.1 Permission Model
 
-- Internal `host` gets all `/system/nexusdb/*` services;
-- Internal `cli` and `cli-control` get `/system/cli/*` services;
-- Those bootstrap grants live in memory only and are not written to SQL `grants`;
-- Ordinary plugin grants are stored in SQL `grants` as `(plugin_id, service)`;
-- `host.grant` and apply both reject granting `/system/**` services to ordinary plugins;
-- Online `clevis grant / revoke` updates runtime `ArcSwap<PermissionStore>` immediately without restart;
-- `cli-control` snapshots read the current permission table through the host `permissions` callback.
+- Internal `host` gets all `/system/nexusdb/*` services; internal `cli` and `cli-control` get `/system/cli/*` services; bootstrap grants stay in memory and are never written to SQL `grants`;
+- Explicit grants are stored in SQL `grants` as `(plugin_id, service)`; a grant covers the node itself and its descendants on segment boundaries (`/team/alpha` matches `/team/alpha/a`, never `/team/alpha2`);
+- Aggregate-node `scope_policies` define `default_grants` inherited by every plugin mounted below that scope; effective grants = explicit grants + ancestor policy defaults; scope writes run in explicit SQL transactions for crash durability;
+- `clevis scope list|get|set|remove` manages aggregate policies; `/system` is seeded with `required_trust=system` and empty defaults (least privilege); default templates may not cover `/system/cli/grant` or `/system/cli/revoke`;
+- `trust_class` is explicit (`ordinary`/`system`) and persisted in `plugins`; it is never inferred from a declaration or mount path. Host-managed packages under `<plugin_dir>/system/**` are system sources; other system plugins must be admitted with a verified signature;
+- `clevis plugin admit <id> --mount /system/<path>` is an authenticated admin operation: it revalidates manifest/hash/signature, reloads with `system=true`, persists `trust_class`, writes snapshot/audit; plugins have no host callback for admission or remount;
+- Ordinary plugins can never mount under `/system`, never receive `/system/**` grants, and the runtime rejects any `/system/**` call by an ordinary identity even if a malformed grant exists; `/` grants and wildcards are rejected;
+- Online `clevis grant / revoke` normalizes paths, updates runtime explicit grants (`ArcSwap`) immediately, reports `effective` after ancestor inheritance, and persists explicit grants (system explicit grants are only kept for system callers);
+- Snapshot output includes `trust_class`, direct `grants`, `inherited_grants`, `effective_grants`, and `scope_policies`; snapshot restore never rewinds system plugins/trust and rejects tampered system artifacts on restart. TUI reads effective authorization through the authenticated control socket.
 
 ### 07.2 YAML Apply
 
@@ -345,7 +383,13 @@ Semantics:
 - A new plugin with `manifest` is loaded automatically; changing `library / manifest` of a loaded plugin triggers reload;
 - `Grant.services` is the full desired ordinary grant set for that plugin; apply replaces old grants and takes effect immediately;
 - `/system/**` grants, mounts under `/system`, and changes to `host / cli / cli-control` are rejected;
-- Every apply appends an `apply` snapshot.
+- Mount changes immediately rebuild real runtime routes (effective path = mount + suffix; logical interface path stays resolvable for imports);
+- `--dry-run` validates and prints the plan without mutating runtime or DB;
+- `--prune` deletes previously applied resources absent from the new document in the same namespace;
+- `kind: Delete` with `spec.targetKind: Plugin|Grant` performs explicit deletion;
+- Multiple namespaces (`metadata.namespace` or `--namespace`) are tracked independently in `applied_resources`;
+- `Plugin` supports `priority` and `concurrency`; equal-priority providers/mount overlaps are rejected;
+- Every apply appends an `apply` snapshot and audit event.
 
 ---
 
@@ -357,15 +401,27 @@ Semantics:
 | --- | --- |
 | `clevis rpc generate <plugin-dir>` | Generate Rust types and clients from `.clevis` |
 | `clevis rpc check <plugin-dir>` | Verify generated bindings are up to date |
-| `clevis grant <id> <service> --socket PATH` | Grant a service online and persist to SQL |
-| `clevis revoke <id> <service> --socket PATH` | Revoke a service online |
+| `clevis grant <id> <path> --socket PATH` | Grant a node/subtree (segment boundary) online and persist to SQL |
+| `clevis revoke <id> <path> --socket PATH` | Revoke a direct grant and report remaining effective access |
+| `clevis scope list|get|set|remove` | Manage aggregate-node scope policies and inherited default grants |
+| `clevis plugin admit <id> --mount /system/<path>` | Verify signature/hash, promote to `trust_class=system`, relabel routes and audit |
 | `clevis apply -f FILE --socket PATH` | Submit declarative YAML resources |
-| `clevis plugin reload <id> --library PATH --manifest FILE` | Trigger uninterrupted hot reload |
-| `clevis plugin status --socket PATH` | Print runtime generation state |
-| `clevis snapshot --socket PATH` | Print the control snapshot (same source as TUI) |
-| `clevis tui attach --socket PATH` | Open the read-only console |
-| `clevis-host serve --config clevis.conf` | Start host and Unix control socket |
-| `clevis-host state-demo` | Demo default mount, SQL/KV persistence and reopen recovery |
+| `clevis plugin reload <id|--all> [--library --manifest]` | Trigger uninterrupted hot reload |
+| `clevis plugin rollback|unload|disable|enable <id>` | Online lifecycle operations with audit |
+| `clevis plugin status --socket PATH` | Print runtime generation/task/stream state |
+| `clevis snapshot [list|show|diff|replay|restore]` | Query, diff, dry-run replay or restore control snapshots |
+| `clevis audit [--limit N] [--plugin-id ID] [--action NAME]` | Query SQL audit events |
+| `clevis config get|set|reload` | Read/write plugin config (hot apply) and hot-reload host config |
+| `clevis build <source> [--backend cargo|npm|git|local]` | Build immutable signed-ready artifact package with provenance |
+| `clevis install|update <package-dir>` | Install/update immutable plugin package and hot reload |
+| `clevis trust keygen|sign|verify` | Ed25519 key generation, detached library signing, trust inspection |
+| `clevis idl export`, `clevis sdk list|generate|check|pack` | Stable IR JSON and multi-language SDK generation |
+| `clevis migrate status` | Show SQL schema version and plugin state schemas |
+| `clevis backend list|info|capabilities` | Inspect build backends and plugin backend/capability-token matrix |
+| `clevis call <service> <method>` | Direct routed RPC call via authenticated host control |
+| `clevis tui attach --socket PATH` | Open the actionable console |
+| `clevis-host serve --config clevis.conf` | Start host, token-protected Unix socket and audit-backed control plane |
+| `clevis-host bench` | Run synchronous/parallel/async/stream/event/shared-region checks |
 
 ### 08.2 TUI Preview
 
@@ -382,7 +438,7 @@ Semantics:
   </table>
 </div>
 
-TUI design: Tokyo-night inspired dark layered palette, no tree connector glyphs, deep blue selected row with a left blue marker, two-layer path preview around focus, 500 ms auto refresh, read-only first version.
+TUI design: Tokyo-night inspired dark layered palette, no tree connector glyphs, deep blue selected row with a left blue marker, two-layer path preview around focus, 500 ms auto refresh. It is now actionable: `: ` command palette, `R` reload, `B` rollback, `U` unload, `D` disable, `E` enable, `a` audit, `H` generation history, `c` config view, `?` help; aggregate-node detail shows trust domain, scope policy and covering subtree grants; `grant/revoke <caller> [path]` default to the selected node, `scope [path] [grants...]` updates scope defaults and `admit <id> /system/<path>` requires confirmation. Dangerous actions require a confirmation overlay.
 
 ---
 
@@ -406,9 +462,11 @@ cargo build --release --workspace
 #   stage 3 default nexusdb mount, SQL+KV persistence, online grant/revoke,
 #           apply, restart recovery
 ./scripts/demo.sh
+./scripts/verify-extended.sh
+./scripts/verify-permissions.sh
 ~~~
 
-The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`:
+The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed:
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -424,9 +482,18 @@ clevis-host serve --config .clevis/clevis.conf
 | Default system mount | Services include `/system/nexusdb/*` after startup |
 | Config & env vars | literal / `$VAR` / `${VAR}` all resolve; missing env var fails startup |
 | Shard lock | Reopening a data dir with another shard count reports `shard count mismatch` |
-| Permission boundary | Ordinary plugin requesting `/system/nexusdb/*` is rejected |
+| Permission boundary | Ordinary plugin requesting `/system/nexusdb/*` or `/system/agent-b` is rejected; runtime denies system calls even with malformed grants |
+| Aggregate grant | `grant plugin-b /team/alpha` allows descendants; boundary `/team/alpha2` does not match; revoke removes access |
+| Scope policy | `scope set /team/alpha --default-grants /team/alpha/a` appears in `inherited_grants` and takes effect; removal revokes it; `/system` defaults update once for all system plugins |
+| System admission | Unsigned `plugin admit` is rejected; signed admission sets `trust_class=system`, route `/system/**`, survives restart; tampered library fails closed |
 | Apply | Changing mount to `/team/alpha/a` appears immediately in `clevis snapshot` and survives restart |
 | Hot reload | Old in-flight calls complete on v1, new calls use v2, failed candidates keep the current generation |
+| Control auth | Socket and token file are 0600; wrong token returns `AUTH_FAILED`; peer UID checked |
+| Trust | `clevis trust verify plugin-a` passes under strict policy; unsigned packages rejected in strict mode |
+| Snapshot restore | `clevis snapshot restore <seq>` reloads target route/config; `replay` only prints plan |
+| State migration | Plugin state schema 1→2 reload preserves values through `migrate_state` hook |
+| Install | `clevis build` + `plugin install` stores immutable package; restart loads `.clevis-packages` record |
+| Benchmark | `clevis-host bench` passes parallel pool, async/stream/event/shm checks |
 
 ---
 
@@ -434,12 +501,13 @@ clevis-host serve --config .clevis/clevis.conf
 
 | Path | Contents |
 | --- | --- |
-| [crates/foundation](crates/foundation) | `clevis-abi`, `clevis-rpc`, `clevis-manifest`, `clevis-codegen` |
-| [crates/runtime](crates/runtime) | `clevis-core`, `clevis-plugin-sdk` |
+| [crates/foundation](crates/foundation) | `clevis-abi`, `clevis-rpc`, `clevis-manifest`, `clevis-codegen`, `clevis-trust` |
+| [crates/runtime](crates/runtime) | `clevis-core`, `clevis-plugin-sdk`, `clevis-build` |
 | [crates/app](crates/app) | `clevis-host`, `clevis-cli` (including TUI) |
 | [plugins/system/nexusdb](plugins/system/nexusdb) | SQL + KV system storage plugin |
 | [plugins/cli-control](plugins/cli-control) | `/system/cli/*` control-plane plugin |
 | [plugins/plugin-a](plugins/plugin-a), [plugins/plugin-b](plugins/plugin-b) | Demo and test plugins |
+| [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh) | Core, extended and permission/system-scope end-to-end verification |
 | [doc/clevis-design.md](doc/clevis-design.md) | Overall design document |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC protocol, encoding and permissions |
 | [doc/storage-plugin.md](doc/storage-plugin.md) | NexusDB plugin, SQL/KV, config, apply |
@@ -454,34 +522,36 @@ clevis-host serve --config .clevis/clevis.conf
 
 **Landed**
 
-- ABI v5 + native cdylib loading;
-- Path-based RPC, typed IDL and Rust codegen;
-- Generation hot reload, rollback, drain/retire/reaper, explicit `ResidentRetired`;
-- NexusDB system plugin + SQL/KV hybrid persistence + shard marker lock;
-- SQL control plane (plugin registry, paths, grants, versioned records, snapshots);
-- `/system/**` permission boundary and online grant/revoke;
-- YAML declarative apply and read-only TUI console.
+- ABI v6 + descriptor/interface hash/state schema validation + native cdylib loading;
+- Path-based RPC with effective mount routing, aggregate-node subtree grants, scope-policy inheritance, explicit `trust_class`, signed system admission and runtime system-path guard; typed IDL IR and Rust/C/TypeScript/Python/Go SDK generators;
+- Generation hot reload (including service-set changes), rollback, drain/retire/reaper, explicit `ResidentRetired`, online unload/disable/enable;
+- Instance-pool concurrency, async TaskHandle, streams, event bus, shared mmap regions and protocol version validation;
+- NexusDB system plugin + SQL v3 migrations (`trust_class`, `scope_policies`) / KV persistence / shard marker lock / audit / applied resources / snapshot history;
+- Signed artifacts (Ed25519 + SHA-256), permissive/strict trust policy, immutable installed package store, Cargo/npm/Git/Local BuildBackends;
+- SQL control plane with token-authenticated 0600 Unix socket, audit trail, snapshot list/show/diff/replay/restore, scope policy management, system admission, config hot reload and plugin config editing;
+- YAML apply with dry-run, prune, Delete, multi-namespace tracking and real mount/route enforcement;
+- Actionable TUI with command palette, confirmations, generation history/audit/config overlays;
+- Plugin state schema migration hook; capability token authority/policy for Native/Process/Wasm.
 
 **Boundaries**
 
 - NativeBackend treats plugins as trusted native code and does not sandbox individual operations;
-- The control socket currently has no token authentication and is suited to trusted local hosts only;
-- The first TUI version is read-only; reload/rollback/revoke actions are not wired into the TUI yet;
-- The `nexusdb` system plugin is not hot-reloadable and lives for the host process lifetime;
-- NexusDB cannot change shard count in place on an existing data dir;
-- Ordinary plugins have no arbitrary SQL access and can never receive `/system/**` grants.
+- ProcessBackend / WasmBackend isolation execution is Stage 3; capability token issuance/policy and backend availability reporting are implemented, and non-native backends are rejected by this host build;
+- SharedRegion is host-process zero-copy mmap (cross-process fd passing and zero-copy data-plane protocol are future work);
+- NexusDB cannot change shard count in place on an existing data dir; SQL v1→v2→v3 migrations rebuild the plugins table; snapshot restore rewinds ordinary plugins/grants but never rewinds system trust or scope policies;
+- Ordinary plugins never receive `/system/**` grants or arbitrary SQL access; `/system` is the only fixed trusted root (no magic `/sys` alias); system default templates exclude control-plane mutation paths (`/system/cli/grant|revoke`);
+- State migration requires the plugin to implement `migrate_state`; schema downgrade is refused.
 
 **Next**
 
-- ProcessBackend / WasmBackend isolation;
-- Async RPC, stream, subscribe and shared-memory data plane;
-- Control socket authentication, audit events and TUI actions;
-- BuildBackend / immutable plugin package directories and signature verification;
-- Offline data migration tool to rebuild a data dir with a new shard count.
+- Stage 3 ProcessBackend and WasmBackend isolation runtimes behind the existing capability-token/backend contract;
+- Cross-process SharedRegion fd passing and zero-copy RPC data plane;
+- Offline data migration tool to rebuild a data dir with a new shard count;
+- Richer multi-provider alias/standby controls and per-method RPC schema compatibility checks.
 
 ---
 
 <div align="center">
   <img src="doc/assets/readme-banner.svg" alt="CLEVIS" width="100%" />
-  <p><sub>CLEVIS // NATIVE PLUGIN KERNEL // RUST // ABI v5 · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></sub></p>
+  <p><sub>CLEVIS // NATIVE PLUGIN KERNEL // RUST // ABI v6 · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></sub></p>
 </div>

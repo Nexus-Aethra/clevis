@@ -1,5 +1,6 @@
 plugin plugin-b 0.1.0
 mount /demo/b
+concurrency 2
 
 import /demo/a 1 {
   ping

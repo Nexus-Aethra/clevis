@@ -1,10 +1,66 @@
+use clevis_manifest::{is_path_within, normalize_path};
 pub use serde;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 pub const RPC_VERSION: u32 = 1;
+pub const CONTROL_PROTOCOL_VERSION: u32 = 1;
+pub const TRUST_ORDINARY: &str = "ordinary";
+pub const TRUST_SYSTEM: &str = "system";
+pub const SYSTEM_ROOT: &str = "/system";
 
-/// Permission grants keyed by caller/plugin id.
+pub type TaskHandle = u64;
+pub type StreamHandle = u64;
+pub type SubscriptionHandle = u64;
+pub type SharedRegionHandle = u64;
+
+/// Canonicalizes a grant path: strips an optional trailing `/**` wildcard,
+/// normalizes duplicate/trailing slashes, and rejects the root path.
+pub fn canonical_grant_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let base = trimmed.strip_suffix("/**").unwrap_or(trimmed);
+    let normalized = normalize_path(base)?;
+    if normalized == "/" || normalized.contains('*') {
+        return None;
+    }
+    Some(normalized)
+}
+
+/// Returns true when `service` is the grant node itself or a descendant on a
+/// segment boundary. `/team/alpha` matches `/team/alpha/a` but not
+/// `/team/alpha2`.
+pub fn service_matches_grant(grant: &str, service: &str) -> bool {
+    let Some(grant) = canonical_grant_path(grant) else {
+        return false;
+    };
+    let Some(service) = normalize_path(service) else {
+        return false;
+    };
+    is_path_within(&grant, &service)
+}
+
+/// True for the protected `/system` namespace or any descendant.
+pub fn is_system_path(path: &str) -> bool {
+    let Some(path) = normalize_path(path) else {
+        return false;
+    };
+    path == SYSTEM_ROOT || path.starts_with("/system/")
+}
+
+/// True when a grant would cover the protected system namespace, directly or
+/// as an ancestor (including `/`).
+pub fn grant_touches_system(path: &str) -> bool {
+    if path.trim() == "/" {
+        return true;
+    }
+    let Some(path) = canonical_grant_path(path) else {
+        return false;
+    };
+    is_system_path(&path) || is_path_within(&path, SYSTEM_ROOT)
+}
+
+/// Permission grants keyed by caller/plugin id. A grant covers the node
+/// itself and its descendant subtree on segment boundaries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionStore {
     pub grants: HashMap<String, Vec<String>>,
@@ -13,6 +69,9 @@ pub struct PermissionStore {
 impl PermissionStore {
     pub fn grant(&mut self, plugin_id: impl Into<String>, service: impl Into<String>) {
         let service = service.into();
+        let Some(service) = canonical_grant_path(&service) else {
+            return;
+        };
         let entries = self.grants.entry(plugin_id.into()).or_default();
         if !entries.iter().any(|item| item == &service) {
             entries.push(service);
@@ -20,11 +79,18 @@ impl PermissionStore {
     }
 
     pub fn revoke(&mut self, plugin_id: &str, service: &str) -> bool {
+        let Some(canonical) = canonical_grant_path(service) else {
+            return false;
+        };
         let Some(entries) = self.grants.get_mut(plugin_id) else {
             return false;
         };
         let before = entries.len();
-        entries.retain(|item| item != service);
+        entries.retain(|item| {
+            canonical_grant_path(item)
+                .map(|value| value != canonical)
+                .unwrap_or(true)
+        });
         let removed = entries.len() != before;
         if entries.is_empty() {
             self.grants.remove(plugin_id);
@@ -35,8 +101,40 @@ impl PermissionStore {
     pub fn allows(&self, plugin_id: &str, service: &str) -> bool {
         self.grants
             .get(plugin_id)
-            .map(|items| items.iter().any(|item| item == service))
+            .map(|items| {
+                items
+                    .iter()
+                    .any(|item| service_matches_grant(item, service))
+            })
             .unwrap_or(false)
+    }
+
+    /// Canonical grant paths that cover `service`, including ancestors.
+    pub fn matching_grants(&self, plugin_id: &str, service: &str) -> Vec<String> {
+        let Some(entries) = self.grants.get(plugin_id) else {
+            return Vec::new();
+        };
+        let mut matched: Vec<String> = entries
+            .iter()
+            .filter(|item| service_matches_grant(item, service))
+            .filter_map(|item| canonical_grant_path(item))
+            .collect();
+        matched.sort();
+        matched.dedup();
+        matched
+    }
+
+    pub fn direct_grants(&self, plugin_id: &str) -> Vec<String> {
+        let mut grants: Vec<String> = self
+            .grants
+            .get(plugin_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| canonical_grant_path(item))
+            .collect();
+        grants.sort();
+        grants.dedup();
+        grants
     }
 }
 
@@ -85,6 +183,24 @@ impl std::fmt::Display for RpcError {
     }
 }
 
+/// Authenticated control-socket envelope. The host and CLIs speak this over
+/// Unix domain sockets; peer UID and socket/token file permissions provide
+/// the OS-level boundary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlEnvelope {
+    pub protocol: u32,
+    pub token: String,
+    pub request: RpcRequest,
+}
+
+pub fn encode_control(envelope: &ControlEnvelope) -> Result<Vec<u8>, bincode::Error> {
+    bincode::serialize(envelope)
+}
+
+pub fn decode_control(bytes: &[u8]) -> Result<ControlEnvelope, bincode::Error> {
+    bincode::deserialize(bytes)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterfaceDescriptor {
     pub path: String,
@@ -92,67 +208,163 @@ pub struct InterfaceDescriptor {
     pub methods: BTreeMap<String, u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReloadRequest {
     pub plugin_id: String,
     pub services: Vec<String>,
+    #[serde(default)]
+    pub logical_services: Vec<String>,
     pub library_path: String,
     pub config: Vec<u8>,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub declared_mount: Option<String>,
+    #[serde(default)]
+    pub mount: Option<String>,
+    #[serde(default)]
+    pub interface_hash: u64,
+    #[serde(default)]
+    pub state_schema: u32,
+    #[serde(default)]
+    pub priority: u32,
+    #[serde(default)]
+    pub concurrency: usize,
+    #[serde(default)]
+    pub system: bool,
+    #[serde(default)]
+    pub backend: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReloadReport {
     pub plugin_id: String,
     pub old_generation: u64,
     pub new_generation: u64,
     pub status: String,
+    #[serde(default)]
+    pub services: Vec<String>,
+    #[serde(default)]
+    pub version: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnloadRequest {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnloadReport {
+    pub plugin_id: String,
+    pub generation: Option<u64>,
+    pub status: String,
+    pub active_calls: usize,
+    pub remaining_generations: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GenerationInfo {
     pub id: u64,
     pub plugin_id: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub artifact_hash: String,
     pub state: String,
     pub active_calls: usize,
     pub services: Vec<String>,
+    #[serde(default)]
+    pub logical_services: Vec<String>,
+    #[serde(default)]
+    pub mount: Option<String>,
+    #[serde(default)]
+    pub state_schema: u32,
+    #[serde(default)]
+    pub priority: u32,
+    #[serde(default = "default_trust_class")]
+    pub trust_class: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub fn default_trust_class() -> String {
+    TRUST_ORDINARY.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskInfo {
+    pub id: u64,
+    pub caller_id: String,
+    pub service: String,
+    pub method: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreamInfo {
+    pub id: u64,
+    pub caller_id: String,
+    pub service: String,
+    pub method: String,
+    pub remaining_chunks: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeStatus {
     pub current: Vec<GenerationInfo>,
     pub retired: Vec<GenerationInfo>,
+    #[serde(default)]
+    pub tasks: Vec<TaskInfo>,
+    #[serde(default)]
+    pub streams: Vec<StreamInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ManifestMethodInfo {
     pub name: String,
     pub input: String,
     pub output: String,
+    #[serde(default)]
+    pub kind: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImportInfo {
     pub path: String,
     pub version: u32,
     pub methods: Vec<String>,
+    #[serde(default)]
+    pub optional: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProvideInfo {
     pub path: String,
     pub version: u32,
     pub methods: Vec<ManifestMethodInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginManifestInfo {
     pub plugin_id: String,
     pub version: String,
     pub imports: Vec<ImportInfo>,
     pub provides: Vec<ProvideInfo>,
+    #[serde(default)]
+    pub mount: Option<String>,
+    #[serde(default)]
+    pub state_schema: u32,
+    #[serde(default)]
+    pub priority: u32,
+    #[serde(default)]
+    pub concurrency: usize,
+    #[serde(default)]
+    pub backend: String,
+    #[serde(default)]
+    pub interface_hash: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginSnapshot {
     pub plugin_id: String,
     pub version: String,
@@ -163,19 +375,128 @@ pub struct PluginSnapshot {
     pub services: Vec<String>,
     pub manifest: Option<PluginManifestInfo>,
     pub grants: Vec<String>,
+    #[serde(default)]
+    pub inherited_grants: Vec<String>,
+    #[serde(default)]
+    pub effective_grants: Vec<String>,
     pub retired: Vec<GenerationInfo>,
+    #[serde(default = "default_trust_class")]
+    pub trust_class: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auto_load: bool,
+    #[serde(default)]
+    pub artifact_hash: String,
+    #[serde(default)]
+    pub library_path: String,
+    #[serde(default)]
+    pub manifest_path: String,
+    #[serde(default)]
+    pub state_schema: u32,
+    #[serde(default)]
+    pub priority: u32,
+    #[serde(default)]
+    pub declared_mount: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScopePolicyInfo {
+    pub scope: String,
+    #[serde(default = "default_trust_class")]
+    pub required_trust: String,
+    #[serde(default)]
+    pub default_grants: Vec<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ControlSnapshot {
     pub backend: String,
     pub plugins: Vec<PluginSnapshot>,
+    #[serde(default)]
+    pub scope_policies: Vec<ScopePolicyInfo>,
+    #[serde(default)]
+    pub snapshot_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditEvent {
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub outcome: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditAppendRequest {
+    pub timestamp_ms: u64,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub outcome: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditListRequest {
+    pub limit: u32,
+    pub plugin_id: Option<String>,
+    pub action: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditListResponse {
+    pub events: Vec<AuditEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditAppendResponse {
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SnapshotSeqRequest {
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppliedResourceRecord {
+    pub namespace: String,
+    pub kind: String,
+    pub name: String,
+    pub spec_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppliedLoadRequest {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppliedLoadResponse {
+    pub resources: Vec<AppliedResourceRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppliedReplaceRequest {
+    pub namespace: String,
+    pub resources: Vec<AppliedResourceRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SchemaStatusRequest {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SchemaStatusResponse {
+    pub current_version: u32,
+    pub latest_version: u32,
+    pub pending: Vec<u32>,
 }
 
 /// Encodes a structured RPC request/response payload.
-///
-/// Structured methods use a fixed bincode layout; raw byte methods keep using
-/// the payload bytes directly for backward compatibility.
 pub fn encode_typed<T: Serialize>(value: &T) -> Result<Vec<u8>, RpcError> {
     bincode::serialize(value).map_err(|error| RpcError::new("ENCODE", error.to_string()))
 }
@@ -238,5 +559,62 @@ mod tests {
         assert_eq!(decoded.id, 7);
         assert_eq!(decoded.service, "/demo/a");
         assert_eq!(decoded.payload, b"hello");
+    }
+
+    #[test]
+    fn permission_store_matches_subtree_on_segment_boundary() {
+        let mut store = PermissionStore::default();
+        store.grant("plugin-b", "/team/alpha/");
+        store.grant("plugin-b", "/shared/**");
+        assert!(store.allows("plugin-b", "/team/alpha"));
+        assert!(store.allows("plugin-b", "/team/alpha/a"));
+        assert!(store.allows("plugin-b", "/team/alpha/a/deep"));
+        assert!(!store.allows("plugin-b", "/team/alpha2/a"));
+        assert!(store.allows("plugin-b", "/shared/x"));
+        assert!(store.allows("plugin-b", "/shared"));
+        assert_eq!(
+            store.matching_grants("plugin-b", "/team/alpha/a"),
+            vec!["/team/alpha".to_string()]
+        );
+        assert!(store.revoke("plugin-b", "/team/alpha/**"));
+        assert!(!store.allows("plugin-b", "/team/alpha/a"));
+        assert_eq!(store.direct_grants("plugin-b"), vec!["/shared".to_string()]);
+    }
+
+    #[test]
+    fn canonical_grant_rejects_root_and_unknown_wildcards() {
+        assert!(canonical_grant_path("/").is_none());
+        assert!(canonical_grant_path("/team/*").is_none());
+        assert_eq!(
+            canonical_grant_path("/team/alpha/**").as_deref(),
+            Some("/team/alpha")
+        );
+        assert!(grant_touches_system("/"));
+        assert!(grant_touches_system("/system"));
+        assert!(grant_touches_system("/system/nexusdb"));
+        assert!(!grant_touches_system("/system2"));
+        assert!(!grant_touches_system("/team/alpha"));
+        assert!(is_system_path("/system/cli/status"));
+        assert!(!is_system_path("/systematic"));
+    }
+
+    #[test]
+    fn control_envelope_roundtrip() {
+        let envelope = ControlEnvelope {
+            protocol: CONTROL_PROTOCOL_VERSION,
+            token: "secret".into(),
+            request: RpcRequest {
+                version: RPC_VERSION,
+                id: 9,
+                service: "/system/cli/status".into(),
+                method: "status".into(),
+                payload: Vec::new(),
+            },
+        };
+        let bytes = encode_control(&envelope).unwrap();
+        let decoded = decode_control(&bytes).unwrap();
+        assert_eq!(decoded.token, "secret");
+        assert_eq!(decoded.request.id, 9);
+        assert_eq!(decoded.protocol, CONTROL_PROTOCOL_VERSION);
     }
 }

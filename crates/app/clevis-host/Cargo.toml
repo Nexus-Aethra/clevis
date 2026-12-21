@@ -7,6 +7,8 @@ edition = "2021"
 clevis-core = { path = "../../runtime/clevis-core" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }
 clevis-manifest = { path = "../../foundation/clevis-manifest" }
+clevis-trust = { path = "../../foundation/clevis-trust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+libc = "0.2"
