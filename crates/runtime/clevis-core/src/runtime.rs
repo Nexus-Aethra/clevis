@@ -1300,6 +1300,10 @@ impl Runtime {
                     return;
                 }
                 if start.elapsed() >= drain_timeout {
+                    if let Some(runtime) = runtime.upgrade() {
+                        runtime.events.unsubscribe_generation(generation.id);
+                        runtime.regions.release_generation(generation.id);
+                    }
                     generation.set_state(GenerationState::ResidentRetired);
                     return;
                 }
