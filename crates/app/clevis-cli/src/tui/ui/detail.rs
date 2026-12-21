@@ -203,6 +203,9 @@ fn plugin_detail(model: &Model, node: &Node, width: usize) -> Vec<Line<'static>>
     lines.push(blank());
     lines.push(section("接口", width));
     if let Some(manifest) = &plugin.manifest {
+        if !manifest.description.is_empty() {
+            lines.push(kv("description", manifest.description.clone()));
+        }
         if manifest.provides.is_empty() {
             lines.push(muted("(none)"));
         }
@@ -217,6 +220,12 @@ fn plugin_detail(model: &Model, node: &Node, width: usize) -> Vec<Line<'static>>
                     Style::default().fg(MUTED),
                 ),
             ]));
+            if !provide.description.is_empty() {
+                lines.push(Line::styled(
+                    format!("    {}", provide.description),
+                    Style::default().fg(SUBTEXT),
+                ));
+            }
             for method in &provide.methods {
                 lines.push(method_line(method));
             }
@@ -249,6 +258,12 @@ fn plugin_detail(model: &Model, node: &Node, width: usize) -> Vec<Line<'static>>
                     Style::default().fg(MUTED),
                 ),
             ]));
+            if !import.description.is_empty() {
+                lines.push(Line::styled(
+                    format!("    {}", import.description),
+                    Style::default().fg(SUBTEXT),
+                ));
+            }
         }
     }
     if !plugin.retired.is_empty() {

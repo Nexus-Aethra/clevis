@@ -1,22 +1,28 @@
 plugin cli-control 0.1.0
+description Built-in system control-plane plugin for legacy CLI control endpoints
 mount /system/cli-control
 
 provide /system/cli/grant 1 {
+  description Legacy control-plane interface for granting service permissions
   rpc grant(bytes) -> bytes
 }
 
 provide /system/cli/revoke 1 {
+  description Legacy control-plane interface for revoking service permissions
   rpc revoke(bytes) -> bytes
 }
 
 provide /system/cli/reload 1 {
+  description Legacy control-plane interface for runtime reload operations
   rpc reload(bytes) -> bytes
 }
 
 provide /system/cli/status 1 {
+  description Legacy control-plane interface for querying host status
   rpc status(bytes) -> bytes
 }
 
 provide /system/cli/snapshot 1 {
+  description Legacy control-plane interface for reading control-plane snapshots
   rpc snapshot(bytes) -> bytes
 }

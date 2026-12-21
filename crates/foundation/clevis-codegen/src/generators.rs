@@ -184,6 +184,9 @@ pub fn generate_docs(ir: &IdlIr, language: &str) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Clevis SDK Interface: {}\n\n", ir.plugin_id));
     out.push_str(&format!("- Plugin version: {}\n", ir.version));
+    if !ir.description.is_empty() {
+        out.push_str(&format!("- Description: {}\n", ir.description));
+    }
     out.push_str(&format!("- Target language: {}\n", language));
     out.push_str(&format!(
         "- Mount: {}\n",
@@ -209,9 +212,13 @@ pub fn generate_docs(ir: &IdlIr, language: &str) -> String {
     }
     for interface in &ir.provides {
         out.push_str(&format!(
-            "### {} (v{})\n\n| Method | Kind | Input | Output |\n|---|---|---|---|\n",
+            "### {} (v{})\n\n",
             interface.path, interface.version
         ));
+        if !interface.description.is_empty() {
+            out.push_str(&format!("{}\n\n", interface.description));
+        }
+        out.push_str("| Method | Kind | Input | Output |\n|---|---|---|---|\n");
         for method in &interface.methods {
             out.push_str(&format!(
                 "| {} | {} | {} | {} |\n",
@@ -226,9 +233,13 @@ pub fn generate_docs(ir: &IdlIr, language: &str) -> String {
     }
     for import in &ir.imports {
         out.push_str(&format!(
-            "### {} (v{}, optional={})\n\n| Method | Kind | Input | Output |\n|---|---|---|---|\n",
+            "### {} (v{}, optional={})\n\n",
             import.path, import.version, import.optional
         ));
+        if !import.description.is_empty() {
+            out.push_str(&format!("{}\n\n", import.description));
+        }
+        out.push_str("| Method | Kind | Input | Output |\n|---|---|---|---|\n");
         for method in &import.methods {
             out.push_str(&format!(
                 "| {} | {} | {} | {} |\n",

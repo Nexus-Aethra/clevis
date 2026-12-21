@@ -127,6 +127,7 @@ Plugin .so ── /demo/a · /demo/b · /system/cli-control · /system/nexusdb
 
 ~~~clevis
 plugin plugin-a 0.1.0
+description 演示原生插件，提供 RPC、状态与流式能力
 mount /demo/a
 state 1
 
@@ -141,10 +142,12 @@ struct RememberResponse {
 }
 
 import /demo/b 1 {
+  description plugin-b 提供的 ping 依赖接口
   ping
 }
 
 provide /demo/a 1 {
+  description plugin-a 对外提供的演示业务接口 A
   rpc ping(bytes) -> bytes
   rpc call_b(bytes) -> bytes
   rpc remember(RememberRequest) -> RememberResponse
@@ -152,7 +155,7 @@ provide /demo/a 1 {
 }
 ~~~
 
-清单扩展支持 `priority N`、`concurrency N`、`backend native|process|wasm`、`build cargo|npm|git|local`、`artifact PATH`、可选依赖（`import /path 1 optional { ... }`），以及 `rpc`、`rpc_async`、`stream`、`subscribe`、`mmap` 方法类型。
+插件与每个 `import` / `provide` 接口都必须提供 `description`，该字段会进入控制快照、稳定 IDL IR JSON 与 SDK 文档输出，供 Agent 发现与工具选择使用。清单扩展支持 `priority N`、`concurrency N`、`backend native|process|wasm`、`build cargo|npm|git|local`、`artifact PATH`、可选依赖（`import /path 1 optional { ... }`），以及 `rpc`、`rpc_async`、`stream`、`subscribe`、`mmap` 方法类型。
 
 ### 04.2 生成绑定与 SDK
 

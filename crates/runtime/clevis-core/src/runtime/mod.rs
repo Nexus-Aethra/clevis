@@ -1,0 +1,350 @@
+use arc_swap::ArcSwap;
+use clevis_manifest::{is_path_within, normalize_path};
+use clevis_rpc::{
+    GenerationInfo, PermissionStore, ReloadReport, ReloadRequest, RpcRequest, RpcResponse,
+    RuntimeStatus, StreamHandle, StreamInfo, TaskHandle, UnloadReport, RPC_VERSION,
+};
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use crate::backend::{BackendKind, CapabilityAuthority, CapabilityToken, DEFAULT_TOKEN_TTL_MS};
+use crate::events::{EventBus, EventBusStats};
+use crate::loader::{NativeLoader, PluginInstance, SharedLibrary};
+use crate::regions::{RegionStats, SharedRegionManager};
+use crate::tasks::{error_response, TaskManager, TaskState};
+use crate::{rpc_error_from_core, CoreError, PluginSpec, StateStore};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GenerationState {
+    Preparing = 0,
+    Accepting = 1,
+    Draining = 2,
+    Retired = 3,
+    Unloaded = 4,
+    ResidentRetired = 5,
+}
+
+impl GenerationState {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Preparing,
+            1 => Self::Accepting,
+            2 => Self::Draining,
+            3 => Self::Retired,
+            4 => Self::Unloaded,
+            5 => Self::ResidentRetired,
+            _ => Self::ResidentRetired,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Preparing => "preparing",
+            Self::Accepting => "accepting",
+            Self::Draining => "draining",
+            Self::Retired => "retired",
+            Self::Unloaded => "unloaded",
+            Self::ResidentRetired => "resident_retired",
+        }
+    }
+}
+
+struct GenerationPool {
+    idle: Mutex<Vec<PluginInstance>>,
+    available: Condvar,
+}
+
+struct PooledInstance<'a> {
+    pool: &'a GenerationPool,
+    instance: Option<PluginInstance>,
+}
+
+impl Drop for PooledInstance<'_> {
+    fn drop(&mut self) {
+        if let Some(instance) = self.instance.take() {
+            let mut idle = self.pool.idle.lock().unwrap_or_else(|e| e.into_inner());
+            idle.push(instance);
+            drop(idle);
+            self.pool.available.notify_one();
+        }
+    }
+}
+
+impl GenerationPool {
+    fn checkout(&self) -> Result<PooledInstance<'_>, CoreError> {
+        let mut idle = self
+            .idle
+            .lock()
+            .map_err(|_| CoreError::Poisoned("generation instance pool poisoned".into()))?;
+        loop {
+            if let Some(instance) = idle.pop() {
+                return Ok(PooledInstance {
+                    pool: self,
+                    instance: Some(instance),
+                });
+            }
+            idle = self
+                .available
+                .wait(idle)
+                .map_err(|_| CoreError::Poisoned("generation instance pool poisoned".into()))?;
+        }
+    }
+}
+
+pub struct Generation {
+    pub id: u64,
+    pub plugin_id: String,
+    pub version: String,
+    pub artifact_path: PathBuf,
+    pub artifact_hash: String,
+    pub interface_hash: u64,
+    pub state_schema: u32,
+    pub priority: u32,
+    pub declared_mount: Option<String>,
+    pub system: bool,
+    pub backend: BackendKind,
+    pub capabilities: u64,
+    pub capability_token: CapabilityToken,
+    pub logical_services: Vec<String>,
+    config: Vec<u8>,
+    services: RwLock<Vec<String>>,
+    mount: RwLock<Option<String>>,
+    state: AtomicU8,
+    active_calls: AtomicUsize,
+    pool: GenerationPool,
+    library: Mutex<Option<Arc<SharedLibrary>>>,
+}
+
+impl Generation {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        id: u64,
+        spec: &PluginSpec,
+        artifact_path: PathBuf,
+        artifact_hash: String,
+        config: Vec<u8>,
+        instances: Vec<PluginInstance>,
+        library: Arc<SharedLibrary>,
+        backend: BackendKind,
+        capabilities: u64,
+        capability_token: CapabilityToken,
+    ) -> Self {
+        Self {
+            id,
+            plugin_id: spec.id.clone(),
+            version: spec.version.clone(),
+            artifact_path,
+            artifact_hash,
+            interface_hash: spec.interface_hash,
+            state_schema: spec.state_schema,
+            priority: spec.priority,
+            declared_mount: spec.declared_mount.clone(),
+            system: spec.system,
+            backend,
+            capabilities,
+            capability_token,
+            logical_services: normalized_logical_services(spec),
+            config,
+            services: RwLock::new(spec.services.clone()),
+            mount: RwLock::new(spec.mount.clone()),
+            state: AtomicU8::new(GenerationState::Preparing as u8),
+            active_calls: AtomicUsize::new(0),
+            pool: GenerationPool {
+                idle: Mutex::new(instances),
+                available: Condvar::new(),
+            },
+            library: Mutex::new(Some(library)),
+        }
+    }
+
+    pub fn config(&self) -> &[u8] {
+        &self.config
+    }
+
+    pub fn state(&self) -> GenerationState {
+        GenerationState::from_u8(self.state.load(Ordering::Acquire))
+    }
+
+    fn set_state(&self, state: GenerationState) {
+        self.state.store(state as u8, Ordering::Release);
+    }
+
+    pub fn active_calls(&self) -> usize {
+        self.active_calls.load(Ordering::Acquire)
+    }
+
+    pub fn services(&self) -> Vec<String> {
+        self.services
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn mount(&self) -> Option<String> {
+        self.mount.read().ok().and_then(|guard| guard.clone())
+    }
+
+    fn with_instance<R>(
+        &self,
+        call: impl FnOnce(&mut PluginInstance) -> Result<R, CoreError>,
+    ) -> Result<R, CoreError> {
+        let mut lease = self.pool.checkout()?;
+        let instance = lease
+            .instance
+            .as_mut()
+            .ok_or_else(|| CoreError::Plugin("instance pool lease missing".into()))?;
+        call(instance)
+    }
+
+    fn invoke(&self, request: RpcRequest) -> Result<RpcResponse, CoreError> {
+        self.with_instance(|instance| instance.invoke(request))
+    }
+
+    fn stream(&self, request: RpcRequest) -> Result<Vec<Vec<u8>>, CoreError> {
+        self.with_instance(|instance| instance.stream(request))
+    }
+
+    fn migrate_state(
+        &self,
+        from_schema: u32,
+        to_schema: u32,
+        snapshot: &[u8],
+    ) -> Result<Vec<u8>, CoreError> {
+        self.with_instance(|instance| instance.migrate_state(from_schema, to_schema, snapshot))
+    }
+
+    fn health(&self) -> Result<(), CoreError> {
+        let mut idle = self
+            .pool
+            .idle
+            .lock()
+            .map_err(|_| CoreError::Poisoned("generation instance pool poisoned".into()))?;
+        let mut result = Ok(());
+        for instance in idle.iter_mut() {
+            if result.is_ok() {
+                if let Err(error) = instance.health() {
+                    result = Err(error);
+                }
+            }
+        }
+        result
+    }
+
+    fn close_all(&self) -> Result<(), CoreError> {
+        let instances: Vec<PluginInstance> = {
+            let mut idle = self
+                .pool
+                .idle
+                .lock()
+                .map_err(|_| CoreError::Poisoned("generation instance pool poisoned".into()))?;
+            idle.drain(..).collect()
+        };
+        let mut first_error = None;
+        for mut instance in instances {
+            if let Err(error) = instance.close() {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        let shared = {
+            let mut library = self
+                .library
+                .lock()
+                .map_err(|_| CoreError::Poisoned("generation library lock poisoned".into()))?;
+            library.take()
+        };
+        if let Some(shared) = shared {
+            match Arc::try_unwrap(shared) {
+                Ok(library) => library.close()?,
+                Err(shared) => {
+                    drop(shared);
+                    return Err(CoreError::Load("shared library still referenced".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct RouteTarget {
+    generation: Arc<Generation>,
+    logical_path: String,
+}
+
+#[derive(Default, Clone)]
+struct RegistrySnapshot {
+    routes: HashMap<String, Vec<RouteTarget>>,
+    logical_routes: HashMap<String, Vec<RouteTarget>>,
+}
+
+struct Lease {
+    _snapshot: Arc<RegistrySnapshot>,
+    generation: Arc<Generation>,
+    logical_path: String,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.generation.active_calls.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Clone)]
+struct PluginMeta {
+    current: Arc<Generation>,
+    services: Vec<String>,
+    logical_services: Vec<String>,
+    mount: Option<String>,
+    reloadable: bool,
+    persist_config: bool,
+}
+
+struct StreamEntry {
+    caller_id: String,
+    service: String,
+    method: String,
+    chunks: VecDeque<Vec<u8>>,
+    _lease: Option<Lease>,
+    cancelled: bool,
+}
+
+pub struct Runtime {
+    current: ArcSwap<RegistrySnapshot>,
+    permissions: ArcSwap<PermissionStore>,
+    inherited_permissions: ArcSwap<PermissionStore>,
+    permission_update: Mutex<()>,
+    plugin_mounts: ArcSwap<HashMap<String, String>>,
+    pub(crate) state_store: Option<Arc<dyn StateStore>>,
+    plugins: Mutex<HashMap<String, PluginMeta>>,
+    retired: Mutex<Vec<Arc<Generation>>>,
+    next_generation: AtomicU64,
+    retire_delay: Duration,
+    drain_timeout: Duration,
+    events: EventBus,
+    regions: SharedRegionManager,
+    tasks: TaskManager,
+    streams: Mutex<HashMap<u64, StreamEntry>>,
+    next_stream: AtomicU64,
+    capability_authority: CapabilityAuthority,
+}
+
+mod events;
+mod invoke;
+mod lifecycle;
+mod migration;
+mod permissions;
+mod retire;
+mod routing;
+mod status;
+
+use routing::*;

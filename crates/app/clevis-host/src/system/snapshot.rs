@@ -139,12 +139,14 @@ fn manifest_info(manifest: &Manifest) -> PluginManifestInfo {
     PluginManifestInfo {
         plugin_id: manifest.plugin.id.clone(),
         version: manifest.plugin.version.clone(),
+        description: manifest.plugin.description.clone(),
         imports: manifest
             .imports
             .iter()
             .map(|item| ImportInfo {
                 path: item.path.clone(),
                 version: item.version,
+                description: item.description.clone(),
                 methods: item.methods.clone(),
                 optional: item.optional,
             })
@@ -155,6 +157,7 @@ fn manifest_info(manifest: &Manifest) -> PluginManifestInfo {
             .map(|item| ProvideInfo {
                 path: item.path.clone(),
                 version: item.version,
+                description: item.description.clone(),
                 methods: item
                     .methods
                     .iter()

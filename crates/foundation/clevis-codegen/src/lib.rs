@@ -279,12 +279,15 @@ mod tests {
         let manifest = clevis_manifest::Manifest::parse(
             r#"
 plugin plugin-a 0.1.0
+description Test plugin
 
 import /demo/b 1 {
+  description Test import
   ping
 }
 
 provide /demo/a 1 {
+  description Test provide
   rpc call_b(bytes) -> bytes
 }
 "#,
@@ -307,6 +310,7 @@ provide /demo/a 1 {
         let manifest = clevis_manifest::Manifest::parse(
             r#"
 plugin demo 1.0.0
+description Test plugin
 state 2
 
 struct EchoRequest {
@@ -321,10 +325,12 @@ struct EchoResponse {
 }
 
 import /demo/b 1 {
+  description Test import
   rpc echo(EchoRequest) -> EchoResponse
 }
 
 provide /demo/a 1 {
+  description Test provide
   rpc echo(EchoRequest) -> EchoResponse
 }
 "#,
@@ -352,7 +358,9 @@ provide /demo/a 1 {
         let manifest = clevis_manifest::Manifest::parse(
             r#"
 plugin demo 1.0.0
+description Test plugin
 import /demo/b 1 {
+  description Test import
   rpc_async work(bytes) -> bytes
   stream watch(bytes) -> stream bytes
 }
@@ -374,6 +382,7 @@ import /demo/b 1 {
         let manifest = clevis_manifest::Manifest::parse(
             r#"
 plugin demo 1.2.0
+description Test plugin
 mount /demo
 state 2
 
@@ -384,10 +393,12 @@ struct EchoRequest {
 }
 
 import /upstream 1 {
+  description Test import
   rpc ping(bytes) -> bytes
 }
 
 provide /demo 1 {
+  description Test provide
   rpc echo(EchoRequest) -> bytes
   stream watch(EchoRequest) -> stream bytes
 }

@@ -1,0 +1,144 @@
+use super::util::*;
+use super::*;
+
+pub(super) fn finalize_artifact(
+    raw: &RawArtifact,
+    manifest: &Manifest,
+    source_dir: &Path,
+    out_dir: &Path,
+    git: Option<&GitProvenance>,
+) -> Result<BuiltArtifact, String> {
+    let library_name = raw
+        .library_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("artifact library has no filename")?
+        .to_string();
+    let artifact_hash = clevis_trust::artifact_hash_hex(&raw.library_path)
+        .map_err(|e| format!("hash artifact: {e}"))?;
+    // Validate descriptor against the manifest before publishing.
+    let spec = PluginSpec {
+        id: manifest.plugin.id.clone(),
+        version: manifest.plugin.version.clone(),
+        services: manifest.service_paths(),
+        logical_services: manifest.service_paths(),
+        declared_mount: manifest.plugin.mount.clone(),
+        mount: manifest.plugin.mount.clone(),
+        interface_hash: manifest.interface_hash(),
+        state_schema: manifest.plugin.state_schema,
+        priority: manifest.plugin.priority,
+        concurrency: manifest.plugin.concurrency,
+        system: manifest
+            .plugin
+            .mount
+            .as_deref()
+            .map(|m| m.starts_with("/system"))
+            .unwrap_or(false),
+        backend: manifest.plugin.backend.clone(),
+        reloadable: true,
+        persist_config: true,
+        migrate_from_schema: None,
+    };
+    inspect_library(&raw.library_path, Some(&spec))
+        .map_err(|e| format!("artifact validation failed: {e}"))?;
+    let short_hash: String = artifact_hash.chars().take(12).collect();
+    let package_dir = out_dir
+        .join(&manifest.plugin.id)
+        .join(format!("{}-{short_hash}", manifest.plugin.version));
+    let provenance = ArtifactProvenance {
+        schema: 1,
+        plugin_id: manifest.plugin.id.clone(),
+        version: manifest.plugin.version.clone(),
+        artifact_hash: artifact_hash.clone(),
+        interface_hash: format!("{:016x}", manifest.interface_hash()),
+        state_schema: manifest.plugin.state_schema,
+        backend: raw.backend.to_string(),
+        source_hash: git
+            .map(|item| item.commit.clone())
+            .unwrap_or_else(|| raw.source_hash.clone()),
+        lockfile_hash: raw.lockfile_hash.clone(),
+        toolchain: raw.toolchain.clone(),
+        target_triple: std::env::var("TARGET")
+            .unwrap_or_else(|_| "x86_64-unknown-linux-gnu".into()),
+        build_command: raw.build_command.clone(),
+        git_url: git.map(|item| item.url.clone()),
+        git_commit: git.map(|item| item.commit.clone()),
+    };
+    let manifest_path = package_dir.join("plugin.clevis");
+    let library_path = package_dir.join(&library_name);
+    if package_dir.exists() {
+        let existing = fs::read_to_string(package_dir.join("artifact.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<ArtifactProvenance>(&text).ok());
+        if existing
+            .map(|item| item.artifact_hash == artifact_hash)
+            .unwrap_or(false)
+        {
+            return Ok(BuiltArtifact {
+                plugin_id: manifest.plugin.id.clone(),
+                version: manifest.plugin.version.clone(),
+                artifact_dir: package_dir,
+                library_path,
+                manifest_path,
+                artifact_hash,
+                interface_hash: manifest.interface_hash(),
+                backend: raw.backend.to_string(),
+                provenance,
+            });
+        }
+        return Err(format!(
+            "immutable artifact directory already exists with different content: {}",
+            package_dir.display()
+        ));
+    }
+    let parent = package_dir.parent().ok_or("artifact path has no parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(".tmp-{}-{nonce}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    let publish = (|| -> Result<(), BuildError> {
+        fs::copy(source_dir.join("plugin.clevis"), temp.join("plugin.clevis")).map_err(io_err)?;
+        fs::copy(&raw.library_path, temp.join(&library_name)).map_err(io_err)?;
+        for sig in signature_sources(&raw.library_path) {
+            if sig.is_file() {
+                fs::copy(&sig, temp.join(format!("{library_name}.sig"))).map_err(io_err)?;
+                break;
+            }
+        }
+        let provenance_json = serde_json::to_vec_pretty(&provenance)
+            .map_err(|e| BuildError::Artifact(e.to_string()))?;
+        fs::write(temp.join("artifact.json"), provenance_json).map_err(io_err)?;
+        fs::rename(&temp, &package_dir).map_err(io_err)?;
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(error.to_string());
+    }
+    Ok(BuiltArtifact {
+        plugin_id: manifest.plugin.id.clone(),
+        version: manifest.plugin.version.clone(),
+        artifact_dir: package_dir,
+        library_path,
+        manifest_path,
+        artifact_hash,
+        interface_hash: manifest.interface_hash(),
+        backend: raw.backend.to_string(),
+        provenance,
+    })
+}
+
+pub(super) fn signature_sources(library: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![clevis_trust::signature_path(library)];
+    if let Ok(canonical) = fs::canonicalize(library) {
+        let candidate = clevis_trust::signature_path(&canonical);
+        if !paths.contains(&candidate) {
+            paths.push(candidate);
+        }
+    }
+    paths
+}

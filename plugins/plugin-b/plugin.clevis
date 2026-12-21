@@ -1,12 +1,15 @@
 plugin plugin-b 0.1.0
+description Demo native plugin B that calls plugin-a through a declared import
 mount /demo/b
 concurrency 2
 
 import /demo/a 1 {
+  description Ping dependency provided by plugin-a
   ping
 }
 
 provide /demo/b 1 {
+  description Demo business service B exposed by plugin-b
   rpc ping(bytes) -> bytes
   rpc call_a(bytes) -> bytes
 }

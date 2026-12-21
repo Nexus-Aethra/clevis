@@ -1,0 +1,330 @@
+use super::*;
+
+#[test]
+fn parses_concise_plugin_clevis() {
+    let text = r#"
+plugin plugin-a 0.1.0
+description Test plugin for manifest tests
+mount /demo/a
+priority 7
+concurrency 4
+
+import /demo/b 1 {
+  description Test imported interface
+  ping
+}
+
+provide /demo/a 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+  rpc call_b(bytes) -> bytes
+}
+"#;
+    let manifest = Manifest::parse(text).unwrap();
+    assert_eq!(manifest.plugin.id, "plugin-a");
+    assert_eq!(manifest.plugin.mount.as_deref(), Some("/demo/a"));
+    assert_eq!(manifest.plugin.state_schema, 1);
+    assert_eq!(manifest.plugin.priority, 7);
+    assert_eq!(manifest.plugin.concurrency, 4);
+    assert!(manifest.types.is_empty());
+    assert_eq!(manifest.imports[0].methods, vec!["ping"]);
+    assert_eq!(manifest.imports[0].method_specs[0].input, "bytes");
+    assert_eq!(manifest.provides[0].methods.len(), 2);
+    assert_eq!(manifest.service_paths(), vec!["/demo/a"]);
+}
+
+#[test]
+fn parses_structured_types_and_state_schema() {
+    let text = r#"
+plugin demo 1.0.0
+description Test plugin for manifest tests
+mount /demo
+state 3
+
+struct EchoRequest {
+  message: string
+  count: u32
+}
+
+struct EchoResponse {
+  reply: string
+  tags: list<string>
+  trace: option<bytes>
+}
+
+provide /demo 1 {
+  description Test provided interface
+  rpc echo(EchoRequest) -> EchoResponse
+}
+"#;
+    let manifest = Manifest::parse(text).unwrap();
+    assert_eq!(manifest.plugin.state_schema, 3);
+    assert_eq!(manifest.types.len(), 2);
+    assert_eq!(manifest.types[0].fields[0].name, "message");
+    assert_eq!(manifest.types[1].fields[1].ty, "list<string>");
+    assert_eq!(manifest.provides[0].methods[0].input, "EchoRequest");
+    assert_eq!(manifest.provides[0].methods[0].output, "EchoResponse");
+}
+
+#[test]
+fn parses_stream_async_subscribe_and_optional_imports() {
+    let text = r#"
+plugin demo 1.0.0
+description Test plugin for manifest tests
+mount /demo
+backend process
+build cargo
+artifact target/release/libdemo.so
+
+import /upstream 2 optional {
+  description Test imported interface
+  rpc ping(bytes) -> bytes
+  stream watch(bytes) -> stream bytes
+  subscribe changes(bytes)
+}
+
+provide /demo 1 {
+  description Test provided interface
+  rpc_async work(bytes) -> bytes
+  stream chunks(bytes) -> stream bytes
+  subscribe notices(bytes)
+  mmap buffer(bytes) -> bytes
+}
+"#;
+    let manifest = Manifest::parse(text).unwrap();
+    assert_eq!(manifest.plugin.backend, "process");
+    assert_eq!(manifest.plugin.build_backend.as_deref(), Some("cargo"));
+    assert!(manifest.imports[0].optional);
+    assert_eq!(manifest.imports[0].method_specs[1].kind, MethodKind::Stream);
+    assert_eq!(
+        manifest.imports[0].method_specs[2].kind,
+        MethodKind::Subscribe
+    );
+    assert_eq!(manifest.provides[0].methods[0].kind, MethodKind::Async);
+    assert_eq!(manifest.provides[0].methods[1].kind, MethodKind::Stream);
+    assert_eq!(manifest.provides[0].methods[1].output, "bytes");
+    assert_eq!(manifest.provides[0].methods[2].kind, MethodKind::Subscribe);
+    assert_eq!(manifest.provides[0].methods[3].kind, MethodKind::Mmap);
+}
+
+#[test]
+fn rewrites_services_through_effective_mount() {
+    let manifest = Manifest::parse(
+        "plugin plugin-a 0.1.0
+description Test plugin for manifest tests
+mount /demo/a
+provide /demo/a 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    let services = manifest.effective_services(Some("/team/alpha/a"));
+    assert_eq!(services.len(), 1);
+    assert_eq!(services[0].logical_path, "/demo/a");
+    assert_eq!(services[0].effective_path, "/team/alpha/a");
+    assert_eq!(
+        effective_service_path(
+            Some("/system/nexusdb"),
+            Some("/team/db"),
+            "/system/nexusdb/kv"
+        ),
+        "/team/db/kv"
+    );
+    assert!(is_path_within("/books", "/books/list"));
+    assert!(!is_path_within("/books", "/bookshelf"));
+    assert_eq!(path_suffix("/books", "/books/a/b").as_deref(), Some("a/b"));
+}
+
+#[test]
+fn interface_hash_is_stable_and_changes_with_schema() {
+    let base = Manifest::parse(
+        "plugin demo 1.0.0
+description Test plugin for manifest tests
+mount /demo
+state 1
+provide /demo 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    let same = Manifest::parse(
+        "plugin demo 1.0.0
+description Test plugin for manifest tests
+mount /elsewhere
+state 1
+concurrency 4
+provide /demo 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    assert_eq!(base.interface_hash(), same.interface_hash());
+    let changed = Manifest::parse(
+        "plugin demo 1.0.0
+description Test plugin for manifest tests
+mount /demo
+state 1
+provide /demo 1 {
+  description Test provided interface
+  rpc ping(string) -> bytes
+}
+",
+    )
+    .unwrap();
+    assert_ne!(base.interface_hash(), changed.interface_hash());
+}
+
+#[test]
+fn rejects_unknown_and_recursive_types() {
+    let unknown = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+struct A {
+  x: Missing
+}
+provide /a 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(unknown.to_string().contains("unknown struct type"));
+
+    let recursive = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+struct A {
+  b: B
+}
+struct B {
+  a: A
+}
+provide /a 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(recursive.to_string().contains("recursive struct type"));
+}
+
+#[test]
+fn rejects_duplicate_fields_and_types() {
+    let duplicate_field = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+struct A {
+  x: string
+  x: u32
+}
+provide /a 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(duplicate_field.to_string().contains("duplicate field"));
+
+    let duplicate_type = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+struct A {
+  x: string
+}
+struct A {
+  y: string
+}
+provide /a 1 {
+  description Test provided interface
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(duplicate_type.to_string().contains("duplicate struct"));
+}
+
+#[test]
+fn rejects_duplicate_mount() {
+    let error = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+mount /one
+mount /two
+",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("duplicate mount"));
+}
+
+#[test]
+fn rejects_invalid_mount_path() {
+    let error = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+mount relative/path
+",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("invalid interface path"));
+}
+
+#[test]
+fn rejects_zero_concurrency_and_bad_backend() {
+    let error = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+concurrency 0
+",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("concurrency"));
+    let error = Manifest::parse(
+        "plugin demo 1.0
+description Test plugin for manifest tests
+backend container
+",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unsupported backend"));
+}
+
+#[test]
+fn requires_plugin_and_interface_descriptions() {
+    let missing_plugin = Manifest::parse(
+            "plugin demo 1.0\nmount /demo\nprovide /demo 1 {\n  description Demo interface\n  rpc ping(bytes) -> bytes\n}\n",
+        )
+        .unwrap_err();
+    assert!(missing_plugin
+        .to_string()
+        .contains("plugin description is required"));
+    let missing_provide = Manifest::parse(
+            "plugin demo 1.0\ndescription Demo plugin\nmount /demo\nprovide /demo 1 {\n  rpc ping(bytes) -> bytes\n}\n",
+        )
+        .unwrap_err();
+    assert!(missing_provide
+        .to_string()
+        .contains("provide /demo: description is required"));
+    let missing_import = Manifest::parse(
+            "plugin demo 1.0\ndescription Demo plugin\nmount /demo\nimport /up 1 {\n  rpc ping(bytes) -> bytes\n}\n",
+        )
+        .unwrap_err();
+    assert!(missing_import
+        .to_string()
+        .contains("import /up: description is required"));
+    let quoted = Manifest::parse(
+            "plugin demo 1.0\ndescription \"Quoted plugin description\"\nprovide /demo 1 {\n  description 'Interface description'\n  rpc ping(bytes) -> bytes\n}\n",
+        )
+        .unwrap();
+    assert_eq!(quoted.plugin.description, "Quoted plugin description");
+    assert_eq!(quoted.provides[0].description, "Interface description");
+}

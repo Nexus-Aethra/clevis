@@ -1,0 +1,232 @@
+use super::routing::*;
+use super::*;
+
+impl Runtime {
+    pub fn rollback_plugin(self: &Arc<Self>, plugin_id: &str) -> Result<(), CoreError> {
+        let (previous, current_generation, reloadable, persist_config) = {
+            let plugins = self.plugins.lock().map_err(lock_error)?;
+            let meta = plugins
+                .get(plugin_id)
+                .ok_or_else(|| CoreError::NotFound(plugin_id.into()))?;
+            let retired = self.retired.lock().map_err(lock_error)?;
+            let previous = retired
+                .iter()
+                .rev()
+                .find(|generation| {
+                    generation.plugin_id == plugin_id
+                        && matches!(
+                            generation.state(),
+                            GenerationState::Draining | GenerationState::Retired
+                        )
+                })
+                .cloned()
+                .ok_or_else(|| CoreError::Plugin("no rollback generation available".into()))?;
+            (
+                previous,
+                meta.current.clone(),
+                meta.reloadable,
+                meta.persist_config,
+            )
+        };
+        if current_generation.id == previous.id {
+            return Ok(());
+        }
+        if previous.system || current_generation.system {
+            return Err(CoreError::Policy(
+                "system plugin trust class cannot be rolled back".into(),
+            ));
+        }
+
+        let previous_services = previous.services();
+        let previous_logical = previous.logical_services.clone();
+        let previous_mount = previous.mount();
+        let spec = PluginSpec {
+            id: plugin_id.into(),
+            version: previous.version.clone(),
+            services: previous_services.clone(),
+            logical_services: previous_logical.clone(),
+            declared_mount: previous.declared_mount.clone(),
+            mount: previous_mount.clone(),
+            interface_hash: previous.interface_hash,
+            state_schema: previous.state_schema,
+            priority: previous.priority,
+            concurrency: 1,
+            system: previous.system,
+            backend: previous.backend.as_str().to_string(),
+            reloadable,
+            persist_config,
+            migrate_from_schema: None,
+        };
+        let mut snapshot = (*self.current.load_full()).clone();
+        remove_plugin_routes(&mut snapshot, plugin_id);
+        {
+            let plugins = self.plugins.lock().map_err(lock_error)?;
+            validate_spec_against_plugins(&spec, &plugins, &snapshot)?;
+        }
+        insert_plugin_routes(
+            &mut snapshot,
+            &previous,
+            &previous_services,
+            &previous_logical,
+        )?;
+        self.current.store(Arc::new(snapshot));
+        previous.set_state(GenerationState::Accepting);
+        self.retired
+            .lock()
+            .map_err(lock_error)?
+            .retain(|generation| generation.id != previous.id);
+        current_generation.set_state(GenerationState::Draining);
+        self.plugins.lock().map_err(lock_error)?.insert(
+            plugin_id.into(),
+            PluginMeta {
+                current: previous.clone(),
+                services: previous_services,
+                logical_services: previous_logical,
+                mount: previous_mount,
+                reloadable,
+                persist_config,
+            },
+        );
+        self.retired
+            .lock()
+            .map_err(lock_error)?
+            .push(current_generation.clone());
+        self.spawn_reaper(current_generation, self.retire_delay);
+        if persist_config {
+            self.persist_config(plugin_id, previous.config());
+        }
+        Ok(())
+    }
+
+    pub fn unload_plugin(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        force: bool,
+    ) -> Result<UnloadReport, CoreError> {
+        let (generation, timeout) = {
+            let mut plugins = self.plugins.lock().map_err(lock_error)?;
+            let meta = plugins
+                .remove(plugin_id)
+                .ok_or_else(|| CoreError::NotFound(plugin_id.into()))?;
+            let timeout = if force {
+                Duration::ZERO
+            } else {
+                self.drain_timeout
+            };
+            (meta.current, timeout)
+        };
+        let mut snapshot = (*self.current.load_full()).clone();
+        remove_plugin_routes(&mut snapshot, plugin_id);
+        self.current.store(Arc::new(snapshot));
+        generation.set_state(GenerationState::Draining);
+        self.retired
+            .lock()
+            .map_err(lock_error)?
+            .push(generation.clone());
+
+        let start = Instant::now();
+        while generation.active_calls() > 0 {
+            if generation.state() != GenerationState::Draining {
+                break;
+            }
+            if start.elapsed() >= timeout {
+                generation.set_state(GenerationState::ResidentRetired);
+                self.events.unsubscribe_generation(generation.id);
+                self.regions.release_generation(generation.id);
+                let remaining = self
+                    .retired
+                    .lock()
+                    .map_err(lock_error)?
+                    .iter()
+                    .filter(|item| item.plugin_id == plugin_id)
+                    .count();
+                return Ok(UnloadReport {
+                    plugin_id: plugin_id.into(),
+                    generation: Some(generation.id),
+                    status: "resident_retired".into(),
+                    active_calls: generation.active_calls(),
+                    remaining_generations: remaining,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let status = match self.finish_generation(&generation) {
+            Ok(()) => "unloaded".to_string(),
+            Err(error) => {
+                eprintln!("unload {plugin_id}: {error}");
+                "resident_retired".to_string()
+            }
+        };
+        let remaining = self
+            .retired
+            .lock()
+            .map_err(lock_error)?
+            .iter()
+            .filter(|item| item.plugin_id == plugin_id)
+            .count();
+        Ok(UnloadReport {
+            plugin_id: plugin_id.into(),
+            generation: Some(generation.id),
+            status,
+            active_calls: generation.active_calls(),
+            remaining_generations: remaining,
+        })
+    }
+
+    pub(super) fn finish_generation(&self, generation: &Arc<Generation>) -> Result<(), CoreError> {
+        self.events.unsubscribe_generation(generation.id);
+        self.regions.release_generation(generation.id);
+        generation.set_state(GenerationState::Retired);
+        match generation.close_all() {
+            Ok(()) => {
+                generation.set_state(GenerationState::Unloaded);
+                Ok(())
+            }
+            Err(error) => {
+                generation.set_state(GenerationState::ResidentRetired);
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn spawn_reaper(self: &Arc<Self>, generation: Arc<Generation>, delay: Duration) {
+        // Hold only a weak reference so a sleeping rollback window never keeps
+        // the whole runtime (and its system plugins/DB handles) alive.
+        let runtime = Arc::downgrade(self);
+        let drain_timeout = self.drain_timeout;
+        std::thread::spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            let start = Instant::now();
+            while generation.active_calls() > 0 {
+                if generation.state() != GenerationState::Draining {
+                    return;
+                }
+                if start.elapsed() >= drain_timeout {
+                    if let Some(runtime) = runtime.upgrade() {
+                        runtime.events.unsubscribe_generation(generation.id);
+                        runtime.regions.release_generation(generation.id);
+                    }
+                    generation.set_state(GenerationState::ResidentRetired);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if generation.state() != GenerationState::Draining {
+                return;
+            }
+            if let Some(runtime) = runtime.upgrade() {
+                if let Err(error) = runtime.finish_generation(&generation) {
+                    eprintln!("reaper: failed to close {}: {error}", generation.plugin_id);
+                }
+            } else {
+                generation.set_state(GenerationState::Retired);
+                match generation.close_all() {
+                    Ok(()) => generation.set_state(GenerationState::Unloaded),
+                    Err(_) => generation.set_state(GenerationState::ResidentRetired),
+                }
+            }
+        });
+    }
+}

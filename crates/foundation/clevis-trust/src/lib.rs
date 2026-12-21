@@ -424,7 +424,7 @@ mod tests {
 
     fn manifest() -> Manifest {
         Manifest::parse(
-            "plugin demo 1.0.0\nmount /demo\nprovide /demo 1 {\n  rpc ping(bytes) -> bytes\n}\n",
+            "plugin demo 1.0.0\ndescription Test plugin\nmount /demo\nprovide /demo 1 {\n  description Test provide\n  rpc ping(bytes) -> bytes\n}\n",
         )
         .unwrap()
     }
