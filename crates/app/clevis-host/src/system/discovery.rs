@@ -18,14 +18,23 @@ pub(super) fn discover_plugins(plugin_dir: &Path) -> Result<Vec<DiscoveredPlugin
         let manifest_path = dir.join("plugin.clevis");
         let manifest = Manifest::load(&manifest_path)
             .map_err(|e| format!("load {}: {e}", manifest_path.display()))?;
+        let system_source = dir.starts_with(plugin_dir.join("system"));
+        if matches!(manifest.plugin.id.as_str(), "host" | "cli") {
+            return Err(format!(
+                "reserved internal identity {} cannot be loaded as a plugin",
+                manifest.plugin.id
+            ));
+        }
+        if matches!(manifest.plugin.id.as_str(), "cli-control" | "nexusdb") && !system_source {
+            return Err(format!(
+                "system plugin {} must be located under the host-managed system directory",
+                manifest.plugin.id
+            ));
+        }
         let library = find_single_library(&dir)?;
         let artifact_hash =
             artifact_hash_hex(&library).map_err(|e| format!("hash {}: {e}", library.display()))?;
-        let trust_class = if dir.starts_with(plugin_dir.join("system")) {
-            "system"
-        } else {
-            "ordinary"
-        };
+        let trust_class = if system_source { "system" } else { "ordinary" };
         discovered.push(DiscoveredPlugin {
             record: PluginRecord {
                 plugin_id: manifest.plugin.id.clone(),

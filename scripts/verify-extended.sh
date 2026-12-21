@@ -4,7 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-CARGO="${CARGO:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo}"
+if [ -z "${CARGO:-}" ]; then
+  if [ -x /home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo ]; then
+    CARGO=/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo
+  else
+    CARGO="$(command -v cargo)"
+  fi
+fi
 RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc}"
 export RUSTC
 

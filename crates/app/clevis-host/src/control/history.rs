@@ -445,7 +445,14 @@ fn desired_permissions(
     let mut next = system.runtime.permissions();
     let keys: Vec<String> = next.grants.keys().cloned().collect();
     for key in keys {
-        if !RESERVED_IDS.contains(&key.as_str()) {
+        let system_plugin = system
+            .plugins
+            .get(&key)
+            .map(|record| record.trust_class == "system")
+            .unwrap_or(false);
+        // Snapshot restore only rewinds ordinary plugins. System plugin
+        // grants and trust stay under explicit admission/control paths.
+        if !RESERVED_IDS.contains(&key.as_str()) && !system_plugin {
             next.grants.remove(&key);
         }
     }
@@ -458,10 +465,10 @@ fn desired_permissions(
             .get(plugin_id)
             .map(|record| record.trust_class == "system")
             .unwrap_or(false);
+        if caller_system {
+            continue;
+        }
         for service in &snapshot.grants {
-            if clevis_rpc::is_system_path(service) && !caller_system {
-                continue;
-            }
             if clevis_rpc::canonical_grant_path(service).is_some() {
                 next.grant(plugin_id.clone(), service.clone());
             }

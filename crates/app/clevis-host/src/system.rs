@@ -529,6 +529,11 @@ impl HostSystem {
             .as_ref()
             .map(|record| record.trust_class == TRUST_SYSTEM)
             .unwrap_or(false);
+        if !system && is_system_manifest(&manifest) {
+            return Err(format!(
+                "plugin {plugin_id} has a system mount; explicit admission is required"
+            ));
+        }
         let report = verify_library(
             &library_abs,
             &manifest,
@@ -662,6 +667,7 @@ pub(crate) fn is_system_manifest(manifest: &Manifest) -> bool {
         .plugin
         .mount
         .as_deref()
+        .and_then(normalize_path)
         .map(|mount| mount == "/system" || mount.starts_with("/system/"))
         .unwrap_or(false)
 }

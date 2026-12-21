@@ -395,7 +395,7 @@ impl Runtime {
     /// Internal identities plus plugins admitted into the system trust class
     /// are the only callers allowed to reach `/system/**`.
     pub fn is_system_identity(&self, plugin_id: &str) -> bool {
-        if matches!(plugin_id, "host" | "cli" | "cli-control") {
+        if matches!(plugin_id, "host" | "cli") {
             return true;
         }
         self.plugins
@@ -541,9 +541,6 @@ impl Runtime {
         let (config, config_is_new) = self.resolve_config(&spec.id, config);
         let generation = self.load_generation_arc(&path, &spec, &config)?;
         generation.health()?;
-        if let Some(from_schema) = spec.migrate_from_schema {
-            self.migrate_state_for_candidate(from_schema, &spec, &generation)?;
-        }
 
         let mut snapshot = (*self.current.load_full()).clone();
         {
@@ -556,6 +553,11 @@ impl Runtime {
             &spec.services,
             &spec.logical_services,
         )?;
+        // Run state migration only after all routing/conflict validation
+        // succeeded, so a rejected candidate cannot migrate durable state.
+        if let Some(from_schema) = spec.migrate_from_schema {
+            self.migrate_state_for_candidate(from_schema, &spec, &generation)?;
+        }
         generation.set_state(GenerationState::Accepting);
         self.current.store(Arc::new(snapshot));
         self.plugins.lock().map_err(lock_error)?.insert(
@@ -665,10 +667,6 @@ impl Runtime {
         };
         let candidate = self.load_generation_arc(&request.library_path, &spec, &config)?;
         candidate.health()?;
-        if let Some(from_schema) = spec.migrate_from_schema {
-            self.migrate_state_for_candidate(from_schema, &spec, &candidate)?;
-        }
-        candidate.set_state(GenerationState::Accepting);
 
         let mut snapshot = (*self.current.load_full()).clone();
         remove_plugin_routes(&mut snapshot, &spec.id);
@@ -682,6 +680,13 @@ impl Runtime {
             &spec.services,
             &spec.logical_services,
         )?;
+        // Migrate durable state only after validation and route construction
+        // for the candidate succeeded; the old generation remains untouched
+        // on any migration failure.
+        if let Some(from_schema) = spec.migrate_from_schema {
+            self.migrate_state_for_candidate(from_schema, &spec, &candidate)?;
+        }
+        candidate.set_state(GenerationState::Accepting);
         self.current.store(Arc::new(snapshot));
         self.plugins.lock().map_err(lock_error)?.insert(
             spec.id.clone(),
@@ -743,6 +748,11 @@ impl Runtime {
         };
         if current_generation.id == previous.id {
             return Ok(());
+        }
+        if previous.system || current_generation.system {
+            return Err(CoreError::Policy(
+                "system plugin trust class cannot be rolled back".into(),
+            ));
         }
 
         let previous_services = previous.services();
@@ -913,6 +923,7 @@ impl Runtime {
             if start.elapsed() >= timeout {
                 generation.set_state(GenerationState::ResidentRetired);
                 self.events.unsubscribe_generation(generation.id);
+                self.regions.release_generation(generation.id);
                 let remaining = self
                     .retired
                     .lock()
@@ -1509,8 +1520,8 @@ impl Runtime {
         self.regions.map(region_id, caller_id, generation_id)
     }
 
-    pub fn unmap_region(&self, region_id: u64) -> bool {
-        self.regions.unmap(region_id)
+    pub fn unmap_region(&self, region_id: u64, caller_id: &str, generation_id: u64) -> bool {
+        self.regions.unmap(region_id, caller_id, generation_id)
     }
 
     /// Returns the capability token bound to the active generation of a plugin.
@@ -1622,6 +1633,12 @@ fn validate_spec_against_plugins(
                 spec.id
             )));
         };
+        if !spec.system && (normalized == "/system" || normalized.starts_with("/system/")) {
+            return Err(CoreError::Policy(format!(
+                "plugin {} cannot register system logical service {normalized}",
+                spec.id
+            )));
+        }
         if !seen_logical.insert(normalized) {
             return Err(CoreError::Policy(format!(
                 "duplicate logical service path for {}: {service}",

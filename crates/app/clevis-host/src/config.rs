@@ -299,6 +299,13 @@ impl HostConfig {
             );
         }
         let mut next = self.clone();
+        // Rebuild mutable values from the current file content so deleting a
+        // key takes effect instead of retaining a stale value.
+        next.trust_policy = TrustMode::Permissive;
+        next.trusted_keys = None;
+        next.retire_delay_ms = 10_000;
+        next.drain_timeout_ms = 5_000;
+        next.default_concurrency = 1;
         if let Some(value) = values.get("trust_policy") {
             let (raw, _) = expand_value(value, "trust_policy")?;
             next.trust_policy = TrustMode::parse(&raw)?;

@@ -3,10 +3,7 @@ use clevis_abi::{
     STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_TIMEOUT,
     STATUS_UNAVAILABLE,
 };
-use clevis_rpc::{
-    decode_request, encode_response, PermissionRequest, ReloadRequest, RpcError, RpcRequest,
-    RpcResponse, RPC_VERSION,
-};
+use clevis_rpc::{decode_request, encode_response, RpcError, RpcRequest, RpcResponse, RPC_VERSION};
 use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::sync::{Arc, Weak};
@@ -217,19 +214,17 @@ unsafe extern "C" fn host_reload(
     if host_ctx.is_null() || (request_len > 0 && request_ptr.is_null()) {
         return STATUS_ERROR;
     }
-    let bytes = input_bytes(request_ptr, request_len);
+    let _bytes = input_bytes(request_ptr, request_len);
     response_call(response_ptr, response_cap, response_len, || {
         let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = upgrade_runtime(ctx)?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/reload") {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/reload".into(),
-            });
-        }
-        let request: ReloadRequest = bincode::deserialize(bytes)?;
-        let report = runtime.reload_plugin(request)?;
-        bincode::serialize(&report).map_err(CoreError::from)
+        let _runtime = upgrade_runtime(ctx)?;
+        // Privileged reload/admission must go through the authenticated host
+        // control plane, where trust verification and persistence are atomic
+        // with the runtime switch. A plugin-supplied system flag would bypass
+        // signature checks.
+        Err(CoreError::NotSupported(
+            "host.reload is disabled; use authenticated plugin.reload or plugin.admit".into(),
+        ))
     })
 }
 
@@ -375,13 +370,6 @@ fn state_key(plugin_id: &str, key: &[u8]) -> Vec<u8> {
     full
 }
 
-fn system_grant_allowed(plugin_id: &str, service: &str) -> bool {
-    if !service.starts_with("/system/") {
-        return true;
-    }
-    matches!(plugin_id, "host" | "cli" | "cli-control")
-}
-
 unsafe extern "C" fn host_grant(
     host_ctx: *mut c_void,
     request_ptr: *const u8,
@@ -393,25 +381,13 @@ unsafe extern "C" fn host_grant(
     if host_ctx.is_null() || (request_len > 0 && request_ptr.is_null()) {
         return STATUS_ERROR;
     }
-    let bytes = input_bytes(request_ptr, request_len);
+    let _bytes = input_bytes(request_ptr, request_len);
     response_call(response_ptr, response_cap, response_len, || {
         let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = upgrade_runtime(ctx)?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/grant") {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/grant".into(),
-            });
-        }
-        let request: PermissionRequest = bincode::deserialize(bytes)?;
-        if !system_grant_allowed(&request.plugin_id, &request.service) {
-            return Err(CoreError::Policy(format!(
-                "system service {} cannot be granted to {}",
-                request.service, request.plugin_id
-            )));
-        }
-        runtime.grant(request.plugin_id, request.service);
-        Ok(Vec::new())
+        let _runtime = upgrade_runtime(ctx)?;
+        Err(CoreError::NotSupported(
+            "host.grant is disabled; use authenticated host control grant".into(),
+        ))
     })
 }
 
@@ -426,19 +402,13 @@ unsafe extern "C" fn host_revoke(
     if host_ctx.is_null() || (request_len > 0 && request_ptr.is_null()) {
         return STATUS_ERROR;
     }
-    let bytes = input_bytes(request_ptr, request_len);
+    let _bytes = input_bytes(request_ptr, request_len);
     response_call(response_ptr, response_cap, response_len, || {
         let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
-        let runtime = upgrade_runtime(ctx)?;
-        if !runtime.allows(&ctx.caller_id, "/system/cli/revoke") {
-            return Err(CoreError::PermissionDenied {
-                caller: ctx.caller_id.clone(),
-                service: "/system/cli/revoke".into(),
-            });
-        }
-        let request: PermissionRequest = bincode::deserialize(bytes)?;
-        let removed = runtime.revoke(&request.plugin_id, &request.service);
-        bincode::serialize(&removed).map_err(CoreError::from)
+        let _runtime = upgrade_runtime(ctx)?;
+        Err(CoreError::NotSupported(
+            "host.revoke is disabled; use authenticated host control revoke".into(),
+        ))
     })
 }
 
@@ -668,7 +638,7 @@ unsafe extern "C" fn host_shm_unmap(host_ctx: *mut c_void, region_id: u64) -> c_
             Ok(runtime) => runtime,
             Err(error) => return status_for_core_error(&error),
         };
-        if runtime.unmap_region(region_id) {
+        if runtime.unmap_region(region_id, &ctx.caller_id, ctx.generation_id) {
             STATUS_OK
         } else {
             STATUS_NOT_FOUND

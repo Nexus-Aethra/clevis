@@ -462,7 +462,7 @@ pub fn bench(args: &[String]) -> Result<(), String> {
             return Err("shared region view mismatch".into());
         }
     }
-    if !runtime.unmap_region(region) {
+    if !runtime.unmap_region(region, "demo", 1) {
         return Err("shared region unmap failed".into());
     }
 

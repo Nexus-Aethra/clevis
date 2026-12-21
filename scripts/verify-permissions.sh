@@ -4,7 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-CARGO="${CARGO:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo}"
+if [ -z "${CARGO:-}" ]; then
+  if [ -x /home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo ]; then
+    CARGO=/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo
+  else
+    CARGO="$(command -v cargo)"
+  fi
+fi
 export RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc}"
 
 if [ "${CLEVIS_SKIP_BUILD:-0}" != "1" ]; then
@@ -203,6 +209,13 @@ GRANT_CLI=$(./target/release/clevis grant cli /system/agent-b --socket "$SOCK")
 assert_contains "$GRANT_CLI" '"effective":true' "internal cli system grant"
 CALL=$(./target/release/clevis call /system/agent-b ping --as cli --socket "$SOCK")
 assert_contains "$CALL" 'pong B' "admitted system plugin callable"
+RELOAD_PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({"plugin_id":"plugin-b","library_path":sys.argv[1],"manifest_path":sys.argv[2]}))' "$EXT/unsigned_b.so" "$EXT/plugins/plugin-b/plugin.clevis")
+expect_fail "legacy plugin reload callback disabled" ./target/release/clevis call /system/cli/reload reload --as cli --payload "$RELOAD_PAYLOAD" --socket "$SOCK"
+assert_contains "$OUT" 'HOST_ERROR' "legacy reload blocked before runtime switch"
+expect_fail "system plugin rollback rejected" ./target/release/clevis plugin rollback plugin-b --socket "$SOCK"
+assert_contains "$OUT" 'cannot be rolled back' "system rollback rejection"
+CALL=$(./target/release/clevis call /system/agent-b ping --as cli --socket "$SOCK")
+assert_contains "$CALL" 'pong B' "system plugin unchanged after blocked reload and rollback"
 
 echo "== permissions 5: system scope defaults and control-path protection =="
 expect_fail "system scope rejects broad /system default" ./target/release/clevis scope set /system --default-grants /system --socket "$SOCK"

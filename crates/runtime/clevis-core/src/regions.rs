@@ -93,13 +93,19 @@ impl SharedRegionManager {
     pub fn map(
         &self,
         id: u64,
-        _caller: &str,
-        _generation_id: u64,
+        caller: &str,
+        generation_id: u64,
     ) -> Result<(*mut u8, usize), CoreError> {
         let mut regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         let region = regions
             .get_mut(&id)
             .ok_or_else(|| CoreError::NotFound(format!("shared region {id}")))?;
+        if region.owner_plugin != caller || region.generation_id != generation_id {
+            return Err(CoreError::Policy(format!(
+                "shared region {id} is owned by {} generation {}",
+                region.owner_plugin, region.generation_id
+            )));
+        }
         if region.owner_released {
             return Err(CoreError::GenerationRetired(format!(
                 "shared region {id} owner released"
@@ -122,11 +128,14 @@ impl SharedRegionManager {
     }
 
     #[cfg(unix)]
-    pub fn unmap(&self, id: u64) -> bool {
+    pub fn unmap(&self, id: u64, caller: &str, generation_id: u64) -> bool {
         let mut regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         let Some(region) = regions.get_mut(&id) else {
             return false;
         };
+        if region.owner_plugin != caller || region.generation_id != generation_id {
+            return false;
+        }
         if region.maps > 0 {
             region.maps -= 1;
         }
@@ -141,7 +150,7 @@ impl SharedRegionManager {
     }
 
     #[cfg(not(unix))]
-    pub fn unmap(&self, _id: u64) -> bool {
+    pub fn unmap(&self, _id: u64, _caller: &str, _generation_id: u64) -> bool {
         false
     }
 
@@ -231,20 +240,20 @@ mod tests {
         let manager = SharedRegionManager::new();
         let id = manager.create("plugin-a", 3, 64).unwrap();
         let (ptr_a, len_a) = manager.map(id, "plugin-a", 3).unwrap();
-        let (ptr_b, len_b) = manager.map(id, "plugin-b", 4).unwrap();
-        assert_eq!(ptr_a, ptr_b);
+        assert!(manager.map(id, "plugin-b", 4).is_err());
+        assert!(manager.map(id, "plugin-a", 4).is_err());
         assert_eq!(len_a, 64);
-        assert_eq!(len_b, 64);
         unsafe {
             std::ptr::copy_nonoverlapping(b"hello".as_ptr(), ptr_a, 5);
-            let view = std::slice::from_raw_parts(ptr_b, 5);
+            let view = std::slice::from_raw_parts(ptr_a, 5);
             assert_eq!(view, b"hello");
         }
-        assert!(manager.unmap(id));
-        assert!(manager.unmap(id));
+        assert!(!manager.unmap(id, "plugin-b", 4));
+        assert!(manager.unmap(id, "plugin-a", 3));
+        assert!(manager.unmap(id, "plugin-a", 3));
         assert_eq!(manager.release_generation(3), 1);
         assert!(manager.owner_of(id).is_none());
         assert_eq!(manager.stats().regions, 0);
-        assert!(!manager.unmap(id));
+        assert!(!manager.unmap(id, "plugin-a", 3));
     }
 }

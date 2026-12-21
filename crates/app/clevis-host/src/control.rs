@@ -316,6 +316,16 @@ fn rollback(system: &mut HostSystem, actor: &str, payload: &[u8]) -> Result<Vec<
             "system plugin {plugin_id} cannot be rolled back online"
         ));
     }
+    if system
+        .plugins
+        .get(&plugin_id)
+        .map(|record| record.trust_class == TRUST_SYSTEM)
+        .unwrap_or(false)
+    {
+        return Err(format!(
+            "system plugin {plugin_id} cannot be rolled back online"
+        ));
+    }
     if let Err(error) = system.runtime.rollback_plugin(&plugin_id) {
         system.audit(actor, "rollback", &plugin_id, "error", &error.to_string());
         return Err(format!("rollback plugin {plugin_id}: {error}"));
@@ -349,6 +359,7 @@ fn rollback(system: &mut HostSystem, actor: &str, payload: &[u8]) -> Result<Vec<
                 .map_err(|e| format!("persist plugin {plugin_id}: {e}"))?;
         }
     }
+    system.recompute_inherited_permissions();
     system.sync_plugin_mounts();
     system.write_snapshot("rollback")?;
     system.audit(
@@ -434,6 +445,11 @@ fn set_enabled(
                 return Err(format!(
                     "plugin_id {plugin_id} does not match manifest id {}",
                     manifest.plugin.id
+                ));
+            }
+            if record.trust_class != TRUST_SYSTEM && is_system_manifest(&manifest) {
+                return Err(format!(
+                    "plugin {plugin_id} has a system mount; explicit admission is required"
                 ));
             }
             let library_abs =
@@ -1218,13 +1234,18 @@ fn admit(system: &mut HostSystem, actor: &str, payload: &[u8]) -> Result<Vec<u8>
     record.mount = Some(mount.clone());
     record.trust_class = TRUST_SYSTEM.into();
     let paths = crate::system::path_records(&plugin_id, record.mount.as_deref(), &manifest);
-    if let Err(error) = system.control.put_plugin(&record) {
-        rollback_failed_admit(system, &old_record, &library_abs, &manifest, was_loaded);
-        return Err(format!("persist admitted plugin {plugin_id}: {error}"));
-    }
     if let Err(error) = system.control.replace_paths(&plugin_id, &paths) {
         rollback_failed_admit(system, &old_record, &library_abs, &manifest, was_loaded);
         return Err(format!("persist paths for {plugin_id}: {error}"));
+    }
+    if let Err(error) = system.control.put_plugin(&record) {
+        if let Some(old_manifest) = system.manifests.get(&plugin_id) {
+            let old_paths =
+                crate::system::path_records(&plugin_id, old_record.mount.as_deref(), old_manifest);
+            let _ = system.control.replace_paths(&plugin_id, &old_paths);
+        }
+        rollback_failed_admit(system, &old_record, &library_abs, &manifest, was_loaded);
+        return Err(format!("persist admitted plugin {plugin_id}: {error}"));
     }
     system.plugins.insert(plugin_id.clone(), record);
     system.manifests.insert(plugin_id.clone(), manifest);
