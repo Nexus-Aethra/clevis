@@ -1,11 +1,37 @@
+# Rust build outputs
 /target/
 **/target/
+*.rlib
+*.rmeta
+*.o
+*.a
+*.d
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+
+# Native plugin artifacts
 *.so
 *.dylib
 *.dll
+
+# Editor / OS / temp
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*.tmp
+*.log
+*.pid
+
+# Clevis runtime data, sockets and permissions
 .clevis/
 .clevis-data/
 .clevis-control.sock
+.clevis-shards
+.demo-*.json
 .demo-permissions.json
 .demo-no-permissions.json
 permissions.json
