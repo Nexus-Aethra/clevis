@@ -5,6 +5,7 @@ pub const STATE_SCHEMA: u32 = 1;
 pub const INTERFACE_HASH: u64 = 0x6f6ff80cd4f7c766;
 pub const PLUGIN_ID: &str = "plugin-a";
 pub const PLUGIN_VERSION: &str = "0.1.0";
+pub const PLUGIN_DESCRIPTION: &str = "Demo native plugin A with typed state, RPC, async and streaming operations";
 
 pub mod types {
     use clevis_rpc::serde::{Deserialize, Serialize};
@@ -30,6 +31,7 @@ pub mod imports {
         pub const PATH: &str = "/demo/b";
         pub const VERSION: u32 = 1;
         pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Ping dependency provided by plugin-b";
         pub const PING: &str = "ping";
         pub const PING_KIND: &str = "rpc";
         pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
@@ -48,6 +50,7 @@ pub mod provides {
     pub mod demo_a {
         pub const PATH: &str = "/demo/a";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Demo business service A exposed by plugin-a";
         pub const PING: &str = "ping";
         pub const PING_KIND: &str = "rpc";
         pub const CALL_B: &str = "call_b";

@@ -35,7 +35,7 @@ pub struct AppliedResource {
 }
 
 #[derive(Debug, Deserialize)]
-struct ApplyEnvelope {
+pub(crate) struct ApplyEnvelope {
     yaml: String,
     #[serde(default)]
     namespace: Option<String>,
@@ -47,7 +47,7 @@ struct ApplyEnvelope {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ResourceDoc {
+pub(crate) struct ResourceDoc {
     api_version: String,
     kind: String,
     metadata: ResourceMetadata,
@@ -55,7 +55,7 @@ struct ResourceDoc {
 }
 
 #[derive(Debug, Deserialize)]
-struct ResourceMetadata {
+pub(crate) struct ResourceMetadata {
     name: String,
     #[serde(default)]
     namespace: Option<String>,
@@ -63,7 +63,7 @@ struct ResourceMetadata {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PluginSpecYaml {
+pub(crate) struct PluginSpecYaml {
     #[serde(default)]
     version: Option<String>,
     #[serde(default)]
@@ -83,17 +83,17 @@ struct PluginSpecYaml {
 }
 
 #[derive(Debug, Deserialize)]
-struct GrantSpecYaml {
+pub(crate) struct GrantSpecYaml {
     services: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DeleteSpecYaml {
+pub(crate) struct DeleteSpecYaml {
     target_kind: String,
 }
 
-enum Resource {
+pub(crate) enum Resource {
     Plugin {
         namespace: String,
         name: String,
@@ -113,20 +113,28 @@ enum Resource {
     },
 }
 
-struct ExplicitResource {
+pub(crate) struct ExplicitResource {
     kind: String,
     name: String,
     plugin_spec: Option<PluginSpecYaml>,
     grant_services: Option<Vec<String>>,
 }
 
-struct PluginChange {
+pub(crate) struct PluginChange {
     plugin_id: String,
     existing: Option<PluginRecord>,
     record: PluginRecord,
     manifest: Manifest,
     library_abs: PathBuf,
 }
+
+mod parse;
+mod plan;
+mod validate;
+
+pub(crate) use parse::*;
+pub(crate) use plan::*;
+pub(crate) use validate::*;
 
 pub fn apply_payload(
     system: &mut HostSystem,
@@ -516,6 +524,7 @@ pub fn apply_payload(
                 plugin_id: plugin_id.clone(),
                 services: spec.services.clone(),
                 logical_services: spec.logical_services.clone(),
+                imports: Some(spec.imports.clone()),
                 library_path: change.library_abs.to_string_lossy().into_owned(),
                 config: Vec::new(),
                 version: change.manifest.plugin.version.clone(),
@@ -623,455 +632,6 @@ pub fn apply_payload(
         pruned: pruned_count,
         namespaces,
     })
-}
-
-fn deletion_keys_in_namespace(
-    deletions: &BTreeMap<(String, String), (String, String)>,
-    namespace: &str,
-) -> Vec<(String, String)> {
-    deletions
-        .iter()
-        .filter(|(_, (ns, _))| ns == namespace)
-        .map(|(key, _)| key.clone())
-        .collect()
-}
-
-fn parse_envelope(payload: &[u8]) -> Result<(String, String, bool, bool), String> {
-    if payload.first() == Some(&b'{') {
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) {
-            if value.get("yaml").is_some() {
-                let envelope: ApplyEnvelope = serde_json::from_value(value)
-                    .map_err(|e| format!("parse apply envelope: {e}"))?;
-                let namespace = envelope.namespace.unwrap_or_else(|| "default".into());
-                validate_namespace(&namespace)?;
-                return Ok((envelope.yaml, namespace, envelope.prune, envelope.dry_run));
-            }
-        }
-    }
-    let text = std::str::from_utf8(payload)
-        .map_err(|e| format!("apply payload is not UTF-8: {e}"))?
-        .to_string();
-    Ok((text, "default".into(), false, false))
-}
-
-fn parse_resources(yaml: &str, default_namespace: &str) -> Result<Vec<Resource>, String> {
-    let mut resources = Vec::new();
-    for document in serde_yaml::Deserializer::from_str(yaml) {
-        let value = serde_yaml::Value::deserialize(document)
-            .map_err(|e| format!("parse yaml document: {e}"))?;
-        if value.is_null() {
-            continue;
-        }
-        let doc: ResourceDoc =
-            serde_yaml::from_value(value).map_err(|e| format!("parse resource document: {e}"))?;
-        if doc.api_version != API_VERSION {
-            return Err(format!(
-                "unsupported apiVersion: {} (expected {API_VERSION})",
-                doc.api_version
-            ));
-        }
-        let name = doc.metadata.name.trim().to_string();
-        if name.is_empty() {
-            return Err("metadata.name is empty".into());
-        }
-        let namespace = doc
-            .metadata
-            .namespace
-            .unwrap_or_else(|| default_namespace.to_string());
-        validate_namespace(&namespace)?;
-        match doc.kind.as_str() {
-            "Plugin" => {
-                let spec: PluginSpecYaml = serde_yaml::from_value(doc.spec.clone())
-                    .map_err(|e| format!("plugin {name}: invalid spec: {e}"))?;
-                let spec_hash = spec_hash("Plugin", &name, &doc.spec);
-                resources.push(Resource::Plugin {
-                    namespace,
-                    name,
-                    spec,
-                    spec_hash,
-                });
-            }
-            "Grant" => {
-                let spec: GrantSpecYaml = serde_yaml::from_value(doc.spec.clone())
-                    .map_err(|e| format!("grant {name}: invalid spec: {e}"))?;
-                let spec_hash = spec_hash("Grant", &name, &doc.spec);
-                resources.push(Resource::Grant {
-                    namespace,
-                    name,
-                    spec,
-                    spec_hash,
-                });
-            }
-            "Delete" => {
-                let spec: DeleteSpecYaml = serde_yaml::from_value(doc.spec.clone())
-                    .map_err(|e| format!("delete {name}: invalid spec: {e}"))?;
-                resources.push(Resource::Delete {
-                    namespace,
-                    name,
-                    target_kind: spec.target_kind,
-                });
-            }
-            other => return Err(format!("unsupported kind: {other}")),
-        }
-    }
-    if resources.is_empty() {
-        return Err("no resources found in yaml".into());
-    }
-    Ok(resources)
-}
-
-fn spec_hash(kind: &str, name: &str, spec: &serde_yaml::Value) -> String {
-    let canonical = serde_json::to_string(&serde_json::json!({
-        "kind": kind,
-        "name": name,
-        "spec": spec
-    }))
-    .unwrap_or_default();
-    hex_encode(&sha256_bytes(canonical.as_bytes()))
-}
-
-fn build_plugin_change(
-    system: &HostSystem,
-    desired_plugins: &HashMap<String, PluginRecord>,
-    desired_manifests: &HashMap<String, Manifest>,
-    name: &str,
-    spec: &PluginSpecYaml,
-) -> Result<PluginChange, String> {
-    if name.trim().is_empty() {
-        return Err("plugin metadata.name is empty".into());
-    }
-    let existing = desired_plugins.get(name).cloned();
-    let manifest_path = if let Some(raw) = &spec.manifest {
-        resolve_plugin_path(&system.config.plugin_dir, raw)
-    } else if let Some(existing) = &existing {
-        resolve_plugin_path(&system.config.plugin_dir, &existing.manifest_path)
-    } else {
-        return Err(format!(
-            "plugin {name}: spec.manifest is required for a new plugin"
-        ));
-    };
-    let manifest = Manifest::load(&manifest_path)
-        .map_err(|e| format!("plugin {name}: load {}: {e}", manifest_path.display()))?;
-    if manifest.plugin.id != name {
-        return Err(format!(
-            "plugin {name}: manifest id is {}",
-            manifest.plugin.id
-        ));
-    }
-    if is_system_manifest(&manifest)
-        || existing
-            .as_ref()
-            .map(|record| record.trust_class == "system")
-            .unwrap_or(false)
-    {
-        return Err(format!(
-            "plugin {name}: system plugin cannot be managed by apply"
-        ));
-    }
-    if let Some(previous) = desired_manifests.get(name) {
-        let _ = previous;
-    }
-    let manifest_stored = if spec.manifest.is_some() {
-        path_for_record(&system.config.plugin_dir, &manifest_path)
-    } else {
-        existing
-            .as_ref()
-            .map(|record| record.manifest_path.clone())
-            .unwrap_or_else(|| path_for_record(&system.config.plugin_dir, &manifest_path))
-    };
-    let library_path = if let Some(raw) = &spec.library {
-        resolve_plugin_path(&system.config.plugin_dir, raw)
-    } else if let Some(existing) = &existing {
-        resolve_plugin_path(&system.config.plugin_dir, &existing.library_path)
-    } else {
-        let dir = manifest_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
-        find_single_library(dir)?
-    };
-    if !library_path.is_file() {
-        return Err(format!(
-            "plugin {name}: library not found: {}",
-            library_path.display()
-        ));
-    }
-    if let Some(mount) = &spec.mount {
-        validate_mount(mount)?;
-    }
-    let mount = spec
-        .mount
-        .clone()
-        .or_else(|| existing.as_ref().and_then(|record| record.mount.clone()))
-        .or_else(|| manifest.plugin.mount.clone());
-    if let Some(mount) = &mount {
-        validate_mount(mount)?;
-    }
-    verify_library(
-        &library_path,
-        &manifest,
-        &system.trust_store,
-        system.config.trust_policy,
-        false,
-    )
-    .map_err(|e| format!("plugin {name}: trust check failed: {e}"))?;
-    let artifact_hash = artifact_hash_hex(&library_path)
-        .map_err(|e| format!("plugin {name}: hash library: {e}"))?;
-    let version = spec
-        .version
-        .clone()
-        .unwrap_or_else(|| manifest.plugin.version.clone());
-    let priority = spec.priority.unwrap_or(manifest.plugin.priority);
-    let concurrency = spec
-        .concurrency
-        .unwrap_or(manifest.plugin.concurrency as u32)
-        .max(1);
-    let record = PluginRecord {
-        plugin_id: name.to_string(),
-        version,
-        mount,
-        manifest_path: manifest_stored,
-        library_path: path_for_record(&system.config.plugin_dir, &library_path),
-        enabled: spec
-            .enabled
-            .or_else(|| existing.as_ref().map(|record| record.enabled))
-            .unwrap_or(true),
-        auto_load: spec
-            .auto_load
-            .or_else(|| existing.as_ref().map(|record| record.auto_load))
-            .unwrap_or(true),
-        artifact_hash,
-        state_schema: manifest.plugin.state_schema,
-        priority,
-        concurrency,
-        declared_mount: manifest.plugin.mount.clone(),
-        trust_class: existing
-            .as_ref()
-            .map(|record| record.trust_class.clone())
-            .unwrap_or_else(|| "ordinary".into()),
-    };
-    Ok(PluginChange {
-        plugin_id: name.to_string(),
-        existing,
-        record,
-        manifest,
-        library_abs: library_path,
-    })
-}
-
-fn validate_desired_state(
-    plugins: &HashMap<String, PluginRecord>,
-    manifests: &HashMap<String, Manifest>,
-) -> Result<(), String> {
-    // Mount overlap checks for ordinary plugins.
-    let mut mounts: Vec<(String, String)> = Vec::new();
-    for (plugin_id, record) in plugins {
-        if record.trust_class == "system" || plugin_id == "nexusdb" || plugin_id == "cli-control" {
-            continue;
-        }
-        if let Some(mount) = &record.mount {
-            let Some(mount) = normalize_path(mount) else {
-                return Err(format!("plugin {plugin_id}: invalid mount {mount}"));
-            };
-            if mount == "/system" || mount.starts_with("/system/") {
-                return Err(format!(
-                    "plugin {plugin_id}: ordinary plugin cannot mount {mount}"
-                ));
-            }
-            for (other_id, other_mount) in &mounts {
-                if is_path_within(&mount, other_mount) || is_path_within(other_mount, &mount) {
-                    return Err(format!(
-                        "mount conflict between {plugin_id} ({mount}) and {other_id} ({other_mount})"
-                    ));
-                }
-            }
-            mounts.push((plugin_id.clone(), mount));
-        }
-    }
-
-    // Effective service conflicts.
-    let mut routes: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
-    for (plugin_id, record) in plugins {
-        let Some(manifest) = manifests.get(plugin_id) else {
-            continue;
-        };
-        if !record.enabled || !record.auto_load {
-            continue;
-        }
-        for service in manifest.effective_services(record.mount.as_deref()) {
-            if let Some(mount) = &record.mount {
-                if record.trust_class != "system"
-                    && plugin_id != "nexusdb"
-                    && plugin_id != "cli-control"
-                    && !is_path_within(mount, &service.effective_path)
-                {
-                    return Err(format!(
-                        "plugin {plugin_id}: service {} is outside mount {mount}",
-                        service.effective_path
-                    ));
-                }
-            }
-            routes
-                .entry(service.effective_path)
-                .or_default()
-                .push((plugin_id.clone(), record.priority));
-        }
-    }
-    for (path, entries) in &routes {
-        let mut priorities: Vec<u32> = entries.iter().map(|(_, priority)| *priority).collect();
-        priorities.sort_unstable();
-        priorities.dedup();
-        if priorities.len() < entries.len() {
-            // Multiple entries sharing a priority: reject when they are distinct plugins.
-            let mut seen = HashSet::new();
-            for (plugin_id, priority) in entries {
-                if !seen.insert((priority, plugin_id)) {
-                    continue;
-                }
-                let same_priority = entries
-                    .iter()
-                    .filter(|(other, other_priority)| {
-                        other_priority == priority && other != plugin_id
-                    })
-                    .count();
-                if same_priority > 0 {
-                    return Err(format!(
-                        "provider conflict for {path}: multiple providers with priority {priority}"
-                    ));
-                }
-            }
-        }
-    }
-
-    // Import resolution and version compatibility.
-    let mut providers: HashMap<String, Vec<(String, u32, u32)>> = HashMap::new();
-    for (plugin_id, record) in plugins {
-        if !record.enabled || !record.auto_load {
-            continue;
-        }
-        let Some(manifest) = manifests.get(plugin_id) else {
-            continue;
-        };
-        for provide in &manifest.provides {
-            providers.entry(provide.path.clone()).or_default().push((
-                plugin_id.clone(),
-                provide.version,
-                manifest.plugin.priority,
-            ));
-        }
-    }
-    for entries in providers.values_mut() {
-        entries.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| left.0.cmp(&right.0)));
-    }
-    for (plugin_id, record) in plugins {
-        if !record.enabled || !record.auto_load {
-            continue;
-        }
-        let Some(manifest) = manifests.get(plugin_id) else {
-            continue;
-        };
-        for import in &manifest.imports {
-            let Some(entries) = providers.get(&import.path) else {
-                if import.optional {
-                    continue;
-                }
-                return Err(format!(
-                    "plugin {plugin_id}: required import {} has no provider",
-                    import.path
-                ));
-            };
-            let best_priority = entries[0].2;
-            let best_count = entries
-                .iter()
-                .filter(|entry| entry.2 == best_priority)
-                .count();
-            if best_count > 1 {
-                return Err(format!(
-                    "provider conflict for {}: multiple providers with priority {best_priority}",
-                    import.path
-                ));
-            }
-            let (provider_id, version, _) = &entries[0];
-            if provider_id == plugin_id {
-                return Err(format!(
-                    "plugin {plugin_id}: imports its own interface {}",
-                    import.path
-                ));
-            }
-            if *version != import.version {
-                if import.optional {
-                    continue;
-                }
-                return Err(format!(
-                    "plugin {plugin_id}: import {} v{} incompatible with provider {provider_id} v{}",
-                    import.path, import.version, version
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn compute_paths(
-    plugins: &HashMap<String, PluginRecord>,
-    manifests: &HashMap<String, Manifest>,
-) -> Result<Vec<PathRecord>, String> {
-    let mut chosen: BTreeMap<String, (PathRecord, u32)> = BTreeMap::new();
-    let mut ids: Vec<String> = plugins.keys().cloned().collect();
-    ids.sort();
-    for plugin_id in ids {
-        let record = &plugins[&plugin_id];
-        let Some(manifest) = manifests.get(&plugin_id) else {
-            continue;
-        };
-        for path in path_records(&plugin_id, record.mount.as_deref(), manifest) {
-            if let Some((existing, priority)) = chosen.get(&path.path) {
-                if existing.plugin_id != path.plugin_id {
-                    if *priority == record.priority {
-                        return Err(format!(
-                            "path conflict: {} owned by {} and {} with equal priority {}",
-                            path.path, existing.plugin_id, path.plugin_id, record.priority
-                        ));
-                    }
-                    if record.priority < *priority {
-                        continue;
-                    }
-                }
-            }
-            chosen.insert(path.path.clone(), (path, record.priority));
-        }
-    }
-    Ok(chosen.into_values().map(|(path, _)| path).collect())
-}
-
-fn validate_mount(mount: &str) -> Result<(), String> {
-    let Some(normalized) = normalize_path(mount) else {
-        return Err(format!("invalid mount path: {mount}"));
-    };
-    if clevis_rpc::grant_touches_system(&normalized) {
-        return Err(format!(
-            "mount path is reserved for system plugins: {mount}"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_service(service: &str) -> Result<(), String> {
-    if normalize_path(service).is_none() {
-        return Err(format!("invalid service path: {service}"));
-    }
-    Ok(())
-}
-
-fn validate_namespace(namespace: &str) -> Result<(), String> {
-    if namespace.is_empty()
-        || namespace.len() > 128
-        || !namespace
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-    {
-        return Err(format!("invalid namespace: {namespace}"));
-    }
-    Ok(())
 }
 
 pub(crate) fn _keep_reload_helper(_: &HostSystem) {

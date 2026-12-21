@@ -214,6 +214,11 @@ pub struct ReloadRequest {
     pub services: Vec<String>,
     #[serde(default)]
     pub logical_services: Vec<String>,
+    /// Interface paths declared in the plugin manifest's `import` blocks.
+    /// `None` means the request predates the field and the previous generation
+    /// keeps its imports; `Some(vec![])` explicitly clears them.
+    #[serde(default)]
+    pub imports: Option<Vec<String>>,
     pub library_path: String,
     pub config: Vec<u8>,
     #[serde(default)]
@@ -332,6 +337,8 @@ pub struct ManifestMethodInfo {
 pub struct ImportInfo {
     pub path: String,
     pub version: u32,
+    #[serde(default)]
+    pub description: String,
     pub methods: Vec<String>,
     #[serde(default)]
     pub optional: bool,
@@ -341,6 +348,8 @@ pub struct ImportInfo {
 pub struct ProvideInfo {
     pub path: String,
     pub version: u32,
+    #[serde(default)]
+    pub description: String,
     pub methods: Vec<ManifestMethodInfo>,
 }
 
@@ -348,6 +357,8 @@ pub struct ProvideInfo {
 pub struct PluginManifestInfo {
     pub plugin_id: String,
     pub version: String,
+    #[serde(default)]
+    pub description: String,
     pub imports: Vec<ImportInfo>,
     pub provides: Vec<ProvideInfo>,
     #[serde(default)]

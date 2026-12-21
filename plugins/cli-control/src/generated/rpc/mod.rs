@@ -5,6 +5,7 @@ pub const STATE_SCHEMA: u32 = 1;
 pub const INTERFACE_HASH: u64 = 0x1a11287e9fe71f76;
 pub const PLUGIN_ID: &str = "cli-control";
 pub const PLUGIN_VERSION: &str = "0.1.0";
+pub const PLUGIN_DESCRIPTION: &str = "Built-in system control-plane plugin for legacy CLI control endpoints";
 
 pub mod imports {
 }
@@ -13,30 +14,35 @@ pub mod provides {
     pub mod system_cli_grant {
         pub const PATH: &str = "/system/cli/grant";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Legacy control-plane interface for granting service permissions";
         pub const GRANT: &str = "grant";
         pub const GRANT_KIND: &str = "rpc";
     }
     pub mod system_cli_revoke {
         pub const PATH: &str = "/system/cli/revoke";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Legacy control-plane interface for revoking service permissions";
         pub const REVOKE: &str = "revoke";
         pub const REVOKE_KIND: &str = "rpc";
     }
     pub mod system_cli_reload {
         pub const PATH: &str = "/system/cli/reload";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Legacy control-plane interface for runtime reload operations";
         pub const RELOAD: &str = "reload";
         pub const RELOAD_KIND: &str = "rpc";
     }
     pub mod system_cli_status {
         pub const PATH: &str = "/system/cli/status";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Legacy control-plane interface for querying host status";
         pub const STATUS: &str = "status";
         pub const STATUS_KIND: &str = "rpc";
     }
     pub mod system_cli_snapshot {
         pub const PATH: &str = "/system/cli/snapshot";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Legacy control-plane interface for reading control-plane snapshots";
         pub const SNAPSHOT: &str = "snapshot";
         pub const SNAPSHOT_KIND: &str = "rpc";
     }

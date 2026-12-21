@@ -9,6 +9,7 @@ pub struct IdlIr {
     pub ir_version: u32,
     pub plugin_id: String,
     pub version: String,
+    pub description: String,
     pub mount: Option<String>,
     pub package: String,
     pub state_schema: u32,
@@ -37,6 +38,7 @@ pub struct IrField {
 pub struct IrInterface {
     pub path: String,
     pub version: u32,
+    pub description: String,
     pub methods: Vec<IrMethod>,
 }
 
@@ -44,6 +46,7 @@ pub struct IrInterface {
 pub struct IrImport {
     pub path: String,
     pub version: u32,
+    pub description: String,
     pub optional: bool,
     pub methods: Vec<IrMethod>,
 }
@@ -63,6 +66,7 @@ impl IdlIr {
             ir_version: IR_VERSION,
             plugin_id: manifest.plugin.id.clone(),
             version: manifest.plugin.version.clone(),
+            description: manifest.plugin.description.clone(),
             mount: manifest.plugin.mount.clone(),
             package: sanitize_package(&manifest.plugin.id),
             state_schema: manifest.plugin.state_schema,
@@ -91,6 +95,7 @@ impl IdlIr {
                 .map(|provide| IrInterface {
                     path: provide.path.clone(),
                     version: provide.version,
+                    description: provide.description.clone(),
                     methods: ir_methods(&provide.methods),
                 })
                 .collect(),
@@ -100,6 +105,7 @@ impl IdlIr {
                 .map(|import| IrImport {
                     path: import.path.clone(),
                     version: import.version,
+                    description: import.description.clone(),
                     optional: import.optional,
                     methods: ir_methods(&import.method_specs),
                 })

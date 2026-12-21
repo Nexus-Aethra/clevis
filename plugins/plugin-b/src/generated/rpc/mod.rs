@@ -5,12 +5,14 @@ pub const STATE_SCHEMA: u32 = 1;
 pub const INTERFACE_HASH: u64 = 0x7566ebd5dbcae881;
 pub const PLUGIN_ID: &str = "plugin-b";
 pub const PLUGIN_VERSION: &str = "0.1.0";
+pub const PLUGIN_DESCRIPTION: &str = "Demo native plugin B that calls plugin-a through a declared import";
 
 pub mod imports {
     pub mod demo_a {
         pub const PATH: &str = "/demo/a";
         pub const VERSION: u32 = 1;
         pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Ping dependency provided by plugin-a";
         pub const PING: &str = "ping";
         pub const PING_KIND: &str = "rpc";
         pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
@@ -29,6 +31,7 @@ pub mod provides {
     pub mod demo_b {
         pub const PATH: &str = "/demo/b";
         pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Demo business service B exposed by plugin-b";
         pub const PING: &str = "ping";
         pub const PING_KIND: &str = "rpc";
         pub const CALL_A: &str = "call_a";

@@ -1,4 +1,5 @@
 plugin nexusdb 0.1.0
+description Built-in NexusDB system storage plugin for SQL control-plane tables and KV data
 mount /system/nexusdb
 state 1
 
@@ -280,6 +281,7 @@ struct StatsResponse {
 }
 
 provide /system/nexusdb/host 1 {
+  description Internal host-facing KV interface for plugin state and configuration
   rpc get(HostGetRequest) -> HostGetResponse
   rpc set(HostSetRequest) -> bool
   rpc delete(HostDeleteRequest) -> bool
@@ -287,6 +289,7 @@ provide /system/nexusdb/host 1 {
 }
 
 provide /system/nexusdb/control 1 {
+  description Control-plane SQL interface for plugins, paths, grants, snapshots, audit, applied resources and scope policies
   rpc load(ControlLoadRequest) -> ControlLoadResponse
   rpc put_plugin(PluginRecord) -> bool
   rpc delete_plugin(PluginIdRequest) -> bool
@@ -307,6 +310,7 @@ provide /system/nexusdb/control 1 {
 }
 
 provide /system/nexusdb/record 1 {
+  description Structured SQL record storage interface with schema version tracking
   rpc put(RecordPutRequest) -> bool
   rpc get(RecordGetRequest) -> RecordGetResponse
   rpc delete(RecordDeleteRequest) -> bool
@@ -314,6 +318,7 @@ provide /system/nexusdb/record 1 {
 }
 
 provide /system/nexusdb/kv 1 {
+  description Raw namespaced binary key-value storage interface
   rpc get(KvGetRequest) -> KvGetResponse
   rpc set(KvSetRequest) -> bool
   rpc delete(KvDeleteRequest) -> bool
@@ -321,6 +326,7 @@ provide /system/nexusdb/kv 1 {
 }
 
 provide /system/nexusdb/admin 1 {
+  description Administrative interface for flushing storage, statistics and SQL schema status
   rpc flush(FlushRequest) -> bool
   rpc stats(StatsRequest) -> StatsResponse
   rpc schema(SchemaStatusRequest) -> SchemaStatusResponse
