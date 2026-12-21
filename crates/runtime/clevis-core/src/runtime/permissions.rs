@@ -164,9 +164,34 @@ impl Runtime {
         if interface_declared(&imports, &own, service) {
             return Ok(());
         }
+        // A remounted interface is reachable through its effective path as well.
+        // Resolve the requested route to its logical interface name so the
+        // manifest declaration, not the deployment path, decides access.
+        if let Some(logical) = self.route_logical_path(service) {
+            if interface_declared(&imports, &own, &logical) {
+                return Ok(());
+            }
+        }
         Err(CoreError::Policy(format!(
             "plugin {caller_id} called {service}, which is missing from its manifest imports"
         )))
+    }
+
+    /// Logical interface name behind a routed path, used to accept the
+    /// effective mount path of an interface the caller did declare.
+    fn route_logical_path(&self, service: &str) -> Option<String> {
+        let normalized = clevis_manifest::normalize_path(service)?;
+        let snapshot = self.current.load_full();
+        for routes in [&snapshot.routes, &snapshot.logical_routes] {
+            if let Some(logical) = routes
+                .get(&normalized)
+                .and_then(|targets| targets.first())
+                .map(|target| target.logical_path.clone())
+            {
+                return Some(logical);
+            }
+        }
+        None
     }
 }
 
