@@ -110,7 +110,8 @@ plugins/
   ui/
     ui-bridge/                       /ui/bridge (UI composition relay)
     ui-demo/                         /ui/ui-demo (demo UI contributor)
-    ui-renderer/                     /ui/render/r-gpui (optional embedded GPUI renderer + self-screenshot)
+    render/
+      r-gpui/                        /ui/render/r-gpui (optional embedded GPUI renderer + self-screenshot)
 ~~~
 
 Dependency direction is strictly downward: `foundation → runtime → app`. Plugins depend on `foundation` and `runtime` and never on the host.
@@ -531,7 +532,7 @@ clevis-host serve --config .clevis/clevis.conf
 | [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` control-plane plugin |
 | [plugins/example/plugin-a](plugins/example/plugin-a), [plugins/example/plugin-b](plugins/example/plugin-b), [plugins/example/storage-demo](plugins/example/storage-demo) | Demo and test plugins |
 | [plugins/common/storage](plugins/common/storage) | `/common/storage` shared storage abstraction (path mapping, bootstrap NexusDB record access) |
-| [plugins/ui/ui-bridge](plugins/ui/ui-bridge), [plugins/ui/ui-demo](plugins/ui/ui-demo), [plugins/ui/ui-renderer](plugins/ui/ui-renderer) | UI composition bridge, demo contributor and optional embedded renderer plugin |
+| [plugins/ui/ui-bridge](plugins/ui/ui-bridge), [plugins/ui/ui-demo](plugins/ui/ui-demo), [plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI composition bridge, demo contributor and optional embedded renderer plugin |
 | [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh), [scripts/verify-storage.sh](scripts/verify-storage.sh), [scripts/verify-ui.sh](scripts/verify-ui.sh), [scripts/demo-ui.sh](scripts/demo-ui.sh) | Core, extended, permission, shared-storage and UI end-to-end verification/demo |
 | [doc/clevis-design.md](doc/clevis-design.md) | Overall design document |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` shared namespace, storage path mapping and `initial`/`close` lifecycle interfaces |

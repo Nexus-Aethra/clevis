@@ -23,7 +23,7 @@ fi
 
 UI="$ROOT/.clevis-ui-demo"
 rm -rf "$UI"
-mkdir -p "$UI/plugins/sys/nexusdb" "$UI/plugins/ui/ui-bridge" "$UI/plugins/ui/ui-demo" "$UI/plugins/ui/ui-renderer" "$UI/data"
+mkdir -p "$UI/plugins/sys/nexusdb" "$UI/plugins/ui/ui-bridge" "$UI/plugins/ui/ui-demo" "$UI/plugins/ui/render/r-gpui" "$UI/data"
 
 cp plugins/sys/nexusdb/plugin.clevis "$UI/plugins/sys/nexusdb/"
 ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$UI/plugins/sys/nexusdb/"
@@ -31,8 +31,8 @@ cp plugins/ui/ui-bridge/plugin.clevis "$UI/plugins/ui/ui-bridge/"
 ln -sf "$ROOT/target/release/libclevis_ui_bridge.so" "$UI/plugins/ui/ui-bridge/"
 cp plugins/ui/ui-demo/plugin.clevis "$UI/plugins/ui/ui-demo/"
 ln -sf "$ROOT/target/release/libclevis_ui_demo.so" "$UI/plugins/ui/ui-demo/"
-cp plugins/ui/ui-renderer/plugin.clevis "$UI/plugins/ui/ui-renderer/"
-ln -sf "$ROOT/target/release/libclevis_ui_renderer.so" "$UI/plugins/ui/ui-renderer/"
+cp plugins/ui/render/r-gpui/plugin.clevis "$UI/plugins/ui/render/r-gpui/"
+ln -sf "$ROOT/target/release/libclevis_ui_renderer.so" "$UI/plugins/ui/render/r-gpui/"
 
 export CLEVIS_UI_PLUGIN_DIR="$UI/plugins"
 export CLEVIS_UI_DATA_DIR="$UI/data"

@@ -38,7 +38,8 @@ plugins/
   ui/                     # UI 插件（/ui/* 命名空间）
     ui-bridge/            # /ui/bridge UI 组合中继：发布、订阅游标、动作回调、所有权/角色校验
     ui-demo/              # /ui/ui-demo UI 贡献者示例与 ui_action 回调
-    ui-renderer/          # /ui/render/r-gpui（/ui/render/* 命名空间）可选内嵌 GPUI 渲染插件（screenshot/info/elements/click 服务）
+    render/
+      r-gpui/             # /ui/render/r-gpui（/ui/render/* 命名空间）可选内嵌 GPUI 渲染插件（screenshot/info/elements/click 服务）
 ```
 
 依赖方向只能从下往上：`foundation -> runtime -> app`。系统存储插件的 SQL 实现只链接在该插件 crate 内，宿主通过 `clevis_core::StateStore` 抽象与控制面 RPC 访问，不直接链接 NexusDB。
@@ -51,7 +52,7 @@ plugins/
 - `clevis-host/src/control.rs` + `control/`：snapshot/lifecycle/config/audit/call/migrate/trust/backend/grant/scope/`plugin.admit` 等控制方法、聚合授权校验、快照历史与 restore、安装/更新。
 - `clevis-host/src/apply.rs`：声明式资源调和、多命名空间、dry-run、prune、Delete 与 applied_resources 持久化。
 - `clevis-cli/src/main.rs` 与 `tui/`：操作型 CLI 与可交互 TUI；TUI 浮层保持既有深色分层视觉风格。
-- `plugins/ui/ui-bridge` 与 `clevis-ui`：UI 组合协议与中继；`clevis-ui-gpui` 提供渲染库（`admin.rs` 按插件路径逐级进入/返回的文件夹导航与面包屑、由快照 imports/provides 实时生成且以 Clevis Host 为根的有向依赖图、点击插件后展示的 Overview/Services/Access/Interfaces/History 多级页签与接口详情，`graph.rs` 自上而下分层布局、箭头与循环依赖绕线，`interaction.rs` 收集排序可交互元素（含 graph_node）并处理稳定 ID 点击），由可选插件 `plugins/ui/ui-renderer` 内嵌到宿主，消费同一协议渲染本地管理面板与远端插件 surface，并通过 `/ui/render/r-gpui` 暴露自截屏（screenshot）、信息（info）、可交互元素（elements）与点击（click）接口。
+- `plugins/ui/ui-bridge` 与 `clevis-ui`：UI 组合协议与中继；`clevis-ui-gpui` 提供渲染库（`admin.rs` 按插件路径逐级进入/返回的文件夹导航与面包屑、由快照 imports/provides 实时生成且以 Clevis Host 为根的有向依赖图、点击插件后展示的 Overview/Services/Access/Interfaces/History 多级页签与接口详情，`graph.rs` 自上而下分层布局、箭头与循环依赖绕线，`interaction.rs` 收集排序可交互元素（含 graph_node）并处理稳定 ID 点击），由可选插件 `plugins/ui/render/r-gpui` 内嵌到宿主，消费同一协议渲染本地管理面板与远端插件 surface，并通过 `/ui/render/r-gpui` 暴露自截屏（screenshot）、信息（info）、可交互元素（elements）与点击（click）接口。
 - `clevis-core/src/host_api/caller.rs`：HostApi v7/v8 `caller_id` 调用方身份作用域（同步/异步/流式与嵌套调用栈）与 `caller_mount` 调用方生效挂载路径。
 - `clevis-core/src/runtime/retire.rs`：卸载/重载/回滚退役流程；活跃调用排空后在独立线程向 `/common/close/<plugin_id>::close` 发送优雅关闭信号并受 `drain_timeout_ms` 限制，超时保留 `resident_retired`。
 - `plugins/common/storage` 与 `doc/common-storage.md`：`/common` 共享命名空间、path→namespace 无碰撞映射、`initial`/`close` 生命周期接口与 storage-demo 示例。

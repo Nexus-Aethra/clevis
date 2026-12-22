@@ -20,7 +20,7 @@ members = [
   "plugins/sys/nexusdb",
   "plugins/ui/ui-bridge",
   "plugins/ui/ui-demo",
-  "plugins/ui/ui-renderer",
+  "plugins/ui/render/r-gpui",
 ]
 resolver = "2"
 

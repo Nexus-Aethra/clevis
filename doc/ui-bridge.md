@@ -163,7 +163,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 
 ## 4. 可选内嵌 GPUI 渲染插件（`ui-renderer` → `/ui/render/r-gpui`）
 
-- 位置、命名空间与打包：`crates/app/clevis-ui-gpui` 提供 GPUI 渲染库（`clevis_ui_gpui`，使用 `gpui`/`gpui_platform` 0.3）；`plugins/ui/ui-renderer` 将其打包为可选 cdylib 插件 `libclevis_ui_renderer.so`（插件 ID 仍为 `ui-renderer`）。**渲染端服务统一使用 `/ui/render/<renderer-id>` 命名空间**，GPUI 渲染器挂载并提供 `/ui/render/r-gpui`，未来的 Web/Go/其他框架渲染器可并列使用 `/ui/render/r-web` 等路径。宿主二进制本身不链接 GPUI；把 `ui-renderer` 放进 `plugin_dir` 时由宿主加载并打开窗口，不放或禁用该插件时宿主保持无头运行。
+- 位置、命名空间与打包：`crates/app/clevis-ui-gpui` 提供 GPUI 渲染库（`clevis_ui_gpui`，使用 `gpui`/`gpui_platform` 0.3）；`plugins/ui/render/r-gpui` 将其打包为可选 cdylib 插件 `libclevis_ui_renderer.so`（插件 ID 仍为 `ui-renderer`）。**渲染端服务统一使用 `/ui/render/<renderer-id>` 命名空间**，GPUI 渲染器挂载并提供 `/ui/render/r-gpui`，未来的 Web/Go/其他框架渲染器可并列使用 `/ui/render/r-web` 等路径。宿主二进制本身不链接 GPUI；把 `ui-renderer` 放进 `plugin_dir` 时由宿主加载并打开窗口，不放或禁用该插件时宿主保持无头运行。
 - 启动与生命周期：插件 `new()` 在独立线程中初始化 GPUI 应用并打开 1400×880 窗口；`plugin reload ui-renderer` 会停止旧窗口并重建，`plugin unload` 会退出 UI 线程与后台 worker，宿主继续运行。无 `DISPLAY`/`WAYLAND_DISPLAY` 时插件不启动窗口，`info` 返回原因，宿主不受影响。
 - 控制连接与权限：宿主 `serve` 启动时通过内部环境变量 `CLEVIS_HOST_CONTROL_SOCKET` 告知插件控制 socket 路径；插件内 worker 仍以 `cli` 身份连接已认证控制 socket（token 从 `<socket>.token` 读取），因此管理动作、远端动作与权限模型与独立渲染端一致。bootstrap 已授予 `cli` 访问 `/ui/bridge` 与聚合路径 `/ui/render`（按段边界覆盖 `/ui/render/*` 下所有渲染端服务）。
 - 主题：插件配置或环境变量选择纯色主题，默认 `black`（背景精确 `#000000`）；`clevis config set ui-renderer --json '{"theme":"white"}'` 或启动宿主时设置 `CLEVIS_UI_THEME=white` 可切换纯白（`#ffffff`）独立亮色调色板。

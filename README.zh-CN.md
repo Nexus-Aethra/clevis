@@ -109,7 +109,8 @@ plugins/
   ui/
     ui-bridge/                       /ui/bridge（UI 组合中继）
     ui-demo/                         /ui/ui-demo（UI 贡献者示例）
-    ui-renderer/                     /ui/render/r-gpui（可选内嵌 GPUI 渲染插件与自截屏接口）
+    render/
+      r-gpui/                        /ui/render/r-gpui（可选内嵌 GPUI 渲染插件与自截屏接口）
 ~~~
 
 依赖方向严格向下：`foundation → runtime → app`。插件依赖 `foundation` 与 `runtime`，不反向依赖宿主。
@@ -527,7 +528,7 @@ clevis-host serve --config .clevis/clevis.conf
 | [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` 控制面插件 |
 | [plugins/example/plugin-a](plugins/example/plugin-a)、[plugins/example/plugin-b](plugins/example/plugin-b)、[plugins/example/storage-demo](plugins/example/storage-demo) | 演示与测试插件 |
 | [plugins/common/storage](plugins/common/storage) | `/common/storage` 共享存储抽象（path 映射、bootstrap 调用 NexusDB record） |
-| [plugins/ui/ui-bridge](plugins/ui/ui-bridge)、[plugins/ui/ui-demo](plugins/ui/ui-demo)、[plugins/ui/ui-renderer](plugins/ui/ui-renderer) | UI 组合中继、示例贡献者与可选内嵌渲染插件 |
+| [plugins/ui/ui-bridge](plugins/ui/ui-bridge)、[plugins/ui/ui-demo](plugins/ui/ui-demo)、[plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI 组合中继、示例贡献者与可选内嵌渲染插件 |
 | [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储与 UI 端到端验收/演示 |
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` 共享命名空间、storage path 映射、`initial`/`close` 生命周期接口 |
