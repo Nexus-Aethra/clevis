@@ -1,0 +1,265 @@
+#[rustfmt::skip]
+#[path = "generated/rpc/mod.rs"]
+mod rpc;
+
+use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
+use clevis_rpc::{RpcError, RpcRequest};
+use clevis_ui_gpui::{capture_window, spawn_ui, window_geometry, Theme, UiHandle};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Default, Deserialize)]
+struct Config {
+    #[serde(default)]
+    theme: Option<String>,
+    #[serde(default)]
+    control_socket: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ScreenshotRequest {
+    #[serde(alias = "path")]
+    out: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClickRequest {
+    #[serde(alias = "element")]
+    id: String,
+}
+
+struct UiRenderer {
+    _host: HostContext,
+    runtime: Option<UiHandle>,
+    theme: Theme,
+    control_socket: Option<PathBuf>,
+    start_error: Option<String>,
+}
+
+impl UiRenderer {
+    fn launch(host: HostContext, config: &[u8]) -> Result<Self, RpcError> {
+        let config: Config = if config.is_empty() || config == b"{}" {
+            Config::default()
+        } else {
+            serde_json::from_slice(config).map_err(|error| {
+                RpcError::new("CONFIG", format!("invalid ui-renderer config: {error}"))
+            })?
+        };
+        let theme_name = config
+            .theme
+            .or_else(|| std::env::var("CLEVIS_UI_THEME").ok())
+            .unwrap_or_else(|| "black".into());
+        let theme = Theme::parse(&theme_name).map_err(|error| RpcError::new("CONFIG", error))?;
+        let control_socket = config
+            .control_socket
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("CLEVIS_HOST_CONTROL_SOCKET").map(PathBuf::from));
+        let mut runtime = None;
+        let mut start_error = None;
+        match &control_socket {
+            Some(socket) => {
+                let has_display = std::env::var_os("DISPLAY").is_some()
+                    || std::env::var_os("WAYLAND_DISPLAY").is_some();
+                if !has_display {
+                    start_error = Some(
+                        "embedded UI not started: no DISPLAY or WAYLAND_DISPLAY available".into(),
+                    );
+                } else {
+                    match spawn_ui(socket.clone(), None, theme) {
+                        Ok(handle) => runtime = Some(handle),
+                        Err(error) => start_error = Some(error),
+                    }
+                }
+            }
+            None => {
+                start_error =
+                    Some("embedded UI not started: host is not serving a control socket".into());
+            }
+        }
+        if let Some(error) = &start_error {
+            eprintln!("ui-renderer: {error}");
+        }
+        Ok(Self {
+            _host: host,
+            runtime,
+            theme,
+            control_socket,
+            start_error,
+        })
+    }
+
+    fn require_runtime(&self) -> Result<&UiHandle, RpcError> {
+        match &self.runtime {
+            Some(handle) if handle.is_running() => Ok(handle),
+            Some(_) => Err(RpcError::new(
+                "UNAVAILABLE",
+                "embedded UI window is no longer running".to_string(),
+            )),
+            None => Err(RpcError::new(
+                "UNAVAILABLE",
+                self.start_error
+                    .clone()
+                    .unwrap_or_else(|| "embedded UI not started".to_string()),
+            )),
+        }
+    }
+
+    fn screenshot(&self, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+        self.require_runtime()?;
+        let request: ScreenshotRequest = serde_json::from_slice(payload)
+            .map_err(|error| RpcError::new("BAD_REQUEST", format!("parse request: {error}")))?;
+        if request.out.trim().is_empty() {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                "screenshot requires a non-empty out path".to_string(),
+            ));
+        }
+        let path = PathBuf::from(&request.out);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map_err(|error| RpcError::new("IO_ERROR", format!("resolve cwd: {error}")))?
+                .join(path)
+        };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                return Err(RpcError::new(
+                    "IO_ERROR",
+                    format!("output directory does not exist: {}", parent.display()),
+                ));
+            }
+        }
+        let capture =
+            capture_window().map_err(|error| RpcError::new("SCREENSHOT_FAILED", error))?;
+        fs::write(&path, &capture.png).map_err(|error| {
+            RpcError::new("IO_ERROR", format!("write {}: {error}", path.display()))
+        })?;
+        to_json(&json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "width": capture.width,
+            "height": capture.height,
+            "bytes": capture.png.len(),
+        }))
+    }
+
+    fn elements(&self) -> Result<Vec<u8>, RpcError> {
+        let handle = self.require_runtime()?;
+        let elements = handle.elements();
+        to_json(&json!({
+            "ok": true,
+            "count": elements.len(),
+            "elements": elements,
+        }))
+    }
+
+    fn click(&self, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+        let handle = self.require_runtime()?;
+        let request: ClickRequest = serde_json::from_slice(payload)
+            .map_err(|error| RpcError::new("BAD_REQUEST", format!("parse request: {error}")))?;
+        if request.id.trim().is_empty() {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                "click requires a non-empty element id".to_string(),
+            ));
+        }
+        let element = handle
+            .click(&request.id)
+            .map_err(|error| RpcError::new("CLICK_FAILED", error))?;
+        to_json(&json!({
+            "ok": true,
+            "clicked": element,
+        }))
+    }
+
+    fn info(&self) -> Result<Vec<u8>, RpcError> {
+        let running = self
+            .runtime
+            .as_ref()
+            .map(|handle| handle.is_running())
+            .unwrap_or(false);
+        let mut response = json!({
+            "ok": true,
+            "pid": std::process::id(),
+            "theme": self.theme.name(),
+            "ui_running": running,
+            "control_socket": self
+                .control_socket
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        });
+        if let Some(error) = &self.start_error {
+            response["start_error"] = json!(error);
+        }
+        if running {
+            let element_count = self
+                .runtime
+                .as_ref()
+                .map(|handle| handle.elements().len())
+                .unwrap_or(0);
+            response["element_count"] = json!(element_count);
+            match window_geometry() {
+                Ok((width, height)) => {
+                    response["x11"] = json!(true);
+                    response["width"] = json!(width);
+                    response["height"] = json!(height);
+                }
+                Err(error) => {
+                    response["x11"] = json!(false);
+                    response["x11_error"] = json!(error);
+                }
+            }
+        }
+        to_json(&response)
+    }
+}
+
+fn to_json(value: &Value) -> Result<Vec<u8>, RpcError> {
+    serde_json::to_vec(value).map_err(|error| RpcError::new("ENCODE", error.to_string()))
+}
+
+impl Plugin for UiRenderer {
+    const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
+    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+    const CAPABILITIES: u64 = clevis_plugin_sdk::clevis_abi::CAP_SYNC;
+
+    fn new(host: HostContext, config: &[u8]) -> Result<Self, RpcError> {
+        Self::launch(host, config)
+    }
+
+    fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
+        if request.service == rpc::provides::ui_render_r_gpui::PATH {
+            return match request.method.as_str() {
+                method if method == rpc::provides::ui_render_r_gpui::SCREENSHOT => {
+                    self.screenshot(&request.payload)
+                }
+                method if method == rpc::provides::ui_render_r_gpui::INFO => self.info(),
+                method if method == rpc::provides::ui_render_r_gpui::ELEMENTS => self.elements(),
+                method if method == rpc::provides::ui_render_r_gpui::CLICK => {
+                    self.click(&request.payload)
+                }
+                _ => Err(RpcError::new("NOT_FOUND", "unknown ui-renderer method")),
+            };
+        }
+        Err(RpcError::new("NOT_FOUND", "unknown ui-renderer interface"))
+    }
+
+    fn deactivate(&mut self) {
+        if let Some(mut runtime) = self.runtime.take() {
+            runtime.stop();
+        }
+    }
+}
+
+impl Drop for UiRenderer {
+    fn drop(&mut self) {
+        if let Some(mut runtime) = self.runtime.take() {
+            runtime.stop();
+        }
+    }
+}
+
+export_plugin!(UiRenderer, "ui-renderer", "0.1.0");

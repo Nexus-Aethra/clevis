@@ -92,7 +92,7 @@ impl Runtime {
             .lock()
             .map_err(lock_error)?
             .push(current_generation.clone());
-        self.spawn_reaper(current_generation, self.retire_delay);
+        self.spawn_reaper(current_generation, self.retire_delay, "rollback");
         if persist_config {
             self.persist_config(plugin_id, previous.config());
         }
@@ -155,8 +155,8 @@ impl Runtime {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let status = match self.finish_generation(&generation) {
-            Ok(()) => "unloaded".to_string(),
+        let status = match self.finish_generation(&generation, "unload", !force) {
+            Ok(status) => status.to_string(),
             Err(error) => {
                 eprintln!("unload {plugin_id}: {error}");
                 "resident_retired".to_string()
@@ -178,14 +178,37 @@ impl Runtime {
         })
     }
 
-    pub(super) fn finish_generation(&self, generation: &Arc<Generation>) -> Result<(), CoreError> {
+    pub(super) fn finish_generation(
+        &self,
+        generation: &Arc<Generation>,
+        reason: &str,
+        notify_close: bool,
+    ) -> Result<&'static str, CoreError> {
         self.events.unsubscribe_generation(generation.id);
         self.regions.release_generation(generation.id);
+        if notify_close {
+            match generation.notify_close(reason, self.drain_timeout) {
+                CloseNotification::TimedOut => {
+                    eprintln!(
+                        "plugin {} close hook timed out after {:?}; leaving generation resident",
+                        generation.plugin_id, self.drain_timeout
+                    );
+                    generation.set_state(GenerationState::ResidentRetired);
+                    return Ok("resident_retired");
+                }
+                CloseNotification::Failed(error) => {
+                    eprintln!("plugin {} close hook failed: {error}", generation.plugin_id);
+                }
+                CloseNotification::NotDeclared
+                | CloseNotification::Completed
+                | CloseNotification::AlreadyNotified => {}
+            }
+        }
         generation.set_state(GenerationState::Retired);
         match generation.close_all() {
             Ok(()) => {
                 generation.set_state(GenerationState::Unloaded);
-                Ok(())
+                Ok("unloaded")
             }
             Err(error) => {
                 generation.set_state(GenerationState::ResidentRetired);
@@ -194,7 +217,12 @@ impl Runtime {
         }
     }
 
-    pub(super) fn spawn_reaper(self: &Arc<Self>, generation: Arc<Generation>, delay: Duration) {
+    pub(super) fn spawn_reaper(
+        self: &Arc<Self>,
+        generation: Arc<Generation>,
+        delay: Duration,
+        reason: &'static str,
+    ) {
         // Hold only a weak reference so a sleeping rollback window never keeps
         // the whole runtime (and its system plugins/DB handles) alive.
         let runtime = Arc::downgrade(self);
@@ -222,8 +250,18 @@ impl Runtime {
                 return;
             }
             if let Some(runtime) = runtime.upgrade() {
-                if let Err(error) = runtime.finish_generation(&generation) {
-                    eprintln!("reaper: failed to close {}: {error}", generation.plugin_id);
+                match runtime.finish_generation(&generation, reason, true) {
+                    Ok(status) => {
+                        if status == "resident_retired" {
+                            eprintln!(
+                                "reaper: plugin {} left resident after close timeout",
+                                generation.plugin_id
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("reaper: failed to close {}: {error}", generation.plugin_id);
+                    }
                 }
             } else {
                 generation.set_state(GenerationState::Retired);

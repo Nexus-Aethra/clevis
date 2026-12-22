@@ -221,6 +221,30 @@ impl Manifest {
                         });
                         section = Some(Section::Provide(manifest.provides.len() - 1));
                     }
+                    [keyword, "{"] if *keyword == "initial" || *keyword == "close" => {
+                        if manifest.plugin.id.is_empty() {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!(
+                                    "{keyword} block must appear after the plugin declaration"
+                                ),
+                            });
+                        }
+                        let path = format!("/common/{}/{}", keyword, manifest.plugin.id);
+                        if manifest.provides.iter().any(|item| item.path == path) {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("duplicate {keyword} block"),
+                            });
+                        }
+                        manifest.provides.push(ProvideSpec {
+                            path,
+                            version: 1,
+                            description: String::new(),
+                            methods: Vec::new(),
+                        });
+                        section = Some(Section::Provide(manifest.provides.len() - 1));
+                    }
                     _ => {
                         return Err(ManifestError::Invalid {
                             line: line_no,

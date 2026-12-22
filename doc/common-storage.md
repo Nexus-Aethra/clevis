@@ -1,0 +1,92 @@
+# /common 共享服务、storage 抽象与生命周期接口
+
+- 状态：已实现
+- 日期：2026-12-22
+- 关联：`doc/rpc-v1.md`、`doc/storage-plugin.md`、`doc/ui-bridge.md`
+
+## 1. /common 路径组
+
+`/common/**` 是与 `/system/**` 并列的受保护共享服务命名空间，用来承接“所有插件都可以用”的公共能力：
+
+- `plugins/common/<name>` 目录与 `plugins/sys/<name>` 一样属于宿主受管来源（`host_system_source`），其中的插件以 `trust_class=system` 装载，不需要额外签名；
+- 普通插件不能挂载或提供 `/common/**` 服务，也不能把普通插件 apply 到 `/common/**`；
+- 普通插件只有在 manifest 中声明 `import /common/...` 且获得授权（`clevis grant <plugin> /common/storage`，或 scope 默认授权）后才能调用；
+- 受信任插件（例如 `storage`）仍通过显式 bootstrap 授权访问 `/system/nexusdb/record`，调用方不直接接触 DB 与表名。
+
+`plugins/common/storage`（crate `clevis-common-storage`，产物 `libclevis_common_storage.so`）挂载并提供 `/common/storage`；`plugins/example/storage-demo` 演示普通插件如何通过它持久化数据。
+
+## 2. /common/storage
+
+manifest 声明了结构化类型化接口（bincode）：
+
+| 方法 | 请求 | 响应 |
+| --- | --- | --- |
+| `put` | `StoragePutRequest { path, key, payload: bytes }` | `bool` |
+| `get` | `StorageGetRequest { path, key }` | `StorageGetResponse { found, payload }` |
+| `delete` | `StorageDeleteRequest { path, key }` | `bool` |
+| `list` | `StorageListRequest { path, prefix }` | `StorageListResponse { keys }` |
+
+### 2.1 权限与调用方隔离
+
+- storage 的 bootstrap 授权为 `storage -> /system/nexusdb/record`，其 manifest 导入并调用 NexusDB 的 `put/get/delete/list`；
+- storage 在执行时通过 `HostContext::caller_id()` 与 `HostContext::caller_mount()`（HostApi v8 新增）识别调用方；
+- 对普通挂载插件，请求的 `path` 必须位于调用方当前生效 mount 内（含 mount 本身或其子路径），否则返回 `PERMISSION_DENIED`；
+- 内部身份 `host` / `cli` / `cli-control` 可传入任意规范化路径（用于管理与验收）。
+
+### 2.2 path → table（namespace）映射
+
+请求中的 `path` 经规范化后，按字节做无碰撞编码映射为 NexusDB `records` 表的 `namespace`：
+
+1. 前缀 `path_`；
+2. ASCII 字母、数字、`.`、`-` 原样保留；
+3. 其余字节（包括 `/` 与 `_`）编码为 `_XX`（小写十六进制）。
+
+例如 `/demo/storage-demo` → `path__2fdemo_2fstorage-demo`。因此 `/demo/a_b` 与 `/demo/a_5fb` 也不会碰撞。调用方只写自己的 path/key/payload，不需要知道数据库名、表名或 namespace；storage 负责后续 NexusDB 记录读写（`schema_version=1`）。
+
+## 3. initial 生命周期接口
+
+manifest 顶层可声明插件自定义的初始化接口块（必须在 `plugin` 声明之后）：
+
+```clevis
+initial {
+  description Plugin-defined initialization interface called externally
+  rpc bootstrap(bytes) -> bytes
+  rpc seed(bytes) -> bytes
+}
+```
+
+- 解析为虚拟服务 `/common/initial/<plugin_id>`，所有方法由插件自行设计并在 `Plugin::invoke` 中按 `provides::common_initial_<plugin_id_sanitized>` 常量处理；
+- 至少声明一个方法；
+- 仅允许插件提供自己的 ID 路径（例如 `/common/initial/<自身 id>`），其他 `/common/initial/**` 与顶层 `/initial/**` 保留；
+- bootstrap 授权 `cli -> /common/initial`，外部可通过 `clevis call /common/initial/storage-demo bootstrap --payload ...` 触发插件定义的初始化逻辑；
+- `storage-demo` 的初始化逻辑会把传入负载通过 `/common/storage` 持久化到自己的表，之后可用 `load` 读回。
+
+## 4. close 生命周期接口
+
+`clevis rpc generate` 支持顶层 `close` 块，生成 `/common/close/<plugin_id>` 虚拟服务：
+
+```clevis
+close {
+  description Graceful shutdown hook called before unload or retirement
+  rpc close(bytes) -> bytes
+}
+```
+
+- 必须恰好声明一个 `rpc close(bytes) -> bytes` 方法；
+- 生成的 `provides::common_close_<plugin_id_sanitized>` 模块包含 `PATH` 与 `CLOSE` 常量；
+- 宿主在卸载/重载/回滚导致 generation 真正退役前（`finish_generation`，此时活跃调用已排空），向该 generation 实例池中的每个实例发送 `close` 调用，负载为 JSON：`{"plugin_id","reason","timeout_ms"}`，`reason` 为 `unload` / `reload` / `rollback`；
+- 调用在独立 `clevis-close-<id>` 线程中执行，最多等待 `drain_timeout_ms`；超时后不会强行 `dlclose`，而是标记 `resident_retired`，避免插件内部线程仍在运行时卸载动态库；
+- `unload --force` 跳过 close 信号；没有 `close` 块的插件保持原行为；
+- 重载/回滚场景下旧 generation 会在 `retire_delay_ms` 回滚窗口结束后由 reaper 发送 close，再决定注销或降级为 `resident_retired`。
+
+`storage-demo` 的 close 处理器把关闭原因写入 `/common/storage`（key `closed`），因此可在 reload/卸载后验证优雅关闭确实执行并落盘。
+
+## 5. 验收
+
+`./scripts/verify-storage.sh` 覆盖：
+
+1. snapshot 中 storage 为 `trust_class=system`、路径 `/common/storage`；storage-demo 为 `ordinary` 且服务含 `/demo/storage-demo`、`/common/initial/storage-demo`、`/common/close/storage-demo`；
+2. storage-demo 通过 storage 完成 `store/load`；直接按同一 path 调用 `/common/storage get` 读到同一份数据，证明 path 映射透明；
+3. 挂载插件传其他路径被拒绝（路径隔离）；
+4. `/common/initial/storage-demo bootstrap` 由外部调用并持久化；
+5. `plugin reload` 与 `plugin disable` 期间 close 钩子写入持久记录（reason 分别为 `reload` / `unload`）。

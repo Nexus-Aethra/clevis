@@ -1,0 +1,459 @@
+use clevis_rpc::RpcError;
+use clevis_ui::{
+    sort_surfaces, validate_contribution, validate_identifier, ActionCallbackRequest,
+    ActionRequest, ActionResponse, PublishRequest, PublishResponse, RemoveRequest, RemoveResponse,
+    SyncRequest, SyncResponse, UiContribution, UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
+};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone)]
+pub struct StoredSurface {
+    pub contribution: UiContribution,
+    pub seq: u64,
+    pub instance_token: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedAction {
+    pub owner: String,
+    pub surface_id: String,
+    pub callback: ActionCallbackRequest,
+}
+
+pub struct BridgeCore {
+    bridge_id: String,
+    seq: u64,
+    surfaces: BTreeMap<(String, String), StoredSurface>,
+}
+
+impl BridgeCore {
+    pub fn new(bridge_id: String) -> Self {
+        Self {
+            bridge_id,
+            seq: 0,
+            surfaces: BTreeMap::new(),
+        }
+    }
+
+    pub fn publish(
+        &mut self,
+        owner: &str,
+        request: PublishRequest,
+    ) -> Result<PublishResponse, RpcError> {
+        validate_identifier(owner, "caller identity", 128)
+            .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        let surface_id = request.contribution.surface_id.clone();
+        let contribution = request.contribution;
+        validate_contribution(&contribution)
+            .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        if let Some(token) = &request.instance_token {
+            validate_identifier(token, "instance_token", 128)
+                .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        }
+        let key = (owner.to_string(), surface_id.clone());
+        if !self.surfaces.contains_key(&key) && self.surfaces.len() >= MAX_SURFACES {
+            return Err(RpcError::new(
+                "LIMIT_EXCEEDED",
+                format!("ui-bridge holds at most {MAX_SURFACES} surfaces"),
+            ));
+        }
+        if let Some(stored) = self.surfaces.get_mut(&key) {
+            if stored.contribution != contribution {
+                self.seq = self.seq.saturating_add(1);
+                stored.contribution = contribution;
+                stored.seq = self.seq;
+            }
+            // A replacement generation republishes the same content under a
+            // new token; the old generation's delayed deactivate must not
+            // remove this surface.
+            stored.instance_token = request.instance_token;
+        } else {
+            self.seq = self.seq.saturating_add(1);
+            self.surfaces.insert(
+                key,
+                StoredSurface {
+                    contribution,
+                    seq: self.seq,
+                    instance_token: request.instance_token,
+                },
+            );
+        }
+        Ok(PublishResponse {
+            owner: owner.to_string(),
+            surface_id,
+            seq: self.seq,
+        })
+    }
+
+    pub fn remove(
+        &mut self,
+        owner: &str,
+        request: RemoveRequest,
+    ) -> Result<RemoveResponse, RpcError> {
+        validate_identifier(&request.surface_id, "surface_id", 64)
+            .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        if let Some(token) = &request.instance_token {
+            validate_identifier(token, "instance_token", 128)
+                .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        }
+        let key = (owner.to_string(), request.surface_id);
+        let matches_token = self
+            .surfaces
+            .get(&key)
+            .map(|stored| stored.instance_token == request.instance_token)
+            .unwrap_or(false);
+        let removed = matches_token && self.surfaces.remove(&key).is_some();
+        if removed {
+            self.seq = self.seq.saturating_add(1);
+        }
+        Ok(RemoveResponse {
+            removed,
+            seq: self.seq,
+        })
+    }
+
+    pub fn sync(&self, request: SyncRequest) -> SyncResponse {
+        let unchanged = request.bridge_id.as_deref() == Some(self.bridge_id.as_str())
+            && request.since_seq == Some(self.seq);
+        let surfaces = if unchanged {
+            Vec::new()
+        } else {
+            let mut surfaces: Vec<UiSurface> = self
+                .surfaces
+                .iter()
+                .map(|((owner, _), stored)| UiSurface {
+                    owner: owner.clone(),
+                    seq: stored.seq,
+                    contribution: stored.contribution.clone(),
+                })
+                .collect();
+            sort_surfaces(&mut surfaces);
+            surfaces
+        };
+        SyncResponse {
+            protocol: UI_PROTOCOL_VERSION,
+            bridge_id: self.bridge_id.clone(),
+            seq: self.seq,
+            changed: !unchanged,
+            surfaces,
+        }
+    }
+
+    pub fn prepare_action(&self, request: &ActionRequest) -> Result<PreparedAction, RpcError> {
+        if request.bridge_id != self.bridge_id {
+            return Err(RpcError::new(
+                "STALE_BRIDGE",
+                "renderer is attached to a different ui-bridge generation",
+            ));
+        }
+        validate_identifier(&request.owner, "owner", 128)
+            .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        validate_identifier(&request.surface_id, "surface_id", 64)
+            .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        let key = (request.owner.clone(), request.surface_id.clone());
+        let stored = self
+            .surfaces
+            .get(&key)
+            .ok_or_else(|| RpcError::new("NOT_FOUND", "surface does not exist"))?;
+        if stored.seq != request.seq {
+            return Err(RpcError::new(
+                "STALE_SURFACE",
+                format!(
+                    "surface changed: renderer has {}, bridge has {}",
+                    request.seq, stored.seq
+                ),
+            ));
+        }
+        let (action, payload) = stored
+            .contribution
+            .root
+            .find_action(&request.node_id)
+            .ok_or_else(|| {
+                RpcError::new(
+                    "INVALID_ACTION",
+                    "node is not an actionable button or list item",
+                )
+            })?;
+        if action != request.action {
+            return Err(RpcError::new(
+                "INVALID_ACTION",
+                format!(
+                    "node {} declares action {action}, not {}",
+                    request.node_id, request.action
+                ),
+            ));
+        }
+        Ok(PreparedAction {
+            owner: request.owner.clone(),
+            surface_id: request.surface_id.clone(),
+            callback: ActionCallbackRequest {
+                surface_id: request.surface_id.clone(),
+                seq: stored.seq,
+                node_id: request.node_id.clone(),
+                action: action.to_string(),
+                payload: payload.cloned(),
+                value: request.value.clone(),
+            },
+        })
+    }
+
+    pub fn apply_callback_update(
+        &mut self,
+        owner: &str,
+        surface_id: &str,
+        updated: UiContribution,
+    ) -> Result<u64, RpcError> {
+        if updated.surface_id != surface_id {
+            return Err(RpcError::new(
+                "INVALID_RESPONSE",
+                "action callback must keep the same surface_id",
+            ));
+        }
+        validate_contribution(&updated)
+            .map_err(|message| RpcError::new("INVALID_RESPONSE", message))?;
+        let key = (owner.to_string(), surface_id.to_string());
+        let Some(stored) = self.surfaces.get_mut(&key) else {
+            return Err(RpcError::new(
+                "STALE_SURFACE",
+                "surface was removed while its action was running",
+            ));
+        };
+        self.seq = self.seq.saturating_add(1);
+        let surface_seq = self.seq;
+        stored.contribution = updated;
+        stored.seq = surface_seq;
+        Ok(surface_seq)
+    }
+
+    pub fn action_response(&self, result: Option<serde_json::Value>) -> ActionResponse {
+        ActionResponse {
+            ok: true,
+            seq: self.seq,
+            result,
+        }
+    }
+
+    #[cfg(test)]
+    fn surface_count(&self) -> usize {
+        self.surfaces.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clevis_ui::{UiNode, UiSlot, UiTone, UI_PROTOCOL_VERSION};
+
+    fn text_node(id: &str, text: &str) -> UiNode {
+        UiNode::Text {
+            id: id.into(),
+            text: text.into(),
+            style: clevis_ui::UiTextStyle::Body,
+        }
+    }
+
+    fn contribution(surface_id: &str, value: &str) -> UiContribution {
+        UiContribution {
+            protocol: UI_PROTOCOL_VERSION,
+            surface_id: surface_id.into(),
+            title: Some("Demo".into()),
+            window: "main".into(),
+            slot: UiSlot::Right,
+            order: 1,
+            root: UiNode::Panel {
+                id: "root".into(),
+                title: Some("Panel".into()),
+                tone: Some(UiTone::Neutral),
+                grow: false,
+                children: vec![
+                    text_node("value", value),
+                    UiNode::Button {
+                        id: "go".into(),
+                        label: "Go".into(),
+                        action: "increment".into(),
+                        payload: Some(serde_json::json!({"step": 1})),
+                        tone: UiTone::Info,
+                        selected: false,
+                        disabled: false,
+                        compact: false,
+                    },
+                ],
+            },
+        }
+    }
+
+    fn publish_request(surface_id: &str, value: &str) -> PublishRequest {
+        PublishRequest {
+            contribution: contribution(surface_id, value),
+            instance_token: None,
+        }
+    }
+
+    fn remove_request(surface_id: &str, token: Option<&str>) -> RemoveRequest {
+        RemoveRequest {
+            surface_id: surface_id.to_string(),
+            instance_token: token.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn owner_scoped_publish_and_change_tracking() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        let first = core
+            .publish("plugin-a", publish_request("panel", "one"))
+            .unwrap();
+        assert_eq!(first.seq, 1);
+        let unchanged = core
+            .publish("plugin-a", publish_request("panel", "one"))
+            .unwrap();
+        assert_eq!(unchanged.seq, 1);
+        let updated = core
+            .publish("plugin-a", publish_request("panel", "two"))
+            .unwrap();
+        assert_eq!(updated.seq, 2);
+        // Same surface id under another owner is a separate surface.
+        let other = core
+            .publish("plugin-b", publish_request("panel", "other"))
+            .unwrap();
+        assert_eq!(other.seq, 3);
+        assert_eq!(core.surface_count(), 2);
+    }
+
+    #[test]
+    fn sync_cursor_and_bridge_generation_reset() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        let initial = core.sync(SyncRequest {
+            bridge_id: None,
+            since_seq: None,
+        });
+        assert!(initial.changed);
+        assert!(initial.surfaces.is_empty());
+        core.publish("plugin-a", publish_request("panel", "one"))
+            .unwrap();
+        let full = core.sync(SyncRequest {
+            bridge_id: Some("bridge-1".into()),
+            since_seq: Some(0),
+        });
+        assert!(full.changed);
+        assert_eq!(full.surfaces.len(), 1);
+        let noop = core.sync(SyncRequest {
+            bridge_id: Some("bridge-1".into()),
+            since_seq: Some(1),
+        });
+        assert!(!noop.changed);
+        assert!(noop.surfaces.is_empty());
+        let reset = core.sync(SyncRequest {
+            bridge_id: Some("bridge-old".into()),
+            since_seq: Some(1),
+        });
+        assert!(reset.changed);
+        assert_eq!(reset.surfaces.len(), 1);
+    }
+
+    #[test]
+    fn remove_is_owner_scoped() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish("plugin-a", publish_request("panel", "one"))
+            .unwrap();
+        let wrong = core
+            .remove("plugin-b", remove_request("panel", None))
+            .unwrap();
+        assert!(!wrong.removed);
+        assert_eq!(wrong.seq, 1);
+        let removed = core
+            .remove("plugin-a", remove_request("panel", None))
+            .unwrap();
+        assert!(removed.removed);
+        assert_eq!(removed.seq, 2);
+        assert_eq!(core.surface_count(), 0);
+    }
+
+    #[test]
+    fn stale_generation_token_cannot_remove_replacement_surface() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        let mut old_publish = publish_request("panel", "one");
+        old_publish.instance_token = Some("gen-old".into());
+        core.publish("plugin-a", old_publish).unwrap();
+
+        // A replacement generation republishes identical content with a new
+        // token; the content revision must remain stable.
+        let mut new_publish = publish_request("panel", "one");
+        new_publish.instance_token = Some("gen-new".into());
+        let replacement = core.publish("plugin-a", new_publish).unwrap();
+        assert_eq!(replacement.seq, 1);
+
+        let stale = core
+            .remove("plugin-a", remove_request("panel", Some("gen-old")))
+            .unwrap();
+        assert!(!stale.removed);
+        assert_eq!(stale.seq, 1);
+        assert_eq!(core.surface_count(), 1);
+
+        let current = core
+            .remove("plugin-a", remove_request("panel", Some("gen-new")))
+            .unwrap();
+        assert!(current.removed);
+        assert_eq!(current.seq, 2);
+        assert_eq!(core.surface_count(), 0);
+    }
+
+    #[test]
+    fn action_is_checked_against_stored_surface_and_node() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish("plugin-a", publish_request("panel", "one"))
+            .unwrap();
+        let request = ActionRequest {
+            bridge_id: "bridge-1".into(),
+            owner: "plugin-a".into(),
+            surface_id: "panel".into(),
+            seq: 1,
+            node_id: "go".into(),
+            action: "increment".into(),
+            value: Some(serde_json::json!(2)),
+        };
+        let prepared = core.prepare_action(&request).unwrap();
+        assert_eq!(prepared.owner, "plugin-a");
+        assert_eq!(prepared.callback.action, "increment");
+        assert_eq!(
+            prepared.callback.payload,
+            Some(serde_json::json!({"step": 1}))
+        );
+        assert_eq!(prepared.callback.value, Some(serde_json::json!(2)));
+
+        let mut stale = request.clone();
+        stale.seq = 0;
+        assert_eq!(
+            core.prepare_action(&stale).unwrap_err().code,
+            "STALE_SURFACE"
+        );
+        let mut wrong_action = request.clone();
+        wrong_action.action = "delete_all".into();
+        assert_eq!(
+            core.prepare_action(&wrong_action).unwrap_err().code,
+            "INVALID_ACTION"
+        );
+        let mut wrong_node = request.clone();
+        wrong_node.node_id = "value".into();
+        assert_eq!(
+            core.prepare_action(&wrong_node).unwrap_err().code,
+            "INVALID_ACTION"
+        );
+        let mut wrong_bridge = request;
+        wrong_bridge.bridge_id = "bridge-2".into();
+        assert_eq!(
+            core.prepare_action(&wrong_bridge).unwrap_err().code,
+            "STALE_BRIDGE"
+        );
+
+        let new_seq = core
+            .apply_callback_update("plugin-a", "panel", contribution("panel", "two"))
+            .unwrap();
+        assert_eq!(new_seq, 2);
+        assert_eq!(
+            core.apply_callback_update("plugin-a", "panel", contribution("other", "two"))
+                .unwrap_err()
+                .code,
+            "INVALID_RESPONSE"
+        );
+    }
+}

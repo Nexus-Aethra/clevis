@@ -41,14 +41,16 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Kernel capability | Status | Notes |
 | --- | --- | --- |
 | NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL / RTLD_NOW`; descriptor + ABI validation; multi-instance generation pool |
-| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v6 |
+| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v8 with `caller_id` identity and `caller_mount` effective mount |
 | Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
 | Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
 | Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
 | Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; old generation drains |
 | Rollback | ✅ | Previous generation stays in retired list; rollback or snapshot restore switches routes back |
 | Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
-| Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags |
+| Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags; optional `close` block receives a graceful shutdown signal with a bounded wait before retirement |
+| Shared services & storage abstraction | ✅ | Protected `/common/**` namespace and host-managed `plugins/common`; `/common/storage` maps request path to a collision-free DB namespace, hiding DB/tables from callers while storage uses bootstrap permission on `/system/nexusdb/record` |
+| Lifecycle interfaces | ✅ | Top-level `initial { ... }` exposes plugin-defined initialization at `/common/initial/<plugin_id>` for external calls; `close { ... }` exposes `/common/close/<plugin_id>` called gracefully before unload/reload/rollback retirement |
 | Permission storage | ✅ | SQL `grants` explicit grants + `scope_policies` defaults; effective = direct + inherited; Runtime uses `ArcSwap` explicit/inherited stores |
 | Permission boundary | ✅ | Explicit `trust_class`; ordinary plugins can never mount or receive `/system/**`; system admission requires verified signature unless from host-managed `system/**`; runtime guard blocks system calls |
 | Aggregate-node scopes | ✅ | Grant on `/team/alpha` covers its whole subtree (segment boundary); scope policy grants inherited by plugins mounted below; remove/remount recomputes effective permissions |
@@ -64,6 +66,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Multi-language SDK | ✅ | Rust / C / TypeScript / Python / Go generators, modes client/server/both/types/docs, `sdk check` |
 | Plugin backends | ◐ | Capability token authority + policy; Native executes; Process/Wasm capability tokens defined but execution isolation is Stage 3 |
 | TUI | ✅ | Focused two-layer path preview, k9s-inspired dark palette, 500 ms refresh; command palette, actions, audit/history/config overlays |
+| UI composition | ✅ | `/ui/bridge` hub with owner-scoped declarative surfaces and action callbacks; optional embedded `ui-renderer` plugin mounted at `/ui/render/r-gpui` (GPUI library, under the `/ui/render/*` renderer namespace) composes level-by-level folder navigation with compact breadcrumbs (for deep paths), an initial rooted directed dependency graph (`Clevis Host` root, zoom/pan and focus-highlighted import links), a dynamic Inspector brief with Open details opening the full multi-page detail, and collapsible Activity with remote plugin surfaces; `/ui/render/r-gpui` exposes self-screenshot plus agent-ready `elements` listing and stable-ID `click` dispatch including graph nodes; UI chrome localizes to English/Simplified Chinese via `CLEVIS_UI_LANG`/system locale with a CJK font fallback stack |
 
 ---
 
@@ -85,6 +88,7 @@ crates/
     clevis-manifest/                 .clevis DSL parser, validation, mount/interface hashing
     clevis-codegen/                  IDL IR + Rust/C/TypeScript/Python/Go generators
     clevis-trust/                    SHA-256 hashing, Ed25519 signatures, trust policy
+    clevis-ui/                       declarative UI document protocol, validation and ordering
   runtime/                           runtime layer
     clevis-core/                     lib.rs · runtime.rs · loader.rs · host_api.rs · events.rs · regions.rs · tasks.rs · backend.rs
     clevis-plugin-sdk/               export macro, HostContext, descriptor/stream/event/shm helpers
@@ -92,11 +96,21 @@ crates/
   app/                               application layer
     clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · control/ · system/ · commands/
     clevis-cli/                      CLI commands and actionable TUI
+    clevis-ui-gpui/                  GPUI renderer library embedded by the optional ui-renderer plugin
 plugins/
-  cli-control/                       /system/cli/*
-  plugin-a/                          /demo/a (v1 / v2 feature)
-  plugin-b/                          /demo/b
-  system/nexusdb/                    /system/nexusdb (SQL + KV hybrid store)
+  example/
+    plugin-a/                        /demo/a (v1 / v2 feature core demo plugin)
+    plugin-b/                        /demo/b (dependency demo plugin)
+    storage-demo/                    /demo/storage-demo (persists via /common/storage, exercises initial/close hooks)
+  sys/
+    cli-control/                     /system/cli/* legacy control-plane plugin
+    nexusdb/                         /system/nexusdb (SQL + KV hybrid store)
+  common/
+    storage/                         /common/storage (path-mapped shared storage using /system/nexusdb/record)
+  ui/
+    ui-bridge/                       /ui/bridge (UI composition relay)
+    ui-demo/                         /ui/ui-demo (demo UI contributor)
+    ui-renderer/                     /ui/render/r-gpui (optional embedded GPUI renderer + self-screenshot)
 ~~~
 
 Dependency direction is strictly downward: `foundation → runtime → app`. Plugins depend on `foundation` and `runtime` and never on the host.
@@ -114,10 +128,10 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          lock-free hot path reads
   ├─ Lease.active_calls                  protects in-flight calls
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor validation + HostApi v6
+  └─ NativeLoader                        dlopen + descriptor validation + HostApi v8
         │
         ▼
-Plugin .so ── /demo/a · /demo/b · /system/cli-control · /system/nexusdb
+Plugin .so ── /demo/a · /demo/b · /common/storage · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
 ~~~
 
 ---
@@ -161,11 +175,11 @@ provide /demo/a 1 {
 ### 04.2 Generated Bindings & SDKs
 
 ~~~bash
-clevis rpc generate plugins/plugin-a
-clevis rpc check    plugins/plugin-a
-clevis idl export   plugins/plugin-a --out plugin-a.idl.json
-clevis sdk generate plugins/plugin-a --lang rust --mode both --out sdk/rust
-clevis sdk check    plugins/plugin-a --lang rust --mode both --out sdk/rust
+clevis rpc generate plugins/example/plugin-a
+clevis rpc check    plugins/example/plugin-a
+clevis idl export   plugins/example/plugin-a --out plugin-a.idl.json
+clevis sdk generate plugins/example/plugin-a --lang rust --mode both --out sdk/rust
+clevis sdk check    plugins/example/plugin-a --lang rust --mode both --out sdk/rust
 ~~~
 
 Generated Rust code includes:
@@ -281,7 +295,7 @@ Hot reload guarantees:
 | --- | --- | --- |
 | `/system/nexusdb/host` | KV `kv` | internal `host` only (get/set/delete/list prefix) |
 | `/system/nexusdb/control` | SQL tables | internal `host` only (plugins/paths/grants/scope policies, snapshots by seq, audit, applied resources) |
-| `/system/nexusdb/record` | SQL `records` | internal `host` only |
+| `/system/nexusdb/record` | SQL `records` | `host` and bootstrap-authorized `storage` |
 | `/system/nexusdb/kv` | KV `kv` | internal `host` only |
 | `/system/nexusdb/admin` | SQL + KV | internal `host` only (`flush`, `stats`, `schema`) |
 
@@ -341,7 +355,7 @@ db_shards 1
 
 ### 07.1 Permission Model
 
-- Internal `host` gets all `/system/nexusdb/*` services; internal `cli` and `cli-control` get `/system/cli/*` services; bootstrap grants stay in memory and are never written to SQL `grants`;
+- Internal `host` gets all `/system/nexusdb/*` services; `cli` and `cli-control` get `/system/cli/*`; `cli` also gets `/ui/bridge`, `/ui/render` and `/common/initial`; `storage` gets `/system/nexusdb/record`; bootstrap grants stay in memory and, except the system grant for `storage`, are never written to SQL `grants`;
 - Explicit grants are stored in SQL `grants` as `(plugin_id, service)`; a grant covers the node itself and its descendants on segment boundaries (`/team/alpha` matches `/team/alpha/a`, never `/team/alpha2`);
 - Aggregate-node `scope_policies` define `default_grants` inherited by every plugin mounted below that scope; effective grants = explicit grants + ancestor policy defaults; scope writes run in explicit SQL transactions for crash durability;
 - `clevis scope list|get|set|remove` manages aggregate policies; `/system` is seeded with `required_trust=system` and empty defaults (least privilege); default templates may not cover `/system/cli/grant` or `/system/cli/revoke`;
@@ -450,7 +464,8 @@ TUI design: Tokyo-night inspired dark layered palette, no tree connector glyphs,
 ### 09.1 Environment
 
 - Linux (NativeBackend uses `dlopen` and Unix control socket);
-- Rust toolchain `1.98.1` (workspace edition 2021);
+- Rust toolchain `1.100.1` (workspace edition 2021); GPUI 0.3 needs it;
+- Linux GPUI linking needs `libxkbcommon-x11` development files;
 - NexusDB is built from a pinned Git rev `4615a6e`.
 
 ### 09.2 Build & Demo
@@ -467,9 +482,12 @@ cargo build --release --workspace
 ./scripts/demo.sh
 ./scripts/verify-extended.sh
 ./scripts/verify-permissions.sh
+./scripts/verify-storage.sh    # /common/storage path mapping, initial/close lifecycle
+./scripts/verify-ui.sh     # UI bridge protocol, callbacks and composition
+./scripts/demo-ui.sh       # host + grants + GPUI renderer window
 ~~~
 
-The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed:
+The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed. `verify-storage.sh` covers the protected `/common` shared namespace, storage system trust and DB grant, path-to-namespace mapping with caller isolation, external `initial` calls and `close` persistence before reload/unload. `verify-ui.sh` covers `ui-bridge` contributor ownership, role separation, action callbacks, multi-contributor composition, validation and unload cleanup; see `doc/ui-bridge.md`:
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -481,8 +499,9 @@ clevis-host serve --config .clevis/clevis.conf
 | --- | --- |
 | Unit tests | `cargo test --workspace` passes |
 | Dependency boundary | `cargo tree -p clevis-host` contains no `nexusdb` |
-| Generated bindings | `clevis rpc check` passes for all four plugins |
-| Default system mount | Services include `/system/nexusdb/*` after startup |
+| Generated bindings | `clevis rpc check` passes for all plugins (including `initial`/`close` lifecycle constants and storage plugins) |
+| Default system mount | Services include `/system/nexusdb/*` after startup; staging `plugins/common/storage` adds `/common/storage` |
+| Shared storage & lifecycle | `./scripts/verify-storage.sh` passes: transparent path→namespace mapping, cross-path rejection, external `/common/initial/storage-demo` call, and close hook persistence before reload/disable |
 | Config & env vars | literal / `$VAR` / `${VAR}` all resolve; missing env var fails startup |
 | Shard lock | Reopening a data dir with another shard count reports `shard count mismatch` |
 | Permission boundary | Ordinary plugin requesting `/system/nexusdb/*` or `/system/agent-b` is rejected; runtime denies system calls even with malformed grants |
@@ -497,6 +516,7 @@ clevis-host serve --config .clevis/clevis.conf
 | State migration | Plugin state schema 1→2 reload preserves values through `migrate_state` hook |
 | Install | `clevis build` + `plugin install` stores immutable package; restart loads `.clevis-packages` record |
 | Benchmark | `clevis-host bench` passes parallel pool, async/stream/event/shm checks |
+| UI bridge & renderer | `./scripts/verify-ui.sh` passes; the optional embedded `ui-renderer` plugin (at `/ui/render/r-gpui`) composes folder-level navigation, zoomable rooted directed dependency graph, dynamic Inspector and opened plugin pages with `ui-demo` in one window, and exposes `clevis call /ui/render/r-gpui screenshot|elements|click` for self-screenshots and agent interaction; `CLEVIS_UI_LANG=zh` or zh_CN locale localizes chrome to Simplified Chinese without changing element IDs/actions, and CJK fallback fonts render correctly |
 
 ---
 
@@ -504,18 +524,22 @@ clevis-host serve --config .clevis/clevis.conf
 
 | Path | Contents |
 | --- | --- |
-| [crates/foundation](crates/foundation) | `clevis-abi`, `clevis-rpc`, `clevis-manifest`, `clevis-codegen`, `clevis-trust` |
+| [crates/foundation](crates/foundation) | `clevis-abi`, `clevis-rpc`, `clevis-manifest`, `clevis-codegen`, `clevis-trust`, `clevis-ui` |
 | [crates/runtime](crates/runtime) | `clevis-core`, `clevis-plugin-sdk`, `clevis-build` |
-| [crates/app](crates/app) | `clevis-host`, `clevis-cli` (including TUI) |
-| [plugins/system/nexusdb](plugins/system/nexusdb) | SQL + KV system storage plugin |
-| [plugins/cli-control](plugins/cli-control) | `/system/cli/*` control-plane plugin |
-| [plugins/plugin-a](plugins/plugin-a), [plugins/plugin-b](plugins/plugin-b) | Demo and test plugins |
-| [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh) | Core, extended and permission/system-scope end-to-end verification |
+| [crates/app](crates/app) | `clevis-host`, `clevis-cli` (including TUI), `clevis-ui-gpui` (GPUI renderer library) |
+| [plugins/sys/nexusdb](plugins/sys/nexusdb) | SQL + KV system storage plugin |
+| [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` control-plane plugin |
+| [plugins/example/plugin-a](plugins/example/plugin-a), [plugins/example/plugin-b](plugins/example/plugin-b), [plugins/example/storage-demo](plugins/example/storage-demo) | Demo and test plugins |
+| [plugins/common/storage](plugins/common/storage) | `/common/storage` shared storage abstraction (path mapping, bootstrap NexusDB record access) |
+| [plugins/ui/ui-bridge](plugins/ui/ui-bridge), [plugins/ui/ui-demo](plugins/ui/ui-demo), [plugins/ui/ui-renderer](plugins/ui/ui-renderer) | UI composition bridge, demo contributor and optional embedded renderer plugin |
+| [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh), [scripts/verify-storage.sh](scripts/verify-storage.sh), [scripts/verify-ui.sh](scripts/verify-ui.sh), [scripts/demo-ui.sh](scripts/demo-ui.sh) | Core, extended, permission, shared-storage and UI end-to-end verification/demo |
 | [doc/clevis-design.md](doc/clevis-design.md) | Overall design document |
+| [doc/common-storage.md](doc/common-storage.md) | `/common` shared namespace, storage path mapping and `initial`/`close` lifecycle interfaces |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC protocol, encoding and permissions |
 | [doc/storage-plugin.md](doc/storage-plugin.md) | NexusDB plugin, SQL/KV, config, apply |
 | [doc/code-layout.md](doc/code-layout.md) | Layering and module split |
 | [doc/tui-design.md](doc/tui-design.md) | TUI information architecture and visual system |
+| [doc/ui-bridge.md](doc/ui-bridge.md) | Declarative UI protocol, `/ui/bridge` contract, optional embedded GPUI renderer plugin and security rules |
 | [experiments/native-unload](experiments/native-unload) | Native library unload experiments and raw results |
 | [research/rust-agent-plugin-frameworks.md](research/rust-agent-plugin-frameworks.md) | Rust agent plugin framework and FFI research |
 

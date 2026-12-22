@@ -39,6 +39,7 @@ permissions.json
 # Extended verification, sockets and generated staging
 .clevis-ext/
 .clevis-perm/
+.clevis-storage/
 artifacts/
 *.sock
 *.sock.token

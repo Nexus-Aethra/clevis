@@ -1,0 +1,83 @@
+plugin storage 0.1.0
+description Shared path-mapped storage service that hides NexusDB record namespaces from calling plugins
+mount /common/storage
+state 1
+concurrency 4
+
+struct DbRecordPutRequest {
+  namespace: string
+  key: string
+  schema_version: u32
+  payload: bytes
+}
+
+struct DbRecordGetRequest {
+  namespace: string
+  key: string
+}
+
+struct DbRecordGetResponse {
+  found: bool
+  schema_version: u32
+  payload: bytes
+}
+
+struct DbRecordDeleteRequest {
+  namespace: string
+  key: string
+}
+
+struct DbRecordListRequest {
+  namespace: string
+  prefix: string
+}
+
+struct DbRecordListResponse {
+  keys: list<string>
+}
+
+struct StoragePutRequest {
+  path: string
+  key: string
+  payload: bytes
+}
+
+struct StorageGetRequest {
+  path: string
+  key: string
+}
+
+struct StorageGetResponse {
+  found: bool
+  payload: bytes
+}
+
+struct StorageDeleteRequest {
+  path: string
+  key: string
+}
+
+struct StorageListRequest {
+  path: string
+  prefix: string
+}
+
+struct StorageListResponse {
+  keys: list<string>
+}
+
+import /system/nexusdb/record 1 {
+  description Structured SQL record interface provided by NexusDB for namespaced tables
+  rpc put(DbRecordPutRequest) -> bool
+  rpc get(DbRecordGetRequest) -> DbRecordGetResponse
+  rpc delete(DbRecordDeleteRequest) -> bool
+  rpc list(DbRecordListRequest) -> DbRecordListResponse
+}
+
+provide /common/storage 1 {
+  description Shared path-mapped storage API; request paths map deterministically to durable tables
+  rpc put(StoragePutRequest) -> bool
+  rpc get(StorageGetRequest) -> StorageGetResponse
+  rpc delete(StorageDeleteRequest) -> bool
+  rpc list(StorageListRequest) -> StorageListResponse
+}

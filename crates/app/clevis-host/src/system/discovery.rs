@@ -1,4 +1,5 @@
-use clevis_manifest::Manifest;
+use clevis_manifest::{normalize_path, Manifest};
+use clevis_rpc::is_common_path;
 use clevis_trust::artifact_hash_hex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,8 @@ pub(super) fn discover_plugins(plugin_dir: &Path) -> Result<Vec<DiscoveredPlugin
         let manifest_path = dir.join("plugin.clevis");
         let manifest = Manifest::load(&manifest_path)
             .map_err(|e| format!("load {}: {e}", manifest_path.display()))?;
-        let system_source = dir.starts_with(plugin_dir.join("system"));
+        let system_source = is_host_managed_plugin_path(plugin_dir, &dir);
+        let common_source = dir.starts_with(plugin_dir.join("common"));
         if matches!(manifest.plugin.id.as_str(), "host" | "cli") {
             return Err(format!(
                 "reserved internal identity {} cannot be loaded as a plugin",
@@ -30,6 +32,21 @@ pub(super) fn discover_plugins(plugin_dir: &Path) -> Result<Vec<DiscoveredPlugin
                 "system plugin {} must be located under the host-managed system directory",
                 manifest.plugin.id
             ));
+        }
+        if common_source {
+            let mount_ok = manifest
+                .plugin
+                .mount
+                .as_deref()
+                .and_then(normalize_path)
+                .map(|mount| is_common_path(&mount))
+                .unwrap_or(false);
+            if !mount_ok {
+                return Err(format!(
+                    "common plugin {} must declare a mount under /common",
+                    manifest.plugin.id
+                ));
+            }
         }
         let library = find_single_library(&dir)?;
         let artifact_hash =
@@ -78,6 +95,12 @@ fn collect_plugin_dirs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// Plugins under the host-managed `sys` and `common` directories form the
+/// trusted system class; their artifacts do not require a separate signature.
+pub(crate) fn is_host_managed_plugin_path(plugin_dir: &Path, path: &Path) -> bool {
+    path.starts_with(plugin_dir.join("sys")) || path.starts_with(plugin_dir.join("common"))
 }
 
 pub(crate) fn find_single_library(dir: &Path) -> Result<PathBuf, String> {

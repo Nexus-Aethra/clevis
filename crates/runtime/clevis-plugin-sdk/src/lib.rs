@@ -63,6 +63,7 @@ pub struct HostContext {
     next_id: AtomicU64,
 }
 
+mod caller;
 mod context;
 mod events;
 mod invoke;

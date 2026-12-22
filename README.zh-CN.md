@@ -40,14 +40,16 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 内核能力 | 状态 | 说明 |
 | --- | --- | --- |
 | NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL \| RTLD_NOW`；静态 descriptor + ABI 校验；多实例 generation 池 |
-| ABI v6 | ✅ | 静态 `PluginDescriptor`（id/version/interface hash/state schema/capabilities）；`HostApi` v6 |
+| ABI v6 | ✅ | 静态 `PluginDescriptor`（id/version/interface hash/state schema/capabilities）；`HostApi` v8 支持调用方身份 `caller_id` 与调用方生效挂载 `caller_mount` |
 | 路径化路由 | ✅ | 挂载后的 effective 路由 + logical 接口路由；段边界挂载校验；按 priority 选择 provider；聚合节点子树授权 |
 | 结构化 IDL | ✅ | `struct` + `rpc/rpc_async/stream/subscribe/mmap`；稳定 IR JSON 导出 |
 | 类型化 RPC | ✅ | bincode `encode_typed / decode_typed`；协议版本校验并兼容旧 `bytes` 方法 |
 | 热重载 | ✅ | 支持 services 集合变化、挂载 remount、配置热更新；旧代自然排空 |
 | 回滚 | ✅ | 旧 generation 保留在 retired 列表；可 rollback 或从快照恢复 |
 | 安全退役 | ✅ | 活跃调用归零前不卸载；排空/dlclose 未完成显式 `resident_retired` |
-| 在线生命周期 | ✅ | `plugin unload/disable/enable`、在线 reload/rollback、drain 超时与 force |
+| 在线生命周期 | ✅ | `plugin unload/disable/enable`、在线 reload/rollback、drain 超时与 force；`close` 块在退役前发送优雅关闭信号并有限等待 |
+| 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
+| 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`（外部可调用的插件自定义初始化逻辑），`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
 | 权限边界 | ✅ | 显式 `trust_class`；普通插件不可挂载或获得 `/system/**`；系统准入要求签名校验（宿主受管 `system/**` 目录除外）；运行时守卫拒绝越权系统调用 |
 | 聚合节点作用域 | ✅ | `/team/alpha` 级授权覆盖整个子树（段边界）；scope policy 默认授权由挂载其下的插件继承；remount/remove 立即重算有效权限 |
@@ -63,6 +65,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 多语言 SDK | ✅ | Rust / C / TypeScript / Python / Go 生成器，client/server/both/types/docs 模式与 `sdk check` |
 | 插件后端 | ◐ | capability token 签发与策略已实现；Native 可执行；Process/Wasm token 已定义，隔离运行时属 Stage 3 |
 | TUI | ✅ | 聚焦两层路径预览、k9s 风格深色配色、500ms 刷新；命令面板、操作、审计/历史/配置浮层 |
+| UI 组合 | ✅ | `/ui/bridge` 中继按所有者隔离的声明式 surface 与动作回调；可选内嵌插件 `ui-renderer` 挂载在 `/ui/render/r-gpui`（GPUI 渲染库，位于 `/ui/render/*` 渲染端命名空间）在同一窗口组合适配深层路径的逐级文件夹导航与紧凑面包屑（进入下级、Up/root 返回上级）、带 `Clevis Host` 根节点和箭头边的初始有向依赖图（支持缩放/拖拽与聚焦高亮关系线）、右栏动态 Inspector 简介（Open details 后中栏进入完整多级详情并可返回依赖图）、可隐藏 Activity 与远端插件 UI，并通过 `/ui/render/r-gpui` 提供自截屏、面向 Agent 的 `elements`（含 graph_node）可交互元素列表与稳定 ID `click` 点击分发；UI chrome 支持 `CLEVIS_UI_LANG`/系统 locale 的英文与简体中文本地化，并配置 CJK 字体 fallback 栈 |
 
 ---
 
@@ -84,6 +87,7 @@ crates/
     clevis-manifest/                 .clevis DSL 解析、校验、挂载/接口 hash
     clevis-codegen/                  IDL IR + Rust/C/TypeScript/Python/Go 生成器
     clevis-trust/                    SHA-256 哈希、Ed25519 签名、信任策略
+    clevis-ui/                       声明式 UI 文档协议、校验与排序
   runtime/                           运行时层
     clevis-core/                     lib.rs · runtime.rs · loader.rs · host_api.rs · events.rs · regions.rs · tasks.rs · backend.rs
     clevis-plugin-sdk/               导出宏、HostContext、descriptor/stream/event/shm 辅助
@@ -91,11 +95,21 @@ crates/
   app/                               应用层
     clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · control/ · system/ · commands/
     clevis-cli/                      CLI 命令与可操作 TUI
+    clevis-ui-gpui/                  GPUI 渲染库（由可选插件 ui-renderer 内嵌到宿主）
 plugins/
-  cli-control/                       /system/cli/*
-  plugin-a/                          /demo/a（v1 / v2 feature）
-  plugin-b/                          /demo/b
-  system/nexusdb/                    /system/nexusdb（SQL + KV 混合存储）
+  example/
+    plugin-a/                        /demo/a（v1 / v2 feature 核心演示插件）
+    plugin-b/                        /demo/b（依赖演示插件）
+    storage-demo/                    /demo/storage-demo（经 /common/storage 持久化 + initial/close 生命周期示例）
+  sys/
+    cli-control/                     /system/cli/* 控制面兼容插件
+    nexusdb/                         /system/nexusdb（SQL + KV 混合存储）
+  common/
+    storage/                         /common/storage（path 映射的共享存储抽象，调用 /system/nexusdb/record）
+  ui/
+    ui-bridge/                       /ui/bridge（UI 组合中继）
+    ui-demo/                         /ui/ui-demo（UI 贡献者示例）
+    ui-renderer/                     /ui/render/r-gpui（可选内嵌 GPUI 渲染插件与自截屏接口）
 ~~~
 
 依赖方向严格向下：`foundation → runtime → app`。插件依赖 `foundation` 与 `runtime`，不反向依赖宿主。
@@ -113,10 +127,10 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          无锁热路径读取
   ├─ Lease.active_calls                  保护在途调用
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v6
+  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v8
         │
         ▼
-Plugin .so ── /demo/a · /demo/b · /system/cli-control · /system/nexusdb
+Plugin .so ── /demo/a · /demo/b · /common/storage · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
 ~~~
 
 ---
@@ -160,11 +174,11 @@ provide /demo/a 1 {
 ### 04.2 生成绑定与 SDK
 
 ~~~bash
-clevis rpc generate plugins/plugin-a
-clevis rpc check    plugins/plugin-a
-clevis idl export   plugins/plugin-a --out plugin-a.idl.json
-clevis sdk generate plugins/plugin-a --lang rust --mode both --out sdk/rust
-clevis sdk check    plugins/plugin-a --lang rust --mode both --out sdk/rust
+clevis rpc generate plugins/example/plugin-a
+clevis rpc check    plugins/example/plugin-a
+clevis idl export   plugins/example/plugin-a --out plugin-a.idl.json
+clevis sdk generate plugins/example/plugin-a --lang rust --mode both --out sdk/rust
+clevis sdk check    plugins/example/plugin-a --lang rust --mode both --out sdk/rust
 ~~~
 
 生成的 Rust 代码包含：
@@ -280,7 +294,7 @@ candidate →│ Preparing │ ────────────────�
 | --- | --- | --- |
 | `/system/nexusdb/host` | KV `kv` | 仅内部 `host`（get/set/delete/list prefix） |
 | `/system/nexusdb/control` | SQL 表 | 仅内部 `host`（插件/路径/授权/scope 策略、按 seq 快照、audit、applied） |
-| `/system/nexusdb/record` | SQL `records` | 仅内部 `host` |
+| `/system/nexusdb/record` | SQL `records` | `host` 与 bootstrap 授权的 `storage` |
 | `/system/nexusdb/kv` | KV `kv` | 仅内部 `host` |
 | `/system/nexusdb/admin` | SQL + KV | 仅内部 `host`（`flush`、`stats`、`schema`） |
 
@@ -340,7 +354,7 @@ db_shards 1
 
 ### 07.1 权限模型
 
-- 内部身份 `host` 获得全部 `/system/nexusdb/*`；`cli`、`cli-control` 获得 `/system/cli/*`；bootstrap 权限只存在内存中，永不写入 SQL `grants`；
+- 内部身份 `host` 获得全部 `/system/nexusdb/*`；`cli`、`cli-control` 获得 `/system/cli/*`；`cli` 另获 `/ui/bridge`、`/ui/render` 与 `/common/initial`；`storage` 获 `/system/nexusdb/record`；bootstrap 权限只存在内存中，除 `storage` 系统授权外不写入 SQL `grants`；
 - 显式授权以 SQL `grants` 表为权威：`(plugin_id, service)`；授权按段边界覆盖节点自身与后代（`/team/alpha` 匹配 `/team/alpha/a`，不匹配 `/team/alpha2`）；
 - 聚合节点 `scope_policies` 定义 `default_grants`，由挂载在该作用域下的插件继承；有效授权 = 显式授权 + 祖先策略默认值；scope 写入使用显式 SQL 事务保证崩溃后持久；
 - `clevis scope list|get|set|remove` 管理聚合策略；`/system` 预置 `required_trust=system` 且默认授权为空（最小权限）；默认模板禁止覆盖 `/system/cli/grant`、`/system/cli/revoke`；
@@ -449,7 +463,8 @@ TUI 设计要点：Tokyo-night 风格深色分层配色、无树形连接符、�
 ### 09.1 环境
 
 - Linux（NativeBackend 使用 Unix `dlopen` / Unix control socket）；
-- Rust toolchain `1.98.1`（workspace edition 2021）；
+- Rust toolchain `1.100.1`（workspace edition 2021）；GPUI 0.3 需要该版本；
+- Linux 链接 GPUI 需要 `libxkbcommon-x11` 开发库；
 - NexusDB 通过 Git 固定 rev `4615a6e` 构建。
 
 ### 09.2 构建与演示
@@ -463,9 +478,12 @@ cargo build --release --workspace
 ./scripts/demo.sh
 ./scripts/verify-extended.sh
 ./scripts/verify-permissions.sh
+./scripts/verify-storage.sh    # /common/storage、path 映射、initial/close 生命周期验收
+./scripts/verify-ui.sh     # UI bridge 协议、回调与组合验收
+./scripts/demo-ui.sh       # 启动宿主 + 授权 + GPUI 渲染窗口
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed：
+演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调、多贡献者组合、校验与卸载清理；协议与渲染规则见 `doc/ui-bridge.md`：
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -477,8 +495,9 @@ clevis-host serve --config .clevis/clevis.conf
 | --- | --- |
 | 单元测试 | `cargo test --workspace` 全部通过 |
 | 依赖边界 | `cargo tree -p clevis-host \| grep nexusdb` 为空 |
-| 生成绑定 | `clevis rpc check plugins/plugin-a` 等四个插件通过 |
-| 默认系统挂载 | 启动后服务包含 `/system/nexusdb/*` |
+| 生成绑定 | `clevis rpc check` 覆盖全部插件通过（含 `initial`/`close` 生命周期常量与 storage 插件） |
+| 默认系统挂载 | 启动后服务包含 `/system/nexusdb/*`；加载 `plugins/common/storage` 后包含 `/common/storage` |
+| 共享存储与生命周期 | `./scripts/verify-storage.sh` 通过：path→namespace 映射透明、跨 path 访问被拒绝、`/common/initial/storage-demo` 可外部调用、reload/disable 前 close 钩子落盘 |
 | 配置与环境变量 | 字面量 / `$VAR` / `${VAR}` 均可解析；缺失变量启动报错 |
 | Shard 锁 | 同一数据目录改 shard 数报 `shard count mismatch` |
 | 权限边界 | 普通插件申请 `/system/nexusdb/*` 或 `/system/agent-b` 被拒绝；即使权限表被写坏运行时也拒绝系统调用 |
@@ -493,6 +512,7 @@ clevis-host serve --config .clevis/clevis.conf
 | 状态迁移 | 插件 state schema 1→2 reload 通过 `migrate_state` 保留数据 |
 | 安装 | `clevis build` + `plugin install` 写入不可变包；重启从 `.clevis-packages` 加载 |
 | 基准 | `clevis-host bench` 通过并行实例池、async/stream/event/shm 检查 |
+| UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）在同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click` 支持自截屏与 Agent 交互；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome 为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
 
 ---
 
@@ -500,18 +520,22 @@ clevis-host serve --config .clevis/clevis.conf
 
 | 路径 | 内容 |
 | --- | --- |
-| [crates/foundation](crates/foundation) | `clevis-abi`、`clevis-rpc`、`clevis-manifest`、`clevis-codegen`、`clevis-trust` |
+| [crates/foundation](crates/foundation) | `clevis-abi`、`clevis-rpc`、`clevis-manifest`、`clevis-codegen`、`clevis-trust`、`clevis-ui` |
 | [crates/runtime](crates/runtime) | `clevis-core`、`clevis-plugin-sdk`、`clevis-build` |
-| [crates/app](crates/app) | `clevis-host`、`clevis-cli`（含 TUI） |
-| [plugins/system/nexusdb](plugins/system/nexusdb) | SQL + KV 系统存储插件 |
-| [plugins/cli-control](plugins/cli-control) | `/system/cli/*` 控制面插件 |
-| [plugins/plugin-a](plugins/plugin-a)、[plugins/plugin-b](plugins/plugin-b) | 演示与测试插件 |
-| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh) | 核心、扩展与权限/系统作用域端到端验收 |
+| [crates/app](crates/app) | `clevis-host`、`clevis-cli`（含 TUI）、`clevis-ui-gpui`（GPUI 渲染库） |
+| [plugins/sys/nexusdb](plugins/sys/nexusdb) | SQL + KV 系统存储插件 |
+| [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` 控制面插件 |
+| [plugins/example/plugin-a](plugins/example/plugin-a)、[plugins/example/plugin-b](plugins/example/plugin-b)、[plugins/example/storage-demo](plugins/example/storage-demo) | 演示与测试插件 |
+| [plugins/common/storage](plugins/common/storage) | `/common/storage` 共享存储抽象（path 映射、bootstrap 调用 NexusDB record） |
+| [plugins/ui/ui-bridge](plugins/ui/ui-bridge)、[plugins/ui/ui-demo](plugins/ui/ui-demo)、[plugins/ui/ui-renderer](plugins/ui/ui-renderer) | UI 组合中继、示例贡献者与可选内嵌渲染插件 |
+| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储与 UI 端到端验收/演示 |
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
+| [doc/common-storage.md](doc/common-storage.md) | `/common` 共享命名空间、storage path 映射、`initial`/`close` 生命周期接口 |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC 协议、编码与权限说明 |
 | [doc/storage-plugin.md](doc/storage-plugin.md) | NexusDB 系统插件、SQL/KV、配置、apply |
 | [doc/code-layout.md](doc/code-layout.md) | 代码分层与模块拆分 |
 | [doc/tui-design.md](doc/tui-design.md) | TUI 信息架构与视觉规范 |
+| [doc/ui-bridge.md](doc/ui-bridge.md) | 声明式 UI 协议、`/ui/bridge` 契约、可选内嵌 GPUI 渲染插件与安全规则 |
 | [experiments/native-unload](experiments/native-unload) | 原生动态库卸载实验与结果 |
 | [research/rust-agent-plugin-frameworks.md](research/rust-agent-plugin-frameworks.md) | Rust Agent 插件框架与 FFI 调研 |
 

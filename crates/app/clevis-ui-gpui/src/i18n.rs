@@ -1,0 +1,252 @@
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    En,
+    Zh,
+}
+
+static LANGUAGE: OnceLock<Language> = OnceLock::new();
+
+pub fn current() -> Language {
+    *LANGUAGE.get_or_init(detect_language)
+}
+
+fn detect_language() -> Language {
+    if let Ok(raw) = std::env::var("CLEVIS_UI_LANG") {
+        let value = raw.trim().to_ascii_lowercase();
+        if !value.is_empty() && value != "auto" {
+            if value == "zh" || value.starts_with("zh-") || value.starts_with("zh_") {
+                return Language::Zh;
+            }
+            if value == "en" || value.starts_with("en-") || value.starts_with("en_") {
+                return Language::En;
+            }
+        }
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(raw) = std::env::var(key) {
+            let value = raw.trim().to_ascii_lowercase();
+            if value.is_empty() {
+                continue;
+            }
+            if value.starts_with("zh") {
+                return Language::Zh;
+            }
+            if value != "c" && value != "posix" {
+                return Language::En;
+            }
+        }
+    }
+    Language::En
+}
+
+/// Localizes UI chrome text. Plugin-provided data (descriptions, paths, ids)
+/// is returned unchanged unless it exactly matches a known chrome label.
+pub fn localize(text: &str) -> String {
+    match current() {
+        Language::En => text.to_string(),
+        Language::Zh => localize_zh(text),
+    }
+}
+
+fn localize_zh(text: &str) -> String {
+    if let Some(dynamic) = localize_dynamic(text) {
+        return dynamic;
+    }
+    match text {
+        "CONTROL PLANE" => "控制平面".into(),
+        "Offline" => "未连接".into(),
+        "Connected" => "已连接".into(),
+        "Connecting" => "连接中".into(),
+        "UI bridge unavailable" => "UI 桥不可用".into(),
+        "Show activity" => "显示活动".into(),
+        "Refresh" => "刷新".into(),
+        "ERROR" => "错误".into(),
+        "NOTICE" => "提示".into(),
+        "OK" => "成功".into(),
+        "INFO" => "信息".into(),
+        "CONTROL" => "控制".into(),
+        "LIBRARY" => "资源库".into(),
+        "No plugins discovered." => "未发现插件。".into(),
+        "Up" => "上级".into(),
+        "root" => "根".into(),
+        "This folder has no plugins." => "此文件夹中没有插件。".into(),
+        "Connecting to the control socket..." => "正在连接控制套接字…".into(),
+        "INSPECTOR" => "检查器".into(),
+        "DEPENDENCY GRAPH" => "依赖图".into(),
+        "Clevis Host" => "Clevis 宿主".into(),
+        "control plane" => "控制平面".into(),
+        "Reset" => "重置".into(),
+        "Rooted live dependency graph. Click a plugin node to open its full page; drag to pan, scroll to zoom." => {
+            "以宿主为根的实时依赖图。点击插件节点打开完整页面；拖拽平移，滚轮缩放。".into()
+        }
+        "Clevis Host is the root; arrows point from each depender to the provider it imports (edge labels show the interface path)." => {
+            "Clevis 宿主为根；箭头从依赖方指向其导入的提供方（边标签显示接口路径）。".into()
+        }
+        "Open details" => "打开详情".into(),
+        "Back to graph" => "返回图谱".into(),
+        "Back to map" => "返回图谱".into(),
+        "Back to interfaces" => "返回接口".into(),
+        "Reload" => "重载".into(),
+        "Rollback" => "回滚".into(),
+        "Disable" => "禁用".into(),
+        "Unload" => "卸载".into(),
+        "Enable" => "启用".into(),
+        "Confirm" => "确认".into(),
+        "Cancel" => "取消".into(),
+        "CONFIRM ACTION" => "确认操作".into(),
+        "ACTIVITY" => "活动".into(),
+        "Hide" => "隐藏".into(),
+        "REMOTE" => "远端".into(),
+        "UI BRIDGE" => "UI 桥".into(),
+        "No audit events yet." => "暂无审计事件。".into(),
+        "OVERVIEW" => "概览".into(),
+        "SERVICES" => "服务".into(),
+        "ACCESS" => "访问".into(),
+        "History" => "历史".into(),
+        "Overview" => "概览".into(),
+        "Services" => "服务".into(),
+        "Access" => "访问".into(),
+        "Interfaces" => "接口".into(),
+        "PROVIDES" => "提供接口".into(),
+        "IMPORTS" => "导入接口".into(),
+        "PROVIDE" => "提供".into(),
+        "IMPORT" => "导入".into(),
+        "METHODS" => "方法".into(),
+        "Path" => "路径".into(),
+        "Declared mount" => "声明挂载".into(),
+        "Manifest path" => "清单路径".into(),
+        "Artifact" => "构件".into(),
+        "State schema" => "状态版本".into(),
+        "Priority" => "优先级".into(),
+        "Generation" => "代号".into(),
+        "Active calls" => "活跃调用".into(),
+        "Direct" => "直接授权".into(),
+        "Inherited" => "继承授权".into(),
+        "Effective" => "有效授权".into(),
+        "None" => "无".into(),
+        "RETIRED GENERATIONS" => "已退役代".into(),
+        "No retired generations" => "无已退役代".into(),
+        "No services registered" => "未注册服务".into(),
+        "No methods declared" => "未声明方法".into(),
+        "No interfaces declared" => "未声明接口".into(),
+        "Interface not found in the current manifest." => "当前清单中未找到该接口。".into(),
+        "No description" => "无描述".into(),
+        "No manifest description" => "无清单描述".into(),
+        "optional" => "可选".into(),
+        "Refreshing control snapshot and UI bridge" => "正在刷新控制快照与 UI 桥".into(),
+        _ => text.to_string(),
+    }
+}
+
+fn localize_dynamic(text: &str) -> Option<String> {
+    if let Some(rest) = text.strip_prefix("Control plane unavailable: ") {
+        return Some(format!("控制平面不可用：{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix("Unknown local action: ") {
+        return Some(format!("未知本地操作：{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix("Requested ") {
+        return Some(format!("已请求{}", localize_zh(rest)));
+    }
+    if let Some(rest) = text.strip_prefix("Dispatched ") {
+        if let Some((action, owner)) = rest.split_once(" to ") {
+            return Some(format!("已派发 {action} 至 {owner}"));
+        }
+    }
+    if let Some(rest) = text.strip_prefix("Focused on ") {
+        if let Some((focused, _)) = rest.split_once(':') {
+            return Some(format!("已聚焦{focused}：高亮箭头标注其直接导入与依赖方。"));
+        }
+    }
+    if let Some(rest) = text.strip_prefix('+') {
+        if let Some(number) = rest.strip_suffix(" more plugins") {
+            if number.parse::<usize>().is_ok() {
+                return Some(format!("还有 {number} 个插件"));
+            }
+        }
+    }
+    if let Some(number) = text.strip_suffix(" plugins") {
+        if number.parse::<usize>().is_ok() {
+            return Some(format!("{number} 个插件"));
+        }
+        if let Some((prefix, count)) = number.rsplit_once(" · ") {
+            if count.parse::<usize>().is_ok() {
+                return Some(format!("{prefix} · {count} 个插件"));
+            }
+        }
+    }
+    if let Some(number) = text.strip_suffix(" imports") {
+        if number.parse::<usize>().is_ok() {
+            return Some(format!("{number} 条导入"));
+        }
+    }
+    if let Some(number) = text.strip_suffix(" events") {
+        if number.parse::<usize>().is_ok() {
+            return Some(format!("{number} 条事件"));
+        }
+    }
+    if let Some(number) = text.strip_suffix(" retired") {
+        if number.parse::<usize>().is_ok() {
+            return Some(format!("{number} 个已退役"));
+        }
+    }
+    if let Some(number) = text.strip_prefix("gen ") {
+        if number.parse::<usize>().is_ok() {
+            return Some(format!("第 {number} 代"));
+        }
+    }
+    if let Some(rest) = text.strip_suffix(" · optional") {
+        let translated = localize_zh(rest);
+        if translated != rest {
+            return Some(format!("{translated} · 可选"));
+        }
+        return Some(format!("{rest} · 可选"));
+    }
+    if let Some(rest) = text.strip_prefix("PROVIDE · ") {
+        if let Some(number) = rest.strip_suffix(" methods") {
+            if number.parse::<usize>().is_ok() {
+                return Some(format!("提供 · {number} 个方法"));
+            }
+        }
+    }
+    if let Some(rest) = text.strip_prefix("IMPORT · ") {
+        if let Some(number) = rest.strip_suffix(" methods") {
+            if number.parse::<usize>().is_ok() {
+                return Some(format!("导入 · {number} 个方法"));
+            }
+        }
+    }
+    if let Some(rest) = text.strip_suffix("? This changes the live control plane.") {
+        return Some(format!("{}？此操作会变更实时控制平面。", localize_zh(rest)));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translations_cover_chrome_and_dynamic_labels() {
+        assert_eq!(localize_zh("Refresh"), "刷新");
+        assert_eq!(localize_zh("Open details"), "打开详情");
+        assert_eq!(localize_zh("3 plugins"), "3 个插件");
+        assert_eq!(
+            localize_zh("NativeBackend · 4 plugins"),
+            "NativeBackend · 4 个插件"
+        );
+        assert_eq!(localize_zh("+12 more plugins"), "还有 12 个插件");
+        assert_eq!(localize_zh("PROVIDE · 2 methods"), "提供 · 2 个方法");
+        assert_eq!(
+            localize_zh("IMPORT · 1 methods · optional"),
+            "导入 · 1 个方法 · 可选"
+        );
+        assert_eq!(
+            localize_zh("Reload? This changes the live control plane."),
+            "重载？此操作会变更实时控制平面。"
+        );
+        assert_eq!(localize_zh("plugin-id"), "plugin-id");
+    }
+}

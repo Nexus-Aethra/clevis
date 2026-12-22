@@ -32,6 +32,14 @@ pub(super) fn generation_declared_mount(generation: &Generation) -> Option<Strin
     generation.declared_mount.clone()
 }
 
+fn is_lifecycle_service(plugin_id: &str, path: &str) -> bool {
+    path == format!("/common/initial/{plugin_id}") || path == format!("/common/close/{plugin_id}")
+}
+
+fn is_reserved_lifecycle_namespace(path: &str) -> bool {
+    clevis_rpc::is_lifecycle_namespace(path)
+}
+
 pub(super) fn validate_spec_against_plugins(
     spec: &PluginSpec,
     plugins: &HashMap<String, PluginMeta>,
@@ -64,9 +72,18 @@ pub(super) fn validate_spec_against_plugins(
                 spec.id
             )));
         }
-        if !spec.system && (normalized == "/system" || normalized.starts_with("/system/")) {
+        if is_lifecycle_service(&spec.id, &normalized) {
+            continue;
+        }
+        if is_reserved_lifecycle_namespace(&normalized) {
             return Err(CoreError::Policy(format!(
-                "plugin {} cannot mount system service {normalized}",
+                "plugin {} cannot register lifecycle service {normalized}; lifecycle services are generated from initial/close blocks",
+                spec.id
+            )));
+        }
+        if !spec.system && clevis_rpc::is_protected_shared_path(&normalized) {
+            return Err(CoreError::Policy(format!(
+                "plugin {} cannot register protected shared service {normalized}",
                 spec.id
             )));
         }
@@ -78,15 +95,24 @@ pub(super) fn validate_spec_against_plugins(
                 spec.id
             )));
         };
-        if !spec.system && (normalized == "/system" || normalized.starts_with("/system/")) {
+        if !seen_logical.insert(normalized.clone()) {
             return Err(CoreError::Policy(format!(
-                "plugin {} cannot register system logical service {normalized}",
+                "duplicate logical service path for {}: {service}",
                 spec.id
             )));
         }
-        if !seen_logical.insert(normalized) {
+        if is_lifecycle_service(&spec.id, &normalized) {
+            continue;
+        }
+        if is_reserved_lifecycle_namespace(&normalized) {
             return Err(CoreError::Policy(format!(
-                "duplicate logical service path for {}: {service}",
+                "plugin {} cannot register lifecycle logical service {normalized}",
+                spec.id
+            )));
+        }
+        if !spec.system && clevis_rpc::is_protected_shared_path(&normalized) {
+            return Err(CoreError::Policy(format!(
+                "plugin {} cannot register protected shared logical service {normalized}",
                 spec.id
             )));
         }
@@ -100,20 +126,36 @@ pub(super) fn validate_spec_against_plugins(
         None => None,
     };
     if let Some(mount) = &mount {
-        if spec.system {
-            if mount != "/system" && !mount.starts_with("/system/") {
-                return Err(CoreError::Policy(format!(
-                    "system plugin {} requires a /system mount, got {mount}",
-                    spec.id
-                )));
-            }
-        } else if mount == "/system" || mount.starts_with("/system/") {
+        if is_reserved_lifecycle_namespace(mount) {
             return Err(CoreError::Policy(format!(
-                "ordinary plugin {} cannot mount {mount}",
+                "plugin {} cannot mount reserved lifecycle path {mount}",
                 spec.id
             )));
         }
-    } else if !spec.system && !spec.services.is_empty() {
+        let trusted_mount = mount == "/system"
+            || mount.starts_with("/system/")
+            || mount == "/common"
+            || mount.starts_with("/common/");
+        if spec.system {
+            if !trusted_mount {
+                return Err(CoreError::Policy(format!(
+                    "system/common plugin {} requires a /system or /common mount, got {mount}",
+                    spec.id
+                )));
+            }
+        } else if clevis_rpc::is_protected_shared_path(mount) {
+            return Err(CoreError::Policy(format!(
+                "ordinary plugin {} cannot mount protected shared path {mount}",
+                spec.id
+            )));
+        }
+    } else if !spec.system
+        && spec.services.iter().any(|service| {
+            normalize_path(service)
+                .map(|path| !is_lifecycle_service(&spec.id, &path))
+                .unwrap_or(true)
+        })
+    {
         return Err(CoreError::Policy(format!(
             "plugin {} requires a mount grant for its services",
             spec.id
@@ -121,10 +163,24 @@ pub(super) fn validate_spec_against_plugins(
     }
     for service in &spec.services {
         let normalized = normalize_path(service).unwrap();
+        if is_lifecycle_service(&spec.id, &normalized) {
+            continue;
+        }
+        if is_reserved_lifecycle_namespace(&normalized) {
+            return Err(CoreError::Policy(format!(
+                "plugin {} service uses reserved lifecycle path {normalized}",
+                spec.id
+            )));
+        }
         if spec.system {
-            if normalized != "/system" && !normalized.starts_with("/system/") && normalized != "/" {
+            let shared_service = normalized == "/system"
+                || normalized.starts_with("/system/")
+                || normalized == "/common"
+                || normalized.starts_with("/common/")
+                || normalized == "/";
+            if !shared_service {
                 return Err(CoreError::Policy(format!(
-                    "system plugin {} service outside /system: {normalized}",
+                    "system/common plugin {} service outside /system or /common: {normalized}",
                     spec.id
                 )));
             }
@@ -287,4 +343,51 @@ pub(super) fn state_full_key(plugin_id: &str, key: &[u8]) -> Vec<u8> {
     let mut full = state_prefix(plugin_id);
     full.extend_from_slice(key);
     full
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_namespace_is_reserved_for_system_plugins_except_own_lifecycle() {
+        let plugins = HashMap::new();
+        let snapshot = RegistrySnapshot::default();
+
+        let mut ordinary = PluginSpec::new(
+            "demo",
+            vec![
+                "/demo".into(),
+                "/common/initial/demo".into(),
+                "/common/close/demo".into(),
+            ],
+        );
+        ordinary.mount = Some("/demo".into());
+        assert!(validate_spec_against_plugins(&ordinary, &plugins, &snapshot).is_ok());
+
+        let mut bad_mount = PluginSpec::new("demo", vec!["/common/storage".into()]);
+        bad_mount.mount = Some("/common/storage".into());
+        assert!(validate_spec_against_plugins(&bad_mount, &plugins, &snapshot).is_err());
+
+        let mut foreign_lifecycle = PluginSpec::new("demo", vec!["/common/initial/other".into()]);
+        foreign_lifecycle.mount = Some("/demo".into());
+        assert!(validate_spec_against_plugins(&foreign_lifecycle, &plugins, &snapshot).is_err());
+
+        let mut system = PluginSpec::new("storage", vec!["/common/storage".into()]);
+        system.mount = Some("/common/storage".into());
+        system.system = true;
+        assert!(validate_spec_against_plugins(&system, &plugins, &snapshot).is_ok());
+
+        let mut system_foreign = PluginSpec::new(
+            "storage",
+            vec!["/common/storage".into(), "/common/close/other".into()],
+        );
+        system_foreign.mount = Some("/common/storage".into());
+        system_foreign.system = true;
+        assert!(validate_spec_against_plugins(&system_foreign, &plugins, &snapshot).is_err());
+
+        let mut lifecycle_mount = PluginSpec::new("demo", vec![]);
+        lifecycle_mount.mount = Some("/common/initial/demo".into());
+        assert!(validate_spec_against_plugins(&lifecycle_mount, &plugins, &snapshot).is_err());
+    }
 }

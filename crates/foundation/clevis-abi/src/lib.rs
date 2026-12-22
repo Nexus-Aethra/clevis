@@ -4,7 +4,7 @@ use std::os::raw::c_int;
 /// Exact ABI layout version. The host only loads plugins built for this value.
 pub const ABI_VERSION: u32 = 6;
 /// Host API capability version negotiated through PluginDescriptor::api_min/api_max.
-pub const HOST_API_VERSION: u32 = 6;
+pub const HOST_API_VERSION: u32 = 8;
 pub const PLUGIN_ENTRY_SYMBOL: &[u8] = b"clevis_plugin_entry\0";
 pub const PLUGIN_DESCRIPTOR_SYMBOL: &[u8] = b"clevis_plugin_descriptor\0";
 
@@ -208,6 +208,22 @@ pub struct HostApi {
         response_len: *mut usize,
     ) -> c_int,
     pub stream_cancel: unsafe extern "C" fn(host_ctx: *mut c_void, stream_id: u64) -> c_int,
+    /// Returns the identity that invoked the current plugin call. HostApi v7.
+    pub caller_id: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Returns the effective mount path of the identity that invoked the
+    /// current plugin call, or STATUS_NOT_FOUND when the caller has no mount
+    /// (internal host/CLI identities). HostApi v8.
+    pub caller_mount: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
 }
 
 #[repr(C)]

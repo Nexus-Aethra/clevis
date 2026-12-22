@@ -3,7 +3,8 @@ mod snapshot;
 
 use discovery::{discover_plugins, resolve_cli_path};
 pub(crate) use discovery::{
-    find_single_library, path_for_record, path_records, resolve_plugin_path,
+    find_single_library, is_host_managed_plugin_path, path_for_record, path_records,
+    resolve_plugin_path,
 };
 use snapshot::build_snapshot;
 pub(crate) use snapshot::now_ms;
@@ -24,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const SYSTEM_PLUGIN_REL: &str = "system/nexusdb";
+const SYSTEM_PLUGIN_REL: &str = "sys/nexusdb";
 const RESERVED_PERMISSION_IDS: &[&str] = &["host", "cli", "cli-control"];
 
 pub struct HostSystem {
@@ -291,7 +292,8 @@ impl HostSystem {
             })
             .map(|(plugin_id, _)| plugin_id.clone())
             .collect();
-        let (load_order, pending) = dependency_order(&enabled, &plugins, &manifests)?;
+        let preloaded: HashSet<String> = HashSet::from([system_id.clone()]);
+        let (load_order, pending) = dependency_order(&enabled, &plugins, &manifests, &preloaded)?;
 
         for plugin_id in &load_order {
             let record = plugins
@@ -304,7 +306,7 @@ impl HostSystem {
                 .clone();
             let library = resolve_plugin_path(&config.plugin_dir, &record.library_path);
             let system = record.trust_class == TRUST_SYSTEM;
-            let host_system_source = library.starts_with(config.plugin_dir.join("system"));
+            let host_system_source = is_host_managed_plugin_path(&config.plugin_dir, &library);
             if system {
                 let actual_hash = artifact_hash_hex(&library)
                     .map_err(|e| format!("hash system plugin {plugin_id}: {e}"))?;

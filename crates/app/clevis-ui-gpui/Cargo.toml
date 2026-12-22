@@ -1,0 +1,18 @@
+[package]
+name = "clevis-ui-gpui"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "clevis_ui_gpui"
+path = "src/lib.rs"
+
+[dependencies]
+clevis-rpc = { path = "../../foundation/clevis-rpc" }
+clevis-ui = { path = "../../foundation/clevis-ui" }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["x11", "wayland"] }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+x11rb = "0.13"

@@ -24,6 +24,9 @@ pub fn serve(args: &[String]) -> Result<(), String> {
         return Err(format!("unknown option: {}", leftover[0]));
     }
     let socket = config.control_socket.clone();
+    // Let optional embedded renderer plugins (ui-renderer) attach to this
+    // host's authenticated control socket without a second IPC channel.
+    std::env::set_var("CLEVIS_HOST_CONTROL_SOCKET", socket.as_os_str());
     let mut system = HostSystem::start(config)?;
 
     if socket.exists() {

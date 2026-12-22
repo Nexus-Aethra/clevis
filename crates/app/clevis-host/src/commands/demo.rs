@@ -21,8 +21,8 @@ fn parse_demo_args(args: &[String]) -> Result<DemoConfig, String> {
     let mut config = DemoConfig {
         plugin_a: PathBuf::from("target/release/libclevis_plugin_a.so"),
         plugin_b: PathBuf::from("target/release/libclevis_plugin_b.so"),
-        manifest_a: PathBuf::from("plugins/plugin-a/plugin.clevis"),
-        manifest_b: PathBuf::from("plugins/plugin-b/plugin.clevis"),
+        manifest_a: PathBuf::from("plugins/example/plugin-a/plugin.clevis"),
+        manifest_b: PathBuf::from("plugins/example/plugin-b/plugin.clevis"),
         plugin_a_v2: None,
         iterations: 500,
     };

@@ -369,6 +369,34 @@ provide /demo/a 1 {
     }
 
     #[test]
+    fn generates_lifecycle_initial_and_close_constants() {
+        let manifest = clevis_manifest::Manifest::parse(
+            r#"
+plugin lifecycle-demo 0.1.0
+description Test plugin with lifecycle blocks
+initial {
+  description Initialization hook
+  rpc bootstrap(bytes) -> bytes
+  rpc seed(bytes) -> bytes
+}
+close {
+  description Graceful shutdown hook
+  rpc close(bytes) -> bytes
+}
+"#,
+        )
+        .unwrap();
+        let code = generate_rust(&manifest);
+        assert!(code.contains("pub mod common_initial_lifecycle_demo"));
+        assert!(code.contains("pub const PATH: &str = \"/common/initial/lifecycle-demo\";"));
+        assert!(code.contains("pub const BOOTSTRAP: &str = \"bootstrap\";"));
+        assert!(code.contains("pub const SEED: &str = \"seed\";"));
+        assert!(code.contains("pub mod common_close_lifecycle_demo"));
+        assert!(code.contains("pub const PATH: &str = \"/common/close/lifecycle-demo\";"));
+        assert!(code.contains("pub const CLOSE: &str = \"close\";"));
+    }
+
+    #[test]
     fn generates_async_and_stream_clients() {
         let manifest = clevis_manifest::Manifest::parse(
             r#"

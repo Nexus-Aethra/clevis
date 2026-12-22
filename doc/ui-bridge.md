@@ -1,0 +1,277 @@
+# Clevis UI 组合协议与 ui-bridge
+
+Clevis 的 UI 扩展采用“声明式文档 + 中继桥 + 可替换渲染端”的结构：
+
+- **贡献者插件**把界面写成与渲染技术无关的声明式 UI 文档，发布到 `ui-bridge`；
+- **`ui-bridge` 插件**（挂载在 `/ui/bridge`）只负责校验、按所有者隔离存储、维护快照版本、把动作转发回所属插件；
+- **渲染端**（首版为可选的 Rust GPUI 插件 `ui-renderer`，以 cdylib 形式内嵌在宿主进程中）订阅桥快照，自行决定视觉样式与像素布局，并把用户交互发回桥。
+
+协议不传 HTML/CSS/JavaScript，也不在渲染端执行贡献者提供的代码；因此同一套文档可以同时面向 GPUI、Web、Go 等不同渲染端。
+
+## 1. 角色、命名空间与权限
+
+```text
+contributor plugins                    renderer (GPUI / web / Go ...)
+   /ui/<plugin_id>                         authenticated control socket
+        │  publish / remove                       │  sync / action
+        └──────────────► /ui/bridge ◄────────────┘
+                            │  ui_action
+                            ▼
+                    /ui/<owner> (ui_action method)
+```
+
+- **桥接口**：`ui-bridge` 提供 `/ui/bridge`，方法 `publish`、`remove`、`sync`、`action`，payload 为 JSON。
+- **贡献者约定**：贡献者挂载在 `/ui/<plugin_id>`，并在该挂载点提供 `/ui/<plugin_id>` 接口（至少包含 `ui_action(bytes) -> bytes`）。它还必须在清单中 import `/ui/bridge`。例如：
+
+  ```text
+  plugin ui-demo 0.1.0
+  description Demo plugin contributing a declarative surface
+  mount /ui/ui-demo
+  import /ui/bridge 1 { description UI bridge; rpc publish(bytes) -> bytes; rpc remove(bytes) -> bytes }
+  provide /ui/ui-demo 1 { description ...; rpc ping(bytes) -> bytes; rpc ui_action(bytes) -> bytes }
+  ```
+
+- **授权**：普通插件仍需显式授权，遵循现有路径段边界权限模型：
+  - 每个贡献者需要 `clevis grant <contributor> /ui/bridge`；
+  - `ui-bridge` 需要 `clevis grant ui-bridge /ui` 才能调用贡献者回调（`/ui/<owner>`）；
+  - 渲染端使用已认证控制 socket 的 `cli` 身份，宿主 bootstrap 已内置 `cli -> /ui/bridge` 授权（不落 SQL `grants`）。
+- **为什么是 `/ui/<plugin_id>`**：runtime 要求普通插件的所有 provide 服务落在自身挂载点内；桥的清单 import `/ui` 按段边界覆盖全部贡献者，权限也只需一次授予 `/ui`，同时避免把回调放到任意全局路径。
+- **所有者由调用方身份决定，不由文档字段决定**：`clevis-abi` HostApi v7 新增 `caller_id` 回调，SDK 暴露 `HostContext::caller_id()`。runtime 在同步、异步、流式调用入口压入调用方身份（嵌套调用维护栈），因此 `ui-bridge` 能可靠知道每次 `publish/remove` 的真实调用方；UI 文档中不允许出现 `owner` 字段（反序列化会拒绝未知字段）。创建插件期间的调用回退为插件自身 ID。
+- **角色隔离**：`ui-bridge` 拒绝渲染端身份（`cli` / `host` / `cli-control`）调用 `publish/remove`，拒绝普通插件身份调用 `sync/action`，并拒绝 `ui-bridge` 向自己发布 surface。
+
+## 2. 协议 v1（`crates/foundation/clevis-ui`）
+
+协议是纯 JSON，对应 Rust 类型由 `clevis-ui` crate 提供。所有文档/请求/响应都拒绝未知字段，便于尽早发现拼写与越权字段。
+
+### 2.1 Surface 文档
+
+```json
+{
+  "protocol": 1,
+  "surface_id": "demo.panel",
+  "title": "UI Demo",
+  "window": "main",
+  "slot": "right",
+  "order": 10,
+  "root": {
+    "type": "panel",
+    "id": "ui-demo.root",
+    "title": "UI Demo",
+    "tone": "neutral",
+    "grow": true,
+    "children": [
+      {
+        "type": "column",
+        "id": "ui-demo.body",
+        "gap": 2,
+        "children": [
+          { "type": "text", "id": "ui-demo.hint", "text": "Hello from a plugin", "style": "muted" },
+          {
+            "type": "row",
+            "id": "ui-demo.actions",
+            "gap": 2,
+            "children": [
+              { "type": "button", "id": "ui-demo.increment", "label": "Increment", "action": "increment", "tone": "info" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- `protocol`：必须为 `1`；
+- `surface_id`：贡献者命名空间内的稳定 ID（同一 `owner + surface_id` 覆盖旧文档）；
+- `window`：默认 `main`；GPUI 首版渲染 `main`，桥本身转发所有窗口；
+- `slot`：`top | left | center | right | bottom`（默认 `center`）；
+- `order`：同 slot 内的排序权重（升序，随后按 owner、surface_id 稳定排序）；
+- `root`：节点树。节点 `id` 在单份文档内唯一。
+
+节点类型（`type`）：
+
+| type | 字段 | 说明 |
+| --- | --- | --- |
+| `panel` | `id, title?, tone?, grow?, children[]` | 无边框容器，以微弱背景层级与留白分组，可带轻量标题与语义 tone；`grow: true` 在纵向布局中撑满剩余空间 |
+| `row` / `column` | `id, gap?, children[]` | 弹性横向/纵向布局；`gap` 为 0..=12 的间距单位（渲染端 1 单位 = 4px，默认 0） |
+| `grid` | `id, columns?, children[]` | 等宽网格；`columns` 为 1..=4，默认 2；子节点按行优先排列 |
+| `text` | `id, text, style?` | `style`: `body`（默认）/`muted`/`strong`/`small`/`mono`/`heading`/`label`；`label` 为小号大写分节标签 |
+| `badge` | `id, text, tone?` | 小标签，`tone`: `neutral`/`info`/`success`/`warning`/`danger` |
+| `key_value` | `id, label, value, tone?` | 键值行；渲染端通常以上下结构展示 label 与 value |
+| `button` | `id, label, action, payload?, tone?, selected?, disabled?, compact?` | 交互按钮，`action` 为稳定的动作名；`compact: true` 使用更紧凑的工具栏/面包屑样式（默认 false） |
+| `list_item` | `id, title, subtitle?, badge?, badge_tone?, icon?, action, payload?, selected?, disabled?, depth?` | 列表/导航行：标题、可选副标题与尾部 badge；`icon` 为可选语义图标 `folder` / `folder_open`（用于文件夹式树行）；`depth` 为可选 0..=8 嵌套层级提示（用于树形缩进）；点击触发 `action` |
+| `graph` | `id, nodes[], edges[]` | 渲染端自动布局的有向依赖图；每个节点含 `id,label,subtitle?,badge?,badge_tone?,action,payload?,selected?,disabled?`，每条边含 `from,to,label?`（`from` 依赖 / 导入 `to`，渲染端以箭头指向 `to`）；不携带像素坐标或颜色，根节点由节点与边组合表达（本地管理图以 Clevis Host 为根） |
+| `divider` | `id` | 分隔线 |
+| `spacer` | `id, size?, grow?` | 固定间距（1..=12 单位）或 `grow: true` 弹性占位 |
+
+样式只使用语义 token（tone/text style），不携带颜色、像素坐标或脚本。首版协议不包含文本输入控件；贡献者可通过按钮、状态 badge 与列表/详情展示完成控制面板类界面。
+
+### 2.2 校验与限制
+
+- 文档请求 payload ≤ `MAX_RENDERER_REQUEST_BYTES`（384 KiB），单文档 ≤ `MAX_CONTRIBUTION_BYTES`（256 KiB）；
+- 节点数 ≤ 1024，嵌套深度 ≤ 24，总文本 ≤ 64 KiB，单个文本/按钮/标题长度受限，控制字符（除 text 中的换行/制表）被拒绝；
+- `list_item` 限制：`title` ≤ 120 bytes、`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`depth` 必须为 0..=8；`icon` 仅接受 `folder` / `folder_open`；`grid.columns` 必须为 1..=4；`row/column.gap` 必须为 0..=12；`spacer.size` 必须为 1..=12；
+- `graph` 限制：`nodes` ≤ 64、`edges` ≤ 128；graph 节点 ID 在整份文档内唯一，`label` 必填且 ≤ 120 bytes，`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`action` 合法；`edges` 的 `from/to` 必须引用已存在节点且禁止自环，`label` ≤ 120 bytes；
+- 按钮与 `list_item` 的 `payload` JSON ≤ 16 KiB；动作名与 node/surface/owner/window 使用受限字符集（字母数字与 `._-`）；
+- 最多保存 `MAX_SURFACES = 128` 个 surface；重复 `(owner, surface_id)` 为更新；
+- 未知 type/字段、重复节点 id、非法动作名都会导致 `BAD_REQUEST`。
+
+### 2.3 组合与渲染规则
+
+- 桥按 `window, slot rank, order, owner, surface_id` 规范化排序后返回快照；渲染端可以再次按 slot 分组，但不得改变同 slot 内的确定性顺序；
+- 同一窗口中多个贡献者按 slot 组合。GPUI 首版的布局规则：
+  - `top` / `bottom`：全宽条带，多个 surface 纵向堆叠；
+  - 中间行：`left`（272px 可滚动侧栏）、`center`（自适应主区域）、`right`（340px 可滚动侧栏），三栏之间 12px 间距、窗口外缘 16px padding；
+  - 每个 slot 内按 `order` 纵向堆叠；`panel.grow` 在所在列中撑满剩余高度，配合 `spacer.grow` 可把脚注压到底部；
+  - 每个远端 surface 顶端显示归属标记：小圆点 + `REMOTE` + owner、等宽的 `surface_id` 与 `seq` 胶囊；本地管理面板不显示该标记；
+  - `list_item.depth` 仅作为缩进层级提示（GPUI 每级缩进 18px），不携带像素坐标或路径连接符；`list_item.icon` 只表达语义图标（`folder` / `folder_open`，GPUI 渲染为文件夹与展开/进入控件）；文件夹层级、当前层级、面包屑与节点集合由界面贡献者或渲染端自行决定；
+  - `graph` 的布局完全由渲染端决定：GPUI 按依赖关系自上而下分层（根在上、依赖方在上、被依赖的提供方在下），有向边带箭头与导入路径标签；同层相邻节点的循环依赖用带垂直偏移的水平箭头直连（`▸` / `◂`），其他循环依赖节点共处一行并把边绕到该行下方（`▴`）；节点卡片可点击并进入可交互元素快照，文档不传像素坐标或配色；
+- 视觉基线（GPUI 首版）：Inter / Inter Display 字体、DejaVu Sans Mono 等宽字体；纯色背景主题：`black`（默认，背景精确 `#000000`）与 `white`（背景精确 `#ffffff`，使用独立亮色调色板）；面板、按钮、badge 与列表项均不加描边，依靠留白、圆角与极弱背景层级区分层次；低饱和蓝紫 accent 与柔和的语义色 tinted 按钮；面板标题为轻量小号文字（无下划线与色条）；badge 为无边框轻胶囊；`list_item` 以状态圆点、标题/副标题和尾部 badge 呈现，选中项用 accent 浅色背景高亮；顶栏为无卡片外框的轻量标题行；
+- 渲染端决定具体视觉主题，只要满足协议语义即可替换为 Web/Go 等实现；
+- `title` 与 Panel title 仅用于展示；未知 `window` 的 surface 会保留在桥快照中，由对应渲染端决定是否显示。
+
+## 3. 桥 API（`/ui/bridge`）
+
+所有请求/响应结构见 `clevis_ui::api`。payload 均为 JSON 字节。
+
+| 方法 | 请求 | 响应 | 调用方 |
+| --- | --- | --- | --- |
+| `publish` | `PublishRequest { contribution, instance_token? }` | `PublishResponse { owner, surface_id, seq }` | 贡献者插件 |
+| `remove` | `RemoveRequest { surface_id, instance_token? }` | `RemoveResponse { removed, seq }` | 贡献者插件 |
+| `sync` | `SyncRequest { bridge_id?, since_seq? }` | `SyncResponse { protocol, bridge_id, seq, changed, surfaces }` | 渲染端 |
+| `action` | `ActionRequest { bridge_id, owner, surface_id, seq, node_id, action, value? }` | `ActionResponse { ok, seq, result? }` | 渲染端 |
+
+- `publish`：owner 固定为调用方身份；已存在且文档内容完全相同时不改版本；否则 `seq` 自增并更新。返回的 `seq` 是桥全局版本号，快照中每个 surface 带自己的 `seq`（该 surface 最后一次变更时的桥版本）。可选的 `instance_token` 用于标识发布它的插件实例：热重载时新 generation 用新 token 重发同一文档会替换存储的 token 但不改版本；旧 generation 延迟执行的 `remove` 因 token 不匹配会被忽略，避免误删新 surface。贡献者应始终为每个实例使用唯一 token；若省略 token，多代均以 `None` 发布/删除，将失去 reload 竞态保护。
+- `remove`：只删除调用方自己的 `(owner, surface_id)` 且 `instance_token` 匹配的 surface；不存在或 token 不匹配时返回 `removed: false`。
+- `sync`：渲染端首次以 `{}` 同步，之后带上次 `bridge_id` 与 `seq` 游标：
+  - `bridge_id` 一致且 `since_seq == 当前 seq`：`changed: false`，`surfaces` 为空；
+  - 首次、游标落后或 `bridge_id` 变化（桥重载/重启）：`changed: true`，返回完整排序快照。
+  订阅语义即“attach + 增量游标轮询”；当前通过宿主控制 socket 的普通请求实现，渲染端以约 150ms 间隔轮询，避免阻塞宿主单线程控制循环。未来可在不改变消息结构的前提下改用长连接推送。
+- `action`：桥先校验 `bridge_id`、`owner + surface_id` 存在且 `seq` 未过期，再在已存储文档中查找到对应 `button`、`list_item` 或 `graph` 节点，确认 `action` 与文档声明一致；随后调用：
+
+  ```text
+  invoke("/ui/<owner>", "ui_action", json(ActionCallbackRequest))
+  ```
+
+  `ActionCallbackRequest { surface_id, seq, node_id, action, payload?, value? }`，
+  `payload` 为按钮上的静态 JSON，`value` 为渲染端附带的动态值（首版按钮可不传）。
+  贡献者返回 `ActionCallbackResponse { result?, updated? }`：
+  - `result` 原样返回给渲染端；
+  - `updated` 必须是同一 `surface_id` 的合法文档，桥校验后原子替换并递增版本；若贡献者只需返回结果，可省略 `updated`；
+  - 回调内不要再次调用 `ui-bridge`（桥 `concurrency 1`，会阻塞）；需要刷新界面时直接返回 `updated`。若在回调外更新，贡献者可随时再次 `publish`。
+- 错误码：`BAD_REQUEST`、`LIMIT_EXCEEDED`、`PERMISSION_DENIED`、`STALE_BRIDGE`、`STALE_SURFACE`、`INVALID_ACTION`、`ACTION_UNAVAILABLE`、`BAD_RESPONSE`、`INVALID_RESPONSE`。
+
+## 4. 可选内嵌 GPUI 渲染插件（`ui-renderer` → `/ui/render/r-gpui`）
+
+- 位置、命名空间与打包：`crates/app/clevis-ui-gpui` 提供 GPUI 渲染库（`clevis_ui_gpui`，使用 `gpui`/`gpui_platform` 0.3）；`plugins/ui/ui-renderer` 将其打包为可选 cdylib 插件 `libclevis_ui_renderer.so`（插件 ID 仍为 `ui-renderer`）。**渲染端服务统一使用 `/ui/render/<renderer-id>` 命名空间**，GPUI 渲染器挂载并提供 `/ui/render/r-gpui`，未来的 Web/Go/其他框架渲染器可并列使用 `/ui/render/r-web` 等路径。宿主二进制本身不链接 GPUI；把 `ui-renderer` 放进 `plugin_dir` 时由宿主加载并打开窗口，不放或禁用该插件时宿主保持无头运行。
+- 启动与生命周期：插件 `new()` 在独立线程中初始化 GPUI 应用并打开 1400×880 窗口；`plugin reload ui-renderer` 会停止旧窗口并重建，`plugin unload` 会退出 UI 线程与后台 worker，宿主继续运行。无 `DISPLAY`/`WAYLAND_DISPLAY` 时插件不启动窗口，`info` 返回原因，宿主不受影响。
+- 控制连接与权限：宿主 `serve` 启动时通过内部环境变量 `CLEVIS_HOST_CONTROL_SOCKET` 告知插件控制 socket 路径；插件内 worker 仍以 `cli` 身份连接已认证控制 socket（token 从 `<socket>.token` 读取），因此管理动作、远端动作与权限模型与独立渲染端一致。bootstrap 已授予 `cli` 访问 `/ui/bridge` 与聚合路径 `/ui/render`（按段边界覆盖 `/ui/render/*` 下所有渲染端服务）。
+- 主题：插件配置或环境变量选择纯色主题，默认 `black`（背景精确 `#000000`）；`clevis config set ui-renderer --json '{"theme":"white"}'` 或启动宿主时设置 `CLEVIS_UI_THEME=white` 可切换纯白（`#ffffff`）独立亮色调色板。
+- 自截屏、信息与交互接口（`/ui/render/r-gpui`）：
+  - `screenshot`：payload `{"out":"/path/file.png"}`，通过 X11 读取当前进程的 GPUI 窗口并写出 PNG，返回 `{ok,path,width,height,bytes}`；当前仅支持 X11（Xvfb 或 XWayland 下窗口运行于 X11 时），原生 Wayland 返回明确错误。
+  - `info`：返回 pid、主题、控制 socket、UI 线程是否运行、窗口尺寸（X11 下附带 `x11: true`、`width`、`height`）与当前 `element_count`；未启动时附带 `start_error`。
+  - `elements`：payload `{}`，返回当前可交互元素快照 `{ok,count,elements}`。元素来自本地管理面板的可见节点与 `window: "main"` 的远端 surface，包含 `button`、`list_item` 与 `graph` 节点（`kind: "graph_node"`）：
+    - 字段：`id`（稳定元素 ID）、`node_id`、`kind`、`label`、可选 `subtitle`、`action`、可选 `payload`、`selected`、`disabled`、`origin`（`local` / `remote`）、可选 `owner`/`surface_id`/`seq`、`slot`、`order`、可选 `depth`；
+    - ID 规则：本地元素为 `local:<node_id>`，远端元素为 `remote:<owner>/<surface_id>:<node_id>`（例如 `local:admin.folder.item._ui`、`local:admin.folder.up`、`local:admin.folder.crumb._ui`、`local:admin.map.host`、`local:admin.map.node.ui-demo`、`local:admin.map.zoom_in`、`local:admin.inspector.action`、`remote:ui-demo/demo.panel:ui-demo.increment`）；
+    - 排序：先按 slot（`top/left/center/right/bottom`）的渲染顺序，再按 `order`、`origin`、`id` 稳定排序；`disabled: true` 的元素仍会列出，但点击会被拒绝；
+    - 元素快照随快照刷新、bridge 同步、文件夹导航、插件聚焦/详情分页、接口详情、缩放状态、Activity 显隐、本地动作与远端 surface 更新同步刷新。
+  - `click`：payload `{"id":"<元素 ID>"}`，按当前元素快照解析并复用 UI 自身的动作分发：本地元素走本地管理动作（权限与按钮点击完全一致），远端元素走 `/ui/bridge action`（附带所属 `owner`、`surface_id` 与 `seq`）。成功返回 `{ok,clicked}`；元素不存在/已过期、`disabled` 或 2 秒内未响应返回 `CLICK_FAILED`，请求格式错误返回 `BAD_REQUEST`，UI 未启动或窗口线程已停止返回 `UNAVAILABLE`。点击会等待 UI 完成一次重绘并额外留出约 20ms 渲染间隔再返回，便于随后立即调用 `screenshot` 获取更新后的画面；每次调用只点击一个元素，不按截图坐标模拟点击。
+  - 接口由宿主插件直接提供，现有 `clevis call` 即可调用，无需额外 IPC 或 CLI 子命令：
+
+    ```bash
+    clevis call /ui/render/r-gpui info --socket .clevis-ui/control.sock
+    clevis call /ui/render/r-gpui screenshot --socket .clevis-ui/control.sock \
+      --payload '{"out":"/tmp/clevis-ui.png"}'
+    clevis call /ui/render/r-gpui elements --socket .clevis-ui/control.sock --payload '{}'
+    clevis call /ui/render/r-gpui click --socket .clevis-ui/control.sock \
+      --payload '{"id":"local:admin.detail.tab.interfaces"}'
+    ```
+
+    宿主会把插件响应包装为包含 `payload` 字符串的外层 JSON，自动化脚本需先取外层 `payload` 再解析内层响应。
+- 后台 worker 线程：
+  - 约 1.2s 轮询控制面 `snapshot.current` 与 `audit.list`；
+  - 约 150ms 轮询 `/ui/bridge sync`（出错退避到约 900ms），仅在快照变化时通知界面重绘；
+  - 所有控制面操作异步执行，UI 线程不阻塞在 socket RPC 上。
+- 界面组合：
+  - **本地内置管理面板**（renderer 作为可信本地身份）：通过同一套 `UiNode` 模型渲染 `clevis.status`（top，`order` 0）、`clevis.plugins`（left，`order` 0）、`clevis.map`（center，`order` 0，未打开详情时）、`clevis.detail`（center，`order` 0，打开详情时）、`clevis.inspector`（right，`order` 0，聚焦或选中插件时）与 `clevis.audit`（right，`order` 100）。顶栏精简为 `Clevis` / `CONTROL PLANE`、连接状态、`Refresh`（Activity 隐藏时追加 `Show activity`；仅 UI bridge 出错时显示 `UI bridge unavailable`）；backend 与插件计数固定在左栏底部。
+  - 左栏 `LIBRARY` 根据插件 `path` 构建文件夹层级并**只显示当前层级的直接子文件夹与插件**；根层显示 `system` / `ui` 等顶层文件夹。文件夹行只显示文件夹图标、名称与子树插件计数（不使用展开三角），点击通过 `admin.folder.open`（payload `{"path":"/ui"}`）进入下一级。进入文件夹后顶部显示紧凑面包屑（`Up` / `root` / 各段路径，段间用 `›` 分隔，当前层级选中；`Up`、`root` 与各级按钮均触发 `admin.folder.open`），支持长路径逐级上下切换；当前文件夹在快照更新后不存在时自动回退到最近存在的祖先目录。插件叶节点点击触发 `admin.focus`：不直接打开详情页，而是定位、居中放大（125%）并高亮该插件节点，同时把右栏切换为 Inspector 简介。
+  - 中栏为初始有向依赖图与插件多级页面：未打开详情时渲染 `clevis.map`，由快照中的插件及清单 import/provide 关系实时生成带根节点的 `UiNode::Graph`。顶部 `Clevis Host` 根节点（`admin.map.host`，badge `root`，点击触发 `admin.refresh`）沿有向边可达所有插件；插件节点（`admin.map.node.<id>`，点击触发 `admin.inspect`）显示插件名、路径与状态；边从依赖方指向被依赖的提供方（同层相邻节点的循环依赖用带偏移的水平箭头直连，其他循环边在该行下方绕行），标签为声明导入路径。图头部提供缩放控件 `−` / 百分比 badge / `+` / `Reset`（`admin.map.zoom_out` / `admin.map.zoom_in` / `admin.map.zoom_reset`，动作 `admin.graph.zoom_out|zoom_in|zoom_reset`，范围 75%–200%，默认 100%）；图视口 688×400，支持滚轮/捏合缩放（围绕视口中心）与左键拖拽平移；聚焦插件时该节点及相连边、路径标签高亮加粗，无关节点与边变暗，图例说明聚焦对象。点击图节点触发 `admin.inspect`：保留当前缩放/平移，只聚焦高亮并在右栏显示 Inspector 简介。图随插件加载、禁用、重载、授权与路径变化后的快照动态重建。
+  - 右栏 `clevis.inspector`（order 0）是动态简介栏：对当前聚焦或选中的插件显示 `INSPECTOR` 标题、版本、插件名、状态、描述、Path、Generation 与动作按钮。未打开详情时按钮为 `Open details`（`admin.open_detail`），点击后中栏切换为 `clevis.detail` 完整详情页；详情打开时按钮变为 `Back to graph`（`admin.deselect`）。完整详情页顶部保留 `Back to map`（`admin.deselect`），展示版本、状态、`trust_class`、generation、retired 数量、描述与 Reload / Rollback / Disable（或 Enable）/ Unload（危险动作先进入确认层）；五个页签 `Overview` / `Services` / `Access` / `Interfaces` / `History` 通过 `admin.page`（payload `{"page":"overview|services|access|interfaces|history"}`）切换，默认 `Overview`。`Interfaces` 页先列出 provide/import 列表，点击条目（`admin.interface.open`，payload `{"path":"..."}`）进入二级接口详情页展示版本、optional 标记、描述与方法签名，通过 `admin.interface.back` 返回列表；切换插件或页签会重置到默认页面并清空接口详情。
+  - 右栏本地 Activity 展示最近审计事件，通过 `admin.activity.toggle` 支持隐藏/恢复；隐藏时移除 `clevis.audit` surface，顶栏出现 `Show activity`。**远端 surface** 来自 `ui-bridge` 快照，按 slot 与本地管理面板组合；同一 slot 内按 `order`、`owner`、`surface_id` 排序。right slot 中 `ui-demo`（`order` 10）排在本地 Activity（`order` 100）之前；top slot 中远端 `order` 0 的 surface 与本地顶栏同级，按 owner 排序。远端按钮只能把 `action` 发回桥到所属插件，不能触发宿主控制面操作（避免任意插件借 UI 提权）。
+  - 本地管理动作直接调用控制面方法（`plugin.reload` 等）；远端动作走 `/ui/bridge action`。
+  - 可交互性说明：UI 中所有 `button`、`list_item` 与 `graph` 节点都是可发现的交互元素（graph 节点 kind 为 `graph_node`），既可由 GPUI 渲染为真实点击区域，也由 `/ui/render/r-gpui elements` / `click` 暴露稳定 ID 给后续 Agent 调用；动作名与 payload 是界面文档的一部分，不依赖像素坐标。
+- 演示插件 `plugins/ui/ui-demo` 挂载在 `/ui/ui-demo`，向 right slot 发布一个可交互的 `demo.panel`：显示 Clicks、Bridge 状态，按钮 Increment/Reset 通过 `ui_action` 返回更新后的文档。
+
+### 4.1 多渲染端命名空间、动态载入与 Bridge 规则
+
+- **命名空间约定**：`/ui/bridge` 是唯一的组合桥服务（由 `ui-bridge` 插件提供）；渲染端插件统一挂载并提供 `/ui/render/<renderer-id>`（GPUI 为 `/ui/render/r-gpui`，未来可并列 `/ui/render/r-web`、`/ui/render/r-go` 等）；表面贡献者继续使用 `/ui/<plugin_id>` 挂载点与 `ui_action` 回调。渲染端插件只提供渲染/交互服务，不向桥 `publish` surface。
+- **角色与多渲染端规则**：`ui-bridge` 的 `publish` / `remove` 只接受非渲染端身份，owner 由 `HostApi.caller_id` 决定；`sync` / `action` 只接受渲染端身份（当前为 `cli` / `host` / `cli-control`，内嵌渲染插件通过已认证控制 socket 以 `cli` 身份连接）。桥固定 `concurrency 1`，不保存渲染端注册表；任意多个渲染端可以各自持有 `bridge_id` + `seq` 游标并独立 `sync` 同一份规范化快照、独立提交 `action`，互不干扰。
+- **动态 UI 载入**：一方面，宿主按 `plugin_dir` 动态加载/重载/卸载可选渲染插件（`plugin reload ui-renderer`、`plugin unload ui-renderer`），窗口与后台 worker 随插件生命周期创建/销毁；桥内存中的 surface 不随渲染端卸载而删除，重新加载的渲染端以 `sync {}` 首次全量同步恢复。另一方面，贡献者运行中可随时 `publish` / `remove`，桥递增 `seq`；渲染端约 150ms 轮询 `sync(bridge_id, seq)`，仅在快照变化时替换本地 surface。`ui-bridge` reload/重启后 `bridge_id` 变化，下一次同步自动全量重建。
+- **当前边界**：桥尚未实现显式渲染端注册/能力协商与按渲染框架过滤 surface 的规则；`/ui/render/*` 目前是服务命名空间约定，所有渲染端消费同一份全量快照并自行按 `window` / `slot` 组合。未来若第三方（Process/Wasm）渲染器插件不以 `cli` 控制客户端身份接入，需要扩展渲染端身份/授权与注册规则。
+
+### 4.2 语言与字体回退（i18n）
+
+- **UI chrome 本地化**：`clevis-ui-gpui::i18n` 是渲染端唯一的本地化入口。语言优先级为 `CLEVIS_UI_LANG`（`en`、`en-*`、`zh`、`zh-*` 或 `auto`）> `LC_ALL` / `LC_MESSAGES` / `LANG` 的 `zh*` 判定 > 英文默认。简体中文下翻译顶栏、文件夹导航、依赖图标题/图例、Inspector、详情页签与固定标签、按钮、Activity 与动态计数/模板（如 `3 个插件`、`还有 12 个插件`、`提供 · 2 个方法`、确认提示等）。
+- **稳定契约**：本地化只改变展示文本，不改变节点 `id`、`action`、payload、surface/node 结构与 `/ui/render/r-gpui elements|click` 的 ID 规则；因此已有自动化与 Agent 交互不随语言切换失效。文档中的截图使用 `CLEVIS_UI_LANG=en` 采集，保持英文界面说明一致。
+- **数据与 chrome 分离**：插件清单的 `description`、接口描述、插件 ID、路径、审计 detail 以及远端 contributor surface 的文本属于插件/数据内容，按原样展示、不做隐式机器翻译；只有精确命中的 UI chrome 标签与模板会被本地化。需要多语描述的插件可在后续 manifest 扩展中显式提供 localized description。
+- **CJK 字体回退**：GPUI 的 Linux 默认 fallback 栈不包含 CJK 字体。渲染端在 `render.rs` 通过扩展 trait `FontStackExt` 为所有 `UI_FONT` / `DISPLAY_FONT` / `MONO_FONT` 文本设置 `Font.fallbacks`：`Noto Sans CJK SC`、`Noto Sans CJK TC`、`Noto Sans CJK JP`、`Noto Sans SC`、`WenQuanYi Zen Hei`、`Droid Sans Fallback`、`DejaVu Sans`、`Arial Unicode MS`。这样界面翻译文本与中文插件描述都能正常渲染，不出现缺字方框，也不会覆盖拉丁主字体与字重继承。
+- **验收**：Xvfb 下分别以 `CLEVIS_UI_LANG=en` 运行英文断言测试、以 `CLEVIS_UI_LANG=zh` 检查元素标签（`打开详情` / `刷新` / `重置`）与截图（`doc/assets/ui-gpui-zh.png`），确认中文 glyph 正常且布局不溢出。
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）初始页面：精简顶栏，左栏根文件夹 system/ui（文件夹图标无三角），中栏为以 Clevis Host 为根的有向 DEPENDENCY GRAPH 与 100% 缩放工具栏，节点路径显示 /ui/render/r-gpui，右侧为远端 ui-demo surface 与本地 Activity](assets/ui-gpui.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：进入 ui 文件夹后的下一级视图，紧凑面包屑 Up / root › ui，列表显示 render 子文件夹与 ui-bridge、ui-demo](assets/ui-gpui-folder.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：点击插件 ui-demo 后图放大到 125% 并聚焦高亮节点与关系线（/ui、/ui/bridge），右栏动态出现 INSPECTOR 简介与 Open details 按钮](assets/ui-gpui-focus.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：点击 Inspector 的 Open details 后中栏进入完整插件详情页，Inspector 按钮变为 Back to graph](assets/ui-gpui-detail.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：plugin-b 发布到 top slot、ui-demo 发布到 right slot，与有向依赖图和根文件夹列表同屏组合](assets/ui-gpui-composed.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：插件详情 Interfaces 分页，展示 provide 与 import 接口及方法数量](assets/ui-gpui-interfaces.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：接口详情二级页面，展示接口版本、描述、方法签名与 Back to interfaces 返回按钮](assets/ui-gpui-interface-detail.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：在插件详情隐藏本地 Activity 后顶栏出现 Show activity，右栏保留远端 ui-demo surface](assets/ui-gpui-activity-hidden.png)
+
+![GPUI 渲染端（内嵌 ui-renderer 插件，纯白主题）：纯色 #ffffff 背景与独立亮色调色板，根文件夹列表与带缩放工具栏的有向依赖图](assets/ui-gpui-white.png)
+
+![GPUI 渲染端（中文界面，CLEVIS_UI_LANG=zh / zh 系统 locale）：顶栏、文件夹导航、依赖图、Inspector、Activity 与动态计数均本地化为简体中文，CJK 字体通过 fallback 栈正常渲染](assets/ui-gpui-zh.png)
+
+## 5. 运行与验证
+
+```bash
+# 首次构建（需要 Rust 1.100.1；Linux 链接 GPUI 需要 libxkbcommon-x11 开发库）
+cargo build --release --workspace
+
+# 自动化端到端：发布、角色隔离、动作回调、多贡献者组合、清理、卸载
+./scripts/verify-ui.sh
+
+# 启动宿主（加载可选 ui-renderer 插件）+ 授权 + reload ui-demo + 打开内嵌 GPUI 窗口
+./scripts/demo-ui.sh
+```
+
+手工控制面调用示例（宿主已配置 grant）：
+
+```bash
+clevis call /ui/bridge sync --as cli --socket .clevis-ui/control.sock --payload '{}'
+clevis call /ui/bridge action --as cli --socket .clevis-ui/control.sock --payload \
+  '{"bridge_id":"<id>","owner":"ui-demo","surface_id":"demo.panel","seq":1,"node_id":"ui-demo.increment","action":"increment"}'
+clevis plugin unload ui-demo --force --socket .clevis-ui/control.sock
+# 内嵌渲染插件自截屏（仅 X11/Xvfb 可用）
+clevis call /ui/render/r-gpui screenshot --socket .clevis-ui/control.sock --payload '{"out":"/tmp/clevis-ui.png"}'
+# 列出可交互元素并按稳定 ID 点击
+clevis call /ui/render/r-gpui elements --socket .clevis-ui/control.sock --payload '{}'
+clevis call /ui/render/r-gpui click --socket .clevis-ui/control.sock \
+  --payload '{"id":"local:admin.detail.tab.interfaces"}'
+```
+
+## 6. 生命周期与已知边界
+
+- `ui-bridge` 的 surface 表仅存在于 bridge 插件内存中：桥 reload/重启后贡献者需要重新 `publish`（`ui-demo` 在 `new()` 中尝试发布；授权后 reload 即可生效）；
+- 当前没有自动的“插件卸载时通知桥”钩子：贡献者应在 `deactivate()` 中携带自己的 `instance_token` `remove` surface（`ui-demo` 已实现，`verify-ui.sh` 覆盖普通卸载与 reload 竞态）；未实现的贡献者可能在卸载后留下旧 surface，需重新发布或由算子清理；
+- `ui-bridge` 固定 `concurrency 1` 以保证跨实例状态一致；不支持回调内重入 `ui-bridge`；
+- 协议 v1 无文本输入、无自定义颜色/像素布局、无覆盖层/isolation 沙箱；渲染端对每个远端 surface 做归属标记与尺寸/滚动限制；`list_item.depth` 只表达层级提示，`list_item.icon` 只表达 `folder` / `folder_open` 语义（GPUI 文件夹行只画文件夹图标，不画展开三角），文件夹层级构建、当前层级、面包屑与聚焦缩放属于渲染端/贡献者行为；`graph` 节点与边只表达有向语义拓扑，根节点选择、布局、箭头/绕线、缩放平移与配色由渲染端/贡献者决定；
+- 渲染端路径命名空间 `/ui/render/*` 目前作为约定与 bootstrap 授权边界存在，桥尚不维护渲染端注册/能力表；多个渲染端可共享桥快照，但显式身份/注册需要后续扩展（见 4.1）；
+- 交互接口面向后续 Agent：`elements` 给出稳定 ID、动作名、payload、选中/禁用状态与来源（包含 `button`、`list_item` 与 `graph_node`），`click` 通过 ID 触发同一套受权限约束的动作分发；ID 过期、元素被禁用或界面已变化时会拒绝点击，调用方应重新 `elements` 后再点击；单次 `click` 只触发一个元素且不保证动作的异步业务完成（例如远端桥回调需随后再 `sync` 或等下一帧）；
+- `ui-renderer`（挂载 `/ui/render/r-gpui`）当前作为 NativeBackend 插件与宿主内嵌同进程运行，属于可信本地组件；后续可迁移到插件隔离环境（Process/Wasm）而不改变 `/ui/render/r-gpui` 接口、交互元素 ID 规则与 `clevis call` 调用方式；原生 Wayland 窗口暂不支持自截屏；
+- NativeBackend 仍将插件视为可信原生代码；UI 文档边界的安全意义在于阻止远程页面脚本注入、跨插件伪造动作和借 UI 触发宿主特权操作，而不是替代插件隔离（Process/Wasm 仍属于 Stage 3）。

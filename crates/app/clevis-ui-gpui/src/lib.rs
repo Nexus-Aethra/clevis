@@ -1,0 +1,145 @@
+mod admin;
+mod app;
+mod control;
+mod graph;
+mod i18n;
+mod interaction;
+mod model;
+mod render;
+mod screenshot;
+mod worker;
+
+pub use interaction::InteractiveElement;
+pub use render::Theme;
+pub use screenshot::{capture_window, window_geometry, Capture};
+
+use app::ClevisUi;
+use control::ControlClient;
+use gpui::{px, size, App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions};
+use interaction::{ClickCommand, InteractionState, SharedInteraction};
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+pub struct UiHandle {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    interaction: SharedInteraction,
+}
+
+impl UiHandle {
+    pub fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .map(|thread| !thread.is_finished())
+            .unwrap_or(false)
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    pub fn elements(&self) -> Vec<InteractiveElement> {
+        self.interaction
+            .lock()
+            .map(|state| state.elements.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn click(&self, id: &str) -> Result<InteractiveElement, String> {
+        let (element, receiver) = {
+            let mut state = self
+                .interaction
+                .lock()
+                .map_err(|_| "interaction state poisoned".to_string())?;
+            let element = state
+                .elements
+                .iter()
+                .find(|element| element.id == id)
+                .cloned()
+                .ok_or_else(|| format!("unknown interactive element: {id}"))?;
+            if element.disabled {
+                return Err(format!("interactive element is disabled: {id}"));
+            }
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            state.pending_clicks.push(ClickCommand {
+                id: id.to_string(),
+                respond: sender,
+            });
+            (element, receiver)
+        };
+        match receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(Ok(())) => Ok(element),
+            Ok(Err(error)) => Err(error),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(format!("timed out waiting for UI thread to click {id}"))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("UI thread is not running".to_string())
+            }
+        }
+    }
+}
+
+impl Drop for UiHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub fn spawn_ui(socket: PathBuf, token: Option<String>, theme: Theme) -> Result<UiHandle, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let interaction = Arc::new(Mutex::new(InteractionState::default()));
+    let thread_stop = stop.clone();
+    let thread_interaction = interaction.clone();
+    let thread = std::thread::Builder::new()
+        .name("clevis-ui-gpui".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(AssertUnwindSafe(move || {
+                run_ui(socket, token, theme, thread_stop, thread_interaction)
+            }));
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("clevis-ui-gpui: {error}"),
+                Err(_) => eprintln!("clevis-ui-gpui: UI thread panicked"),
+            }
+        })
+        .map_err(|error| format!("spawn ui thread: {error}"))?;
+    Ok(UiHandle {
+        stop,
+        thread: Some(thread),
+        interaction,
+    })
+}
+
+fn run_ui(
+    socket: PathBuf,
+    token: Option<String>,
+    theme: Theme,
+    stop: Arc<AtomicBool>,
+    interaction: SharedInteraction,
+) -> Result<(), String> {
+    let client = ControlClient::new(socket, token);
+    gpui_platform::application()
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(move |cx: &mut App| {
+            cx.set_app_identity("dev.clevis.control", "Clevis Control");
+            let bounds = Bounds::centered(None, size(px(1400.), px(880.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    focus: true,
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                move |_window, cx| cx.new(|cx| ClevisUi::new(cx, client, theme, stop, interaction)),
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+    Ok(())
+}

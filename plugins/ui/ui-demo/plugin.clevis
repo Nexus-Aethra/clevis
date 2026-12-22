@@ -1,0 +1,17 @@
+plugin ui-demo 0.1.0
+description Demo plugin that contributes a composable declarative UI surface through ui-bridge
+mount /ui/ui-demo
+concurrency 1
+
+import /ui/bridge 1 {
+  description UI composition bridge for publishing and removing declarative surfaces
+  rpc publish(bytes) -> bytes
+  rpc remove(bytes) -> bytes
+}
+
+provide /ui/ui-demo 1 {
+  description Demo plugin service: ping, manual UI republish and ui_action callback for surfaces owned by ui-demo
+  rpc ping(bytes) -> bytes
+  rpc republish(bytes) -> bytes
+  rpc ui_action(bytes) -> bytes
+}

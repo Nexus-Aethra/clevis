@@ -1,0 +1,17 @@
+plugin ui-bridge 0.1.0
+description UI composition bridge relaying declarative surfaces from contributing plugins to renderers and actions back to owners
+mount /ui/bridge
+concurrency 1
+
+import /ui 1 optional {
+  description UI action callbacks provided by contributors at /ui/<plugin-id> with method ui_action
+  rpc ui_action(bytes) -> bytes
+}
+
+provide /ui/bridge 1 {
+  description UI composition bridge: contributors publish/remove surfaces, renderers sync snapshots and submit actions
+  rpc publish(bytes) -> bytes
+  rpc remove(bytes) -> bytes
+  rpc sync(bytes) -> bytes
+  rpc action(bytes) -> bytes
+}

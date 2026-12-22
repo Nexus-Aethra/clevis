@@ -81,7 +81,7 @@ cargo build --release --workspace
 - `crates/app/clevis-host/src/{main.rs,config.rs,adapter.rs,apply.rs,control.rs,system.rs}`、`control/{history,install}.rs`、`system/{discovery,snapshot}.rs`、`commands/{serve,demo,state_demo}.rs`；
 - 权限模型：`crates/foundation/clevis-rpc/src/lib.rs`、`crates/runtime/clevis-core/src/runtime.rs`、`crates/app/clevis-host/src/{system.rs,system/snapshot.rs,control.rs,apply.rs}`、`doc/permission-model` 相关文档；
 - `crates/app/clevis-cli/src/main.rs` 与 `tui/{model.rs,app.rs,ui.rs,ui/overlay.rs}`；
-- `plugins/system/nexusdb/src/{lib.rs,store.rs}` 与 `store/{control,kv,records,schema,audit,applied,tests}.rs`；
+- `plugins/sys/nexusdb/src/{lib.rs,store.rs}` 与 `store/{control,kv,records,schema,audit,applied,tests}.rs`；
 - `plugins/{plugin-a,plugin-b,cli-control}` 与生成的 `src/generated/rpc/mod.rs`；
 - `scripts/demo.sh`、`scripts/verify-extended.sh`、`scripts/verify-permissions.sh`；
 - 文档：`README.md`、`README.zh-CN.md`、`doc/*.md`。

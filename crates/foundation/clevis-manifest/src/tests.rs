@@ -181,6 +181,139 @@ provide /demo 1 {
 }
 
 #[test]
+fn parses_initial_and_close_lifecycle_blocks() {
+    let manifest = Manifest::parse(
+        "plugin lifecycle-demo 0.1.0
+description Test plugin with lifecycle interfaces
+mount /demo/lifecycle
+initial {
+  description Plugin-defined initialization interface called externally
+  rpc bootstrap(bytes) -> bytes
+  rpc seed(bytes) -> bytes
+}
+close {
+  description Graceful shutdown hook called before the plugin is retired
+  rpc close(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    assert_eq!(
+        manifest.service_paths(),
+        vec![
+            "/common/initial/lifecycle-demo".to_string(),
+            "/common/close/lifecycle-demo".to_string()
+        ]
+    );
+    let initial = &manifest.provides[0];
+    assert_eq!(
+        initial.description,
+        "Plugin-defined initialization interface called externally"
+    );
+    assert_eq!(initial.methods.len(), 2);
+    assert_eq!(initial.methods[0].name, "bootstrap");
+    let close = &manifest.provides[1];
+    assert_eq!(close.methods.len(), 1);
+    assert_eq!(close.methods[0].name, "close");
+    assert_eq!(close.methods[0].kind, MethodKind::Rpc);
+}
+
+#[test]
+fn rejects_misplaced_or_malformed_lifecycle_blocks() {
+    let foreign_initial = Manifest::parse(
+        "plugin demo 0.1.0
+description Test plugin
+provide /initial/other 1 {
+  description Wrong owner
+  rpc bootstrap(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(foreign_initial
+        .to_string()
+        .contains("initial interface must use /common/initial/demo"));
+
+    let foreign_close = Manifest::parse(
+        "plugin demo 0.1.0
+description Test plugin
+provide /close/other 1 {
+  description Wrong owner
+  rpc close(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(foreign_close
+        .to_string()
+        .contains("close interface must use /common/close/demo"));
+
+    let empty_initial = Manifest::parse(
+        "plugin demo 0.1.0
+description Test plugin
+initial {
+  description Empty initialization interface
+}
+",
+    )
+    .unwrap_err();
+    assert!(empty_initial.to_string().contains("at least one method"));
+
+    let wrong_close = Manifest::parse(
+        "plugin demo 0.1.0
+description Test plugin
+close {
+  description Wrong close signature
+  rpc shutdown(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(wrong_close
+        .to_string()
+        .contains("rpc close(bytes) -> bytes"));
+
+    let duplicate = Manifest::parse(
+        "plugin demo 0.1.0
+description Test plugin
+initial {
+  description First
+  rpc bootstrap(bytes) -> bytes
+}
+initial {
+  description Second
+  rpc bootstrap(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(duplicate.to_string().contains("duplicate initial block"));
+
+    let late = Manifest::parse(
+        "initial {
+  description Too early
+  rpc bootstrap(bytes) -> bytes
+}
+plugin demo 0.1.0
+description Test plugin
+",
+    )
+    .unwrap_err();
+    assert!(late.to_string().contains("after the plugin declaration"));
+
+    let reserved_mount = Manifest::parse(
+        "plugin demo 0.1.0
+description Test plugin
+mount /initial/demo
+",
+    )
+    .unwrap_err();
+    assert!(reserved_mount
+        .to_string()
+        .contains("reserved for lifecycle"));
+}
+
+#[test]
 fn rejects_unknown_and_recursive_types() {
     let unknown = Manifest::parse(
         "plugin demo 1.0

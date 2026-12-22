@@ -45,6 +45,8 @@ pub(crate) fn host_api() -> HostApi {
         invoke_stream: host_invoke_stream,
         stream_next: host_stream_next,
         stream_cancel: host_stream_cancel,
+        caller_id: host_caller_id,
+        caller_mount: host_caller_mount,
     }
 }
 
@@ -135,6 +137,7 @@ unsafe fn write_bytes(
 }
 
 mod async_stream;
+mod caller;
 mod events;
 mod invoke;
 mod permissions;
@@ -142,6 +145,8 @@ mod shm;
 mod state;
 
 use async_stream::*;
+pub(crate) use caller::enter_invocation_caller;
+use caller::{host_caller_id, host_caller_mount};
 use events::*;
 use invoke::*;
 use permissions::*;

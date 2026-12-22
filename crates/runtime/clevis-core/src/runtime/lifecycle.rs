@@ -251,7 +251,7 @@ impl Runtime {
             .lock()
             .map_err(lock_error)?
             .push(old_generation.clone());
-        self.spawn_reaper(old_generation.clone(), self.retire_delay);
+        self.spawn_reaper(old_generation.clone(), self.retire_delay, "reload");
         if spec.persist_config && config_explicit {
             self.persist_config(&spec.id, &config);
         }

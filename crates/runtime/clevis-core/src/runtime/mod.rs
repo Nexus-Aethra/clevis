@@ -7,7 +7,7 @@ use clevis_rpc::{
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -117,8 +117,17 @@ pub struct Generation {
     mount: RwLock<Option<String>>,
     state: AtomicU8,
     active_calls: AtomicUsize,
+    close_notified: AtomicBool,
     pool: GenerationPool,
     library: Mutex<Option<Arc<SharedLibrary>>>,
+}
+
+pub(super) enum CloseNotification {
+    NotDeclared,
+    AlreadyNotified,
+    Completed,
+    TimedOut,
+    Failed(String),
 }
 
 impl Generation {
@@ -156,6 +165,7 @@ impl Generation {
             mount: RwLock::new(spec.mount.clone()),
             state: AtomicU8::new(GenerationState::Preparing as u8),
             active_calls: AtomicUsize::new(0),
+            close_notified: AtomicBool::new(false),
             pool: GenerationPool {
                 idle: Mutex::new(instances),
                 available: Condvar::new(),
@@ -235,6 +245,94 @@ impl Generation {
             }
         }
         result
+    }
+
+    /// Sends the manifest `close` lifecycle signal to every pooled instance
+    /// and waits up to `timeout` for the plugin-defined handler to finish.
+    /// The instances are moved into the worker thread so a hung handler never
+    /// blocks the runtime and is never force-destroyed by `close_all`.
+    pub(super) fn notify_close(&self, reason: &str, timeout: Duration) -> CloseNotification {
+        let service = format!("/common/close/{}", self.plugin_id);
+        let declared = self
+            .services()
+            .iter()
+            .any(|candidate| normalize_path(candidate).as_deref() == Some(service.as_str()));
+        if !declared {
+            return CloseNotification::NotDeclared;
+        }
+        if self
+            .close_notified
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return CloseNotification::AlreadyNotified;
+        }
+        let instances: Vec<PluginInstance> = {
+            let mut idle = match self.pool.idle.lock() {
+                Ok(guard) => guard,
+                Err(_) => return CloseNotification::Failed("instance pool poisoned".into()),
+            };
+            idle.drain(..).collect()
+        };
+        if instances.is_empty() {
+            return CloseNotification::Completed;
+        }
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "plugin_id": self.plugin_id,
+            "reason": reason,
+            "timeout_ms": timeout.as_millis() as u64,
+        }))
+        .unwrap_or_default();
+        let service_path = service;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawn = std::thread::Builder::new()
+            .name(format!("clevis-close-{}", self.plugin_id))
+            .spawn(move || {
+                let _caller_scope = crate::host_api::enter_invocation_caller("host");
+                let mut first_error: Option<String> = None;
+                for mut instance in instances {
+                    let request = RpcRequest {
+                        version: RPC_VERSION,
+                        id: 1,
+                        service: service_path.clone(),
+                        method: "close".into(),
+                        payload: payload.clone(),
+                    };
+                    match instance.invoke(request) {
+                        Ok(response) if response.ok => {}
+                        Ok(response) => {
+                            if first_error.is_none() {
+                                first_error = Some(
+                                    response
+                                        .error
+                                        .map(|error| error.to_string())
+                                        .unwrap_or_else(|| {
+                                            "close handler returned an error".into()
+                                        }),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            if first_error.is_none() {
+                                first_error = Some(error.to_string());
+                            }
+                        }
+                    }
+                    drop(instance);
+                }
+                let _ = tx.send(first_error);
+            });
+        if let Err(error) = spawn {
+            return CloseNotification::Failed(format!("spawn close worker: {error}"));
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(None) => CloseNotification::Completed,
+            Ok(Some(error)) => CloseNotification::Failed(error),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => CloseNotification::TimedOut,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                CloseNotification::Failed("close worker disconnected".into())
+            }
+        }
     }
 
     fn close_all(&self) -> Result<(), CoreError> {

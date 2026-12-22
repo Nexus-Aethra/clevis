@@ -5,13 +5,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 if [ -z "${CARGO:-}" ]; then
-  if [ -x /home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo ]; then
-    CARGO=/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo
+  if [ -x /home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/cargo ]; then
+    CARGO=/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/cargo
   else
     CARGO="$(command -v cargo)"
   fi
 fi
-export RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc}"
+export RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc}"
 
 if [ "${CLEVIS_SKIP_BUILD:-0}" != "1" ]; then
   "$CARGO" build --release --workspace >/dev/null
@@ -19,18 +19,18 @@ fi
 
 EXT="$ROOT/.clevis-perm"
 rm -rf "$EXT"
-mkdir -p "$EXT/plugins/system/nexusdb" "$EXT/plugins/system/cli-control" "$EXT/plugins/plugin-a" "$EXT/plugins/plugin-b" "$EXT/data" "$EXT/keys"
+mkdir -p "$EXT/plugins/sys/nexusdb" "$EXT/plugins/sys/cli-control" "$EXT/plugins/example/plugin-a" "$EXT/plugins/example/plugin-b" "$EXT/data" "$EXT/keys"
 
-ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/system/nexusdb/"
-cp plugins/system/nexusdb/plugin.clevis "$EXT/plugins/system/nexusdb/"
-ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/system/cli-control/"
-cp plugins/cli-control/plugin.clevis "$EXT/plugins/system/cli-control/"
-cp plugins/plugin-a/plugin.clevis "$EXT/plugins/plugin-a/"
-cp plugins/plugin-b/plugin.clevis "$EXT/plugins/plugin-b/"
+ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/sys/nexusdb/"
+cp plugins/sys/nexusdb/plugin.clevis "$EXT/plugins/sys/nexusdb/"
+ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/sys/cli-control/"
+cp plugins/sys/cli-control/plugin.clevis "$EXT/plugins/sys/cli-control/"
+cp plugins/example/plugin-a/plugin.clevis "$EXT/plugins/example/plugin-a/"
+cp plugins/example/plugin-b/plugin.clevis "$EXT/plugins/example/plugin-b/"
 cp "$ROOT/target/release/libclevis_plugin_a.so" "$EXT/libclevis_plugin_a.so"
 cp "$ROOT/target/release/libclevis_plugin_b.so" "$EXT/libclevis_plugin_b.so"
-ln -sf "$EXT/libclevis_plugin_a.so" "$EXT/plugins/plugin-a/"
-ln -sf "$EXT/libclevis_plugin_b.so" "$EXT/plugins/plugin-b/"
+ln -sf "$EXT/libclevis_plugin_a.so" "$EXT/plugins/example/plugin-a/"
+ln -sf "$EXT/libclevis_plugin_b.so" "$EXT/plugins/example/plugin-b/"
 
 KEY="$EXT/demo.key"
 ./target/release/clevis trust keygen --out "$KEY" >/dev/null
@@ -209,7 +209,7 @@ GRANT_CLI=$(./target/release/clevis grant cli /system/agent-b --socket "$SOCK")
 assert_contains "$GRANT_CLI" '"effective":true' "internal cli system grant"
 CALL=$(./target/release/clevis call /system/agent-b ping --as cli --socket "$SOCK")
 assert_contains "$CALL" 'pong B' "admitted system plugin callable"
-RELOAD_PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({"plugin_id":"plugin-b","library_path":sys.argv[1],"manifest_path":sys.argv[2]}))' "$EXT/unsigned_b.so" "$EXT/plugins/plugin-b/plugin.clevis")
+RELOAD_PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({"plugin_id":"plugin-b","library_path":sys.argv[1],"manifest_path":sys.argv[2]}))' "$EXT/unsigned_b.so" "$EXT/plugins/example/plugin-b/plugin.clevis")
 expect_fail "legacy plugin reload callback disabled" ./target/release/clevis call /system/cli/reload reload --as cli --payload "$RELOAD_PAYLOAD" --socket "$SOCK"
 assert_contains "$OUT" 'HOST_ERROR' "legacy reload blocked before runtime switch"
 expect_fail "system plugin rollback rejected" ./target/release/clevis plugin rollback plugin-b --socket "$SOCK"

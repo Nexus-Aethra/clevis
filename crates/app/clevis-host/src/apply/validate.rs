@@ -4,7 +4,9 @@ pub(crate) fn validate_mount(mount: &str) -> Result<(), String> {
     let Some(normalized) = normalize_path(mount) else {
         return Err(format!("invalid mount path: {mount}"));
     };
-    if clevis_rpc::grant_touches_system(&normalized) {
+    if clevis_rpc::is_protected_shared_path(&normalized)
+        || clevis_rpc::is_lifecycle_namespace(&normalized)
+    {
         return Err(format!(
             "mount path is reserved for system plugins: {mount}"
         ));

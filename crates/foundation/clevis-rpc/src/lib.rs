@@ -8,6 +8,9 @@ pub const CONTROL_PROTOCOL_VERSION: u32 = 1;
 pub const TRUST_ORDINARY: &str = "ordinary";
 pub const TRUST_SYSTEM: &str = "system";
 pub const SYSTEM_ROOT: &str = "/system";
+pub const COMMON_ROOT: &str = "/common";
+pub const INITIAL_ROOT: &str = "/initial";
+pub const CLOSE_ROOT: &str = "/close";
 
 pub type TaskHandle = u64;
 pub type StreamHandle = u64;
@@ -41,10 +44,27 @@ pub fn service_matches_grant(grant: &str, service: &str) -> bool {
 
 /// True for the protected `/system` namespace or any descendant.
 pub fn is_system_path(path: &str) -> bool {
-    let Some(path) = normalize_path(path) else {
-        return false;
-    };
-    path == SYSTEM_ROOT || path.starts_with("/system/")
+    is_path_within(SYSTEM_ROOT, path)
+}
+
+/// True for the shared `/common` service namespace or any descendant.
+/// Only host-managed/trusted plugins may mount or provide services there.
+pub fn is_common_path(path: &str) -> bool {
+    is_path_within(COMMON_ROOT, path)
+}
+
+/// True for host-managed shared namespaces (`/system` and `/common`).
+pub fn is_protected_shared_path(path: &str) -> bool {
+    is_system_path(path) || is_common_path(path)
+}
+
+/// True for the reserved lifecycle namespaces (`/common/initial`,
+/// `/common/close`, and legacy top-level `/initial` / `/close` roots).
+pub fn is_lifecycle_namespace(path: &str) -> bool {
+    is_path_within(INITIAL_ROOT, path)
+        || is_path_within(CLOSE_ROOT, path)
+        || is_path_within("/common/initial", path)
+        || is_path_within("/common/close", path)
 }
 
 /// True when a grant would cover the protected system namespace, directly or
@@ -607,6 +627,18 @@ mod tests {
         assert!(!grant_touches_system("/team/alpha"));
         assert!(is_system_path("/system/cli/status"));
         assert!(!is_system_path("/systematic"));
+        assert!(is_common_path("/common"));
+        assert!(is_common_path("/common/storage"));
+        assert!(!is_common_path("/commonx"));
+        assert!(is_protected_shared_path("/system/x"));
+        assert!(is_protected_shared_path("/common/storage"));
+        assert!(!is_protected_shared_path("/demo/a"));
+        assert!(is_lifecycle_namespace("/initial/plugin-a"));
+        assert!(is_lifecycle_namespace("/close/plugin-a"));
+        assert!(is_lifecycle_namespace("/common/initial/plugin-a"));
+        assert!(is_lifecycle_namespace("/common/close/plugin-a"));
+        assert!(!is_lifecycle_namespace("/initialized"));
+        assert!(!is_lifecycle_namespace("/common/storage"));
     }
 
     #[test]

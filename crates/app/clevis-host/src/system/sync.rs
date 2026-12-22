@@ -165,7 +165,7 @@ impl HostSystem {
             system,
         )
         .map_err(|e| format!("trust check {plugin_id}: {e}"))?;
-        let host_system_source = library_abs.starts_with(self.config.plugin_dir.join("system"));
+        let host_system_source = is_host_managed_plugin_path(&self.config.plugin_dir, &library_abs);
         if system && !host_system_source && !(report.signed && report.verified) {
             return Err(format!(
                 "system plugin {plugin_id} requires a verified signature outside the host-managed system directory"

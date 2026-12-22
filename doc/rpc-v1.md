@@ -1,6 +1,6 @@
 # Clevis RPC 与控制协议
 
-当前协议：ABI v6、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
+当前协议：ABI v6、`HOST_API_VERSION = 8`、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
 
 ## 1. 插件自描述文件
 
@@ -42,18 +42,20 @@ provide /demo/a 1 {
 - 运行时按调用方清单做 fail-closed 校验：插件只能调用自己 `import` 声明的接口（路径按段边界继承，如 `/demo/b` 覆盖 `/demo/b/x` 但不覆盖 `/demo/b2`）以及自己 provide 的接口；判定按解析后的接口身份进行，remount 后的物理路径仍映射回声明的逻辑接口名；加载中与退役中的代同样按清单校验，未声明的调用返回 `POLICY_DENIED`，不会进入路由。宿主、CLI 等非插件身份（例如 `clevis call --as demo`）不是插件，继续按授权表判定。
 - 顶层 `priority` 用于多 provider 选择（高者胜，等优先级多 provider 拒绝）；`concurrency` 设置 generation 实例池大小；`backend` 选择插件后端；`build`/`artifact` 供构建与 install 使用。
 - `import` 声明依赖接口路径、版本、可选方法与 `optional` 缺失容忍；`provide` 声明提供接口和 version。
+- 顶层 `initial { ... }` / `close { ... }` 声明生命周期接口：`initial` 生成 `/common/initial/<plugin_id>`（至少一个自定义方法，由外部调用触发插件初始化逻辑）；`close` 生成 `/common/close/<plugin_id>` 且必须恰好声明 `rpc close(bytes) -> bytes`。两者块内同样要求 `description`。
 - 方法类型：`rpc`（同步一元）、`rpc_async`（异步 task）、`stream`（响应流）、`subscribe`（事件订阅）、`mmap`（共享内存）。类型支持 `bytes`、基础标量、`string`、结构体、`list`、`option`。
 - 路径经规范化并校验段边界；插件在挂载点下的 provide 路径会映射为 effective 服务路径，调用插件时使用 logical 服务名。
+- `/system/**` 与 `/common/**` 为受保护共享命名空间，普通插件不能挂载或 provide；`/common/initial/<自身 id>`、`/common/close/<自身 id>` 是生命周期虚拟服务例外（按插件 ID 隔离）。`/initial/**` 与 `/close/**` 顶层路径保留不可用。
 - `clevis-rpc` 中的 `interface_hash()` 使用 FNV-1a 64 计算接口签名，不包含 state schema，因而状态 schema 迁移不会改变接口标识。
 
 ## 2. 生成 RPC 绑定与多语言 SDK
 
 ```bash
-clevis rpc generate plugins/plugin-a
-clevis rpc check plugins/plugin-a
-clevis idl export plugins/plugin-a --out plugin-a.idl.json
-clevis sdk generate plugins/plugin-a --lang rust --mode both --out sdk/rust
-clevis sdk check plugins/plugin-a --lang rust --mode both --out sdk/rust
+clevis rpc generate plugins/example/plugin-a
+clevis rpc check plugins/example/plugin-a
+clevis idl export plugins/example/plugin-a --out plugin-a.idl.json
+clevis sdk generate plugins/example/plugin-a --lang rust --mode both --out sdk/rust
+clevis sdk check plugins/example/plugin-a --lang rust --mode both --out sdk/rust
 ```
 
 - Rust 绑定生成于插件 `src/generated/rpc/mod.rs`，包含 `INTERFACE_HASH`、`STATE_SCHEMA`、`PLUGIN_ID`、`PLUGIN_VERSION`、类型、常量、同步/异步/流式客户端。
@@ -108,7 +110,7 @@ state_schema_version: u32,
 
 加载前校验 size、ABI 版本、API 范围、id/version、interface hash、state schema、artifact hash 与能力位；artifact hash 为全零表示未嵌入，非零必须与库文件的 SHA-256 一致。
 
-`PluginApi` 提供 create/destroy/invoke/health/status/deactivate/stream/migrate_state；`HostApi` v6 提供宿主路由、async task、stream、reload/status、state、grant/revoke/permissions、plugin_mounts、事件总线、共享内存等回调。
+`PluginApi` 提供 create/destroy/invoke/health/status/deactivate/stream/migrate_state；`HostApi` v8 提供宿主路由、async task、stream、reload/status、state、grant/revoke/permissions、plugin_mounts、事件总线、共享内存等回调。v7 新增 `caller_id`：返回当前同步/异步/流式调用的调用方身份（嵌套调用按栈恢复；插件构造期间回退为自身 ID），SDK 通过 `HostContext::caller_id()` 暴露。v8 新增 `caller_mount`：返回当前调用方作为挂载插件的生效 mount 路径，内部身份（`host`/`cli`/`cli-control`）返回 `NOT_FOUND`，SDK 通过 `HostContext::caller_mount() -> Result<Option<String>, RpcError>` 暴露；`/common/storage` 用 `caller_id + caller_mount` 校验请求 path 是否位于调用方 mount 内。由于 HostApi 末尾追加了函数指针，`HOST_API_VERSION` 升为 8，旧 `api_max = 7` 的插件会被 loader 明确拒绝，需重新编译。
 
 ## 5. 调用流程
 
@@ -132,11 +134,12 @@ state_schema_version: u32,
 
 - **显式授权**：SQL `grants` 表（`plugin_id, service`）保存调用方的直接授权；路径经规范化，`/**` 统一落为子树根；`/` 与任意其他通配符被拒绝。授权按段边界覆盖节点自身及后代（`/team/alpha` 覆盖 `/team/alpha/a`，不覆盖 `/team/alpha2`）。
 - **聚合节点策略**：SQL `scope_policies` 表保存 `scope / required_trust / default_grants / updated_at`；挂载在 `scope` 子树内的插件继承全部祖先策略的 `default_grants`。有效权限 = 显式授权 + 继承授权 + 内部 bootstrap；快照分别给出 `grants / inherited_grants / effective_grants`。
-- **信任分类**：`plugins.trust_class` 显式保存 `ordinary` 或 `system`，不再由 manifest 挂载路径推断。`<plugin_dir>/system/**` 是宿主受管系统来源；其他插件只能经认证控制面 `plugin.admit` 校验签名、artifact hash 后提升为系统插件。
-- **系统边界**：`/system` 是唯一固定受信根；普通插件不能挂载到 `/system/**`、不能获得覆盖 `/system` 的授权；运行时在 `allows` 中再次检查调用方是否为内部身份或系统插件，即使权限表被错误写入也不会放行。系统 scope 的默认模板禁止覆盖 `/system/cli/grant` 与 `/system/cli/revoke` 等控制面写操作。
+- **信任分类**：`plugins.trust_class` 显式保存 `ordinary` 或 `system`。宿主受管目录 `<plugin_dir>/sys/**` 与 `<plugin_dir>/common/**` 是系统来源（无需外部签名）；其他插件只能经认证控制面 `plugin.admit` 校验签名、artifact hash 后提升为系统插件。`/common/**` 仅允许系统/宿主受管插件挂载与 provide，普通插件只能经显式或 scope 继承授权调用其中的共享服务（如 `/common/storage`）。
+- **系统边界**：`/system` 是固定受信根；普通插件不能挂载到 `/system/**` 或 `/common/**`、不能获得覆盖 `/system` 的授权；运行时在 `allows` 中再次检查 `/system/**` 调用方是否为内部身份或系统插件，即使权限表被错误写入也不会放行。系统 scope 的默认模板禁止覆盖 `/system/cli/grant` 与 `/system/cli/revoke` 等控制面写操作。
+- **生命周期接口与优雅关闭**：运行时在 generation 退役前（活跃调用排空后）向插件发送 `/common/close/<plugin_id>::close`，负载为 JSON `{plugin_id,reason,timeout_ms}`，在独立线程中最多等待 `drain_timeout_ms`；超时标记 `resident_retired` 而不强行 `dlclose`，`unload --force` 跳过该步骤。调用矩阵、path 编码与 storage 见 `doc/common-storage.md`。
 - **在线管理**：`clevis grant/revoke`、`clevis scope list|get|set|remove`、`clevis plugin admit` 均经认证控制 socket 执行；插件没有准入或 remount 的 HostApi 回调。`revoke` 只移除该路径的直接授权，响应返回祖先继承后的 `effective` 结果。
 - **运行时**：`ArcSwap<PermissionStore>` 分别保存显式授权与 scope 继承授权，`invoke`、`invoke_async`、流与事件入口共用同一套路径匹配和系统守卫；策略或挂载变化后由宿主原子重算继承权限。
-- **内部身份**：`host`、`cli`、`cli-control` 的 bootstrap 授权只在内存中存在，不写入 SQL `grants`；`host` 拥有 `/system/nexusdb/*`，`cli/cli-control` 拥有 `/system/cli/*`。
+- **内部身份与引导授权**：bootstrap 授权只在内存中存在，除 `storage` 的系统授权外不写入 SQL `grants`；`host` 拥有 `/system/nexusdb/*`，`cli/cli-control` 拥有 `/system/cli/*`，`cli` 拥有 `/ui/bridge`、`/ui/render` 与 `/common/initial`（可外部调用任意 `/common/initial/<plugin_id>`），`storage` 拥有 `/system/nexusdb/record`。普通插件使用 `/common/storage` 仍需显式授权或 scope 默认授权。
 - **快照**：`ControlSnapshot` 包含插件的 `trust_class`、三类授权与 `scope_policies`；快照恢复只回退普通插件及其显式授权，不回退系统插件/信任，也不改写 scope 策略。
 
 ## 7. 异步、流、事件与共享内存

@@ -54,7 +54,12 @@ pub(crate) fn is_system_manifest(manifest: &Manifest) -> bool {
         .mount
         .as_deref()
         .and_then(normalize_path)
-        .map(|mount| mount == "/system" || mount.starts_with("/system/"))
+        .map(|mount| {
+            mount == "/system"
+                || mount.starts_with("/system/")
+                || mount == "/common"
+                || mount.starts_with("/common/")
+        })
         .unwrap_or(false)
 }
 
@@ -105,10 +110,19 @@ pub(super) fn dependency_order(
     enabled: &HashSet<String>,
     plugins: &HashMap<String, PluginRecord>,
     manifests: &HashMap<String, Manifest>,
+    preloaded: &HashSet<String>,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     // logical interface path -> providers (plugin_id, version, priority)
     let mut providers: HashMap<String, Vec<(String, u32, u32)>> = HashMap::new();
-    for plugin_id in enabled {
+    let available: Vec<&String> = enabled
+        .iter()
+        .chain(
+            preloaded
+                .iter()
+                .filter(|plugin_id| !enabled.contains(*plugin_id)),
+        )
+        .collect();
+    for plugin_id in available {
         if let Some(manifest) = manifests.get(plugin_id) {
             for provide in &manifest.provides {
                 providers.entry(provide.path.clone()).or_default().push((
@@ -259,6 +273,13 @@ pub(super) fn visit_dependency(
 
 pub fn bootstrap_permissions() -> PermissionStore {
     let mut permissions = PermissionStore::default();
+    // The authenticated control-plane renderer reads and drives also-busy UI
+    // bridge state as the trusted `cli` identity; bridge role checks keep it
+    // out of contributor-only operations.
+    permissions.grant("cli", "/ui/bridge");
+    permissions.grant("cli", "/ui/render");
+    permissions.grant("cli", "/common/initial");
+    permissions.grant("storage", "/system/nexusdb/record");
     for service in [
         "/system/nexusdb/host",
         "/system/nexusdb/control",

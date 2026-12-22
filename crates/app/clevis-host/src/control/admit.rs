@@ -64,7 +64,7 @@ pub(crate) fn admit(
         true,
     )
     .map_err(|e| format!("system admission trust check {plugin_id}: {e}"))?;
-    let host_system_source = library_abs.starts_with(system.config.plugin_dir.join("system"));
+    let host_system_source = is_host_managed_plugin_path(&system.config.plugin_dir, &library_abs);
     if !host_system_source && !(report.signed && report.verified) {
         return Err(format!(
             "system admission for {plugin_id} requires a verified signature"

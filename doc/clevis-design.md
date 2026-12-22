@@ -120,10 +120,9 @@ Clevis 第一版不包含：
           clevis-host/         # config/adapter/apply/control/system/commands
           clevis-cli/          # CLI 控制面与 TUI
       plugins/
-        cli-control/
-        plugin-a/
-        plugin-b/
-        system/nexusdb/        # SQL + KV 系统存储插件
+        common/storage/        # /common/storage 共享存储抽象（path→namespace 映射）
+        example/               # plugin-a、plugin-b、storage-demo
+        sys/                   # cli-control、nexusdb（SQL + KV 系统存储）
       doc/
       scripts/                 # demo.sh、verify-extended.sh
       research/

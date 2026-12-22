@@ -8,7 +8,9 @@ mod queries;
 mod scope;
 
 use crate::adapter::{invoke_typed, PathRecord, ScopePolicyRecord, ADMIN_SERVICE};
-use crate::system::{build_plugin_spec, is_system_manifest, now_ms, HostSystem};
+use crate::system::{
+    build_plugin_spec, is_host_managed_plugin_path, is_system_manifest, now_ms, HostSystem,
+};
 use clevis_manifest::{is_path_within, normalize_path, Manifest};
 use clevis_rpc::{
     canonical_grant_path, grant_touches_system, is_system_path, ReloadReport, ReloadRequest,

@@ -6,11 +6,11 @@
 
 ## 1. 定位
 
-NexusDB 以原生系统插件形式打包为 `plugins/system/nexusdb`（crate `clevis-system-nexusdb`，产物 `libclevis_system_nexusdb.so`），挂载在 `/system/nexusdb`。
+NexusDB 以原生系统插件形式打包为 `plugins/sys/nexusdb`（crate `clevis-system-nexusdb`，产物 `libclevis_system_nexusdb.so`），挂载在 `/system/nexusdb`。
 
 宿主 `clevis-host` 不直接依赖 NexusDB；只有存储插件的 `.so` 链接 NexusDB。核心通过 `clevis_core::StateStore` 抽象访问持久状态，由宿主侧 `PluginStateStore` 适配器通过 RPC 转发到存储插件。
 
-宿主启动时最先加载 `<plugin_dir>/system/nexusdb`，再按依赖拓扑加载其他插件。
+宿主启动时最先加载 `<plugin_dir>/sys/nexusdb`，再按依赖拓扑加载其他插件。
 
 ## 2. 服务
 
@@ -18,11 +18,11 @@ NexusDB 以原生系统插件形式打包为 `plugins/system/nexusdb`（crate `c
 | --- | --- | --- | --- |
 | `/system/nexusdb/host` | KV `kv` | 仅内部身份 `host` | `get/set/delete/list`，保存 `state\0...`、`config\0...` 并支持前缀列举 |
 | `/system/nexusdb/control` | SQL 表 | 仅内部身份 `host` | 插件注册表（含 `trust_class`）、路径、权限、scope policies、快照（按 seq 读取/列举）、审计、applied resources |
-| `/system/nexusdb/record` | SQL 表 `records` | 仅内部身份 `host` | 带 `schema_version` 的结构化记录 `put/get/delete/list` |
+| `/system/nexusdb/record` | SQL 表 `records` | `host` 与 bootstrap 授权的 `storage` | 带 `schema_version` 的结构化记录 `put/get/delete/list`（`/common/storage` 通过 path→namespace 映射使用） |
 | `/system/nexusdb/kv` | KV `kv` | 仅内部身份 `host` | 通用原始 KV `get/set/delete/list` |
 | `/system/nexusdb/admin` | SQL + KV | 仅内部身份 `host` | `flush`、`stats`、`schema` 状态查询 |
 
-普通插件没有任何 `/system/**` 服务授权，也不能通过 `grant` 或 apply 获得：宿主回调与 apply 会拒绝向非内部身份授予系统路径服务。普通插件的持久化只通过 `host.state_get/set/delete`（经 `PluginStateStore` 转发到 `/system/nexusdb/host`）。
+普通插件没有任何 `/system/**` 服务授权，也不能通过 `grant` 或 apply 获得：宿主回调与 apply 会拒绝向非内部身份授予系统路径服务。普通插件的持久化可直接通过 `host.state_get/set/delete`（经 `PluginStateStore` 转发到 `/system/nexusdb/host`），或经 `/common/storage` 的 path 映射接口间接使用 `/system/nexusdb/record`，详见 `doc/common-storage.md`。
 
 `nexusdb` 是受保护系统插件，宿主拒绝在线 reload/卸载它，避免新旧 generation 同时打开同一个数据目录。
 
@@ -90,12 +90,15 @@ default_concurrency 1
 
 ```text
 <plugin_dir>/
-  system/nexusdb/
+  sys/nexusdb/
     plugin.clevis
     libclevis_system_nexusdb.so
-  system/cli-control/
+  sys/cli-control/
     plugin.clevis
     libclevis_cli_control.so
+  common/storage/
+    plugin.clevis
+    libclevis_common_storage.so
   <group>/<plugin-dir>/
     plugin.clevis
     <one .so>
@@ -105,16 +108,16 @@ default_concurrency 1
     <library>.so.sig
 ```
 
-发现阶段跳过隐藏目录与 `.clevis-packages`，隐藏包仓库由 DB `plugins` 记录优先驱动；每个包目录恰好一个 `.so`，发现时计算 artifact SHA-256 并记录。`<plugin_dir>/system/**` 下的插件候选 `trust_class=system`，其余为 `ordinary`；现有 DB 的 `system` 记录只有在 artifact hash 未变且签名仍有效时才保留，否则 fail-closed。普通插件 manifest 声明 `/system` 挂载直接拒绝。`nexusdb` 始终最先加载，`cli-control` 位于受管系统目录并优先于普通插件；依赖按 import 拓扑排序，循环依赖按确定顺序打破，required import 缺失或版本不兼容时记录 pending/失败状态。
+发现阶段跳过隐藏目录与 `.clevis-packages`，隐藏包仓库由 DB `plugins` 记录优先驱动；每个包目录恰好一个 `.so`，发现时计算 artifact SHA-256 并记录。`<plugin_dir>/sys/**` 与 `<plugin_dir>/common/**` 下的插件候选 `trust_class=system`，其余为 `ordinary`；现有 DB 的 `system` 记录只有在 artifact hash 未变且签名仍有效时才保留，否则 fail-closed。普通插件 manifest 声明 `/system` 挂载直接拒绝。`nexusdb` 始终最先加载，`cli-control` 位于受管系统目录并优先于普通插件；依赖按 import 拓扑排序，循环依赖按确定顺序打破，required import 缺失或版本不兼容时记录 pending/失败状态。
 
 ## 5. 启动流程
 
 1. 解析配置，得到目录、socket、分片与信任策略；构造 TrustStore（可选加载可信公钥）；
-2. 创建 Runtime，注入内部内存 bootstrap 权限：`host -> /system/nexusdb/*`，`cli/cli-control -> /system/cli/*`；
-3. 从 `<plugin_dir>/system/nexusdb` 加载系统存储插件，传入 `{"data_dir": ..., "shards": N}`；
+2. 创建 Runtime，注入内存 bootstrap 权限：`host -> /system/nexusdb/*`，`cli/cli-control -> /system/cli/*`，`cli -> /ui/bridge`、`/ui/render`、`/common/initial`，`storage -> /system/nexusdb/record`；
+3. 从 `<plugin_dir>/sys/nexusdb` 加载系统存储插件，传入 `{"data_dir": ..., "shards": N}`；
 4. 运行 SQL schema 迁移，从 SQL `plugins` 恢复 DB 管理的记录（含 `.clevis-packages` 安装结果）；再扫描 `plugin_dir` 同步有差异的插件元数据；
 5. 读取 SQL `scope_policies`（缺失时种子 `/system`）与 SQL `grants`，与 bootstrap 权限合并后原子替换 Runtime 显式权限；
-6. 按 `record.trust_class` 校验 artifact hash 与签名（受管 `system/**` 可免签名；其余系统插件必须已验证签名）；按依赖拓扑加载启用插件（`cli-control` 优先）；
+6. 按 `record.trust_class` 校验 artifact hash 与签名（受管 `sys/**` 与 `common/**` 可免签名；其余系统插件必须已验证签名）；按依赖拓扑加载启用插件（`cli-control` 优先，已被预加载的 `nexusdb` 计入可用 provider）；
    - 启动/重载后按插件挂载点计算祖先 scope 的 `default_grants`，写入 Runtime 继承权限并用于 `effective_grants`；
 7. 传入旧 `state_schema`，在新代上执行 `migrate_state`（仅当新插件声明更高 schema 且存在状态键时）；
 8. 追加 `startup` 快照与审计；
@@ -123,9 +126,10 @@ default_concurrency 1
 ## 6. 权限、认证与在线控制
 
 - 权限模型：显式授权（`grants`）+ 聚合节点策略（`scope_policies`）+ 内部 bootstrap；有效权限 = 直接 + 继承，按段边界匹配；
-- 内部身份 `host`、`cli`、`cli-control` 的 bootstrap 权限只在内存中存在，不写入 DB；系统插件显式授权可持久化，普通插件的 `/system/**` 授权始终拒绝并在启动/同步时过滤；
+- 内部身份 `host`、`cli`、`cli-control` 的 bootstrap 权限只在内存中存在，不写入 DB；系统插件显式授权可持久化（如 `storage -> /system/nexusdb/record`），普通插件的 `/system/**` 授权始终拒绝并在启动/同步时过滤；`/common/**` 为受保护共享命名空间，普通插件不可挂载或 provide，但可被授予调用；
 - `trust_class` 显式分类：`system` 插件不能由 apply/install/update 管理；`plugin.admit` 校验签名与 hash 后将其挂入 `/system/<path>`，写入 DB/快照/审计；篡改库文件后重启报错 fail-closed；
 - 运行时 `allows` 对 `/system/**` 二次校验调用方身份：内部身份或系统插件；普通插件即使权限表被错误写入也拒绝；
+- 卸载/重载/回滚退役前，运行时向插件 `/common/close/<plugin_id>::close` 发送关闭信号，独立线程内最多等待 `drain_timeout_ms`；超时保留 `resident_retired`，不强行 `dlclose`；`unload --force` 跳过；`initial`/`close` 声明规则见 `doc/common-storage.md`；
 - 聚合节点 `scope_policies`：默认授权由挂载其下的插件自动继承；`scope set/remove` 实时重算；系统默认模板禁止覆盖 `/system/cli/grant|revoke`；
 - 控制 socket 每次启动生成随机 32 字节 token 写入 `<socket>.token`（0600）、socket 自身 0600、新建父目录 0700；请求必须经过 `ControlEnvelope` 协议版本、peer UID（`SO_PEERCRED`）与常量时间 token 校验，失败返回 `AUTH_FAILED` 并写审计；
 - CLI 支持 `--token`、`--token-file`、`CLEVIS_CONTROL_TOKEN` 或自动读取 `<socket>.token`；
@@ -179,7 +183,7 @@ spec:
 
 - 多 namespace：资源可通过 `metadata.namespace` 指定，`--namespace` 或信封 `namespace` 提供默认值；`applied_resources` 按 namespace 记录归属；
 - `prune` 只清理本次 touched namespace 中缺失的资源（若同一资源仍被其他 namespace 拥有则跳过）；`dryRun` 只生成计划与差异，不写 DB、不改运行时；
-- `Plugin` 省略的可选字段保留现有值；新插件需提供 `manifest`（`library` 省略时从 manifest 同目录寻找唯一 `.so`）；`mount` 必须为 `/` 开头且不在 `/system` 下；挂载与接口集合变化会真实执行 remount/reload（`effective_services` 路由）；
+- `Plugin` 省略的可选字段保留现有值；新插件需提供 `manifest`（`library` 省略时从 manifest 同目录寻找唯一 `.so`）；`mount` 必须为 `/` 开头且不在 `/system`、`/common` 或生命周期命名空间下；挂载与接口集合变化会真实执行 remount/reload（`effective_services` 路由）；
 - `Grant` 的 `services` 是该插件完整普通授权集合并替换其普通授权；支持聚合节点路径（按段边界覆盖子树）与 `/**` 归一化；禁止授予 `/`、`/system/**` 或操作内部身份；
 - `Delete` 的 `spec.targetKind` 为 `Plugin` 或 `Grant`；删除插件前先做 desired-state import 校验，有依赖者会被拒绝，需在同一文档删除依赖闭包；
 - apply 变更写入 DB、快照与审计；dry-run 同样返回 action 列表（`created/updated/deleted/pruned` 等）。

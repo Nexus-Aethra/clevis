@@ -4,20 +4,28 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-CARGO="${CARGO:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo}"
-RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc}"
+CARGO="${CARGO:-/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/cargo}"
+RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc}"
 export RUSTC
 
 "$CARGO" build --release -p clevis-cli
 
-./target/release/clevis rpc generate plugins/plugin-a
-./target/release/clevis rpc generate plugins/plugin-b
-./target/release/clevis rpc generate plugins/cli-control
-./target/release/clevis rpc generate plugins/system/nexusdb
-./target/release/clevis rpc check plugins/plugin-a
-./target/release/clevis rpc check plugins/plugin-b
-./target/release/clevis rpc check plugins/cli-control
-./target/release/clevis rpc check plugins/system/nexusdb
+./target/release/clevis rpc generate plugins/example/plugin-a
+./target/release/clevis rpc generate plugins/example/plugin-b
+./target/release/clevis rpc generate plugins/example/storage-demo
+./target/release/clevis rpc generate plugins/common/storage
+./target/release/clevis rpc generate plugins/sys/cli-control
+./target/release/clevis rpc generate plugins/sys/nexusdb
+./target/release/clevis rpc generate plugins/ui/ui-bridge
+./target/release/clevis rpc generate plugins/ui/ui-demo
+./target/release/clevis rpc check plugins/example/plugin-a
+./target/release/clevis rpc check plugins/example/plugin-b
+./target/release/clevis rpc check plugins/example/storage-demo
+./target/release/clevis rpc check plugins/common/storage
+./target/release/clevis rpc check plugins/sys/cli-control
+./target/release/clevis rpc check plugins/sys/nexusdb
+./target/release/clevis rpc check plugins/ui/ui-bridge
+./target/release/clevis rpc check plugins/ui/ui-demo
 
 "$CARGO" build --release --workspace
 
@@ -31,16 +39,16 @@ DATA_DIR="$CLEVIS_ROOT/data"
 SOCKET="$CLEVIS_ROOT/control.sock"
 CONFIG="$CLEVIS_ROOT/clevis.conf"
 rm -rf "$CLEVIS_ROOT"
-mkdir -p "$PLUGIN_ROOT/system/nexusdb" "$PLUGIN_ROOT/system/cli-control" "$PLUGIN_ROOT/plugin-a" "$PLUGIN_ROOT/plugin-b"
+mkdir -p "$PLUGIN_ROOT/sys/nexusdb" "$PLUGIN_ROOT/sys/cli-control" "$PLUGIN_ROOT/example/plugin-a" "$PLUGIN_ROOT/example/plugin-b"
 
-cp plugins/system/nexusdb/plugin.clevis "$PLUGIN_ROOT/system/nexusdb/"
-ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$PLUGIN_ROOT/system/nexusdb/"
-cp plugins/cli-control/plugin.clevis "$PLUGIN_ROOT/system/cli-control/"
-ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$PLUGIN_ROOT/system/cli-control/"
-cp plugins/plugin-a/plugin.clevis "$PLUGIN_ROOT/plugin-a/"
-ln -sf "$ROOT/target/release/libclevis_plugin_a_v1.so" "$PLUGIN_ROOT/plugin-a/"
-cp plugins/plugin-b/plugin.clevis "$PLUGIN_ROOT/plugin-b/"
-ln -sf "$ROOT/target/release/libclevis_plugin_b.so" "$PLUGIN_ROOT/plugin-b/"
+cp plugins/sys/nexusdb/plugin.clevis "$PLUGIN_ROOT/sys/nexusdb/"
+ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$PLUGIN_ROOT/sys/nexusdb/"
+cp plugins/sys/cli-control/plugin.clevis "$PLUGIN_ROOT/sys/cli-control/"
+ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$PLUGIN_ROOT/sys/cli-control/"
+cp plugins/example/plugin-a/plugin.clevis "$PLUGIN_ROOT/example/plugin-a/"
+ln -sf "$ROOT/target/release/libclevis_plugin_a_v1.so" "$PLUGIN_ROOT/example/plugin-a/"
+cp plugins/example/plugin-b/plugin.clevis "$PLUGIN_ROOT/example/plugin-b/"
+ln -sf "$ROOT/target/release/libclevis_plugin_b.so" "$PLUGIN_ROOT/example/plugin-b/"
 
 cat > "$CONFIG" <<'EOF'
 # demo host config: paths come from environment variables
@@ -58,8 +66,8 @@ echo "== stage 1: dual plugin RPC =="
 ./target/release/clevis-host demo \
   --a "$ROOT/target/release/libclevis_plugin_a_v1.so" \
   --b "$ROOT/target/release/libclevis_plugin_b.so" \
-  --a-manifest "$ROOT/plugins/plugin-a/plugin.clevis" \
-  --b-manifest "$ROOT/plugins/plugin-b/plugin.clevis"
+  --a-manifest "$ROOT/plugins/example/plugin-a/plugin.clevis" \
+  --b-manifest "$ROOT/plugins/example/plugin-b/plugin.clevis"
 
 echo "== stage 2: in-flight reload and rollback =="
 ./target/release/clevis-host reload-demo \
@@ -162,7 +170,7 @@ fi
 
 RELOAD=$(./target/release/clevis plugin reload plugin-a \
   --library "$ROOT/target/release/libclevis_plugin_a_v2.so" \
-  --manifest "$ROOT/.clevis/plugins/plugin-a/plugin.clevis" \
+  --manifest "$ROOT/.clevis/plugins/example/plugin-a/plugin.clevis" \
   --socket "$SOCKET")
 printf '%s\n' "$RELOAD"
 [[ "$RELOAD" == *"committed"* ]]

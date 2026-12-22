@@ -11,5 +11,5 @@ v2 = []
 state_v2 = []
 
 [dependencies]
-clevis-plugin-sdk = { path = "../../crates/runtime/clevis-plugin-sdk" }
-clevis-rpc = { path = "../../crates/foundation/clevis-rpc" }
+clevis-plugin-sdk = { path = "../../../crates/runtime/clevis-plugin-sdk" }
+clevis-rpc = { path = "../../../crates/foundation/clevis-rpc" }

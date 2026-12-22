@@ -15,6 +15,7 @@ impl Runtime {
         let lease = self.acquire(&requested_service)?;
         let mut request = request;
         request.service = lease.logical_path.clone();
+        let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
         lease.generation.invoke(request)
     }
 
@@ -40,6 +41,7 @@ impl Runtime {
             .allocate(caller_id, &requested_service, &request.method);
         let runtime = Arc::clone(self);
         let request_id = request.id;
+        let thread_caller = caller_id.to_string();
         let thread_cancel = cancel.clone();
         let spawn = std::thread::Builder::new()
             .name(format!("clevis-task-{task_id}"))
@@ -53,7 +55,7 @@ impl Runtime {
                     );
                     return;
                 }
-                let result = runtime.invoke_with_lease(lease, request);
+                let result = runtime.invoke_with_lease(lease, request, &thread_caller);
                 let cancelled = thread_cancel.load(Ordering::Acquire);
                 let failed = result.is_err();
                 let response = match result {
@@ -81,7 +83,9 @@ impl Runtime {
         &self,
         lease: Lease,
         request: RpcRequest,
+        caller_id: &str,
     ) -> Result<RpcResponse, CoreError> {
+        let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
         lease.generation.invoke(request)
     }
 
@@ -141,6 +145,7 @@ impl Runtime {
         let lease = self.acquire(&requested_service)?;
         let method = request.method.clone();
         request.service = lease.logical_path.clone();
+        let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
         let chunks = lease.generation.stream(request)?;
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed);
         let entry = StreamEntry {

@@ -140,7 +140,7 @@ pub(crate) fn reload_plugin_record(
     )
     .map_err(|e| format!("trust check {plugin_id}: {e}"))?;
     if system_plugin
-        && !library_abs.starts_with(system.config.plugin_dir.join("system"))
+        && !is_host_managed_plugin_path(&system.config.plugin_dir, &library_abs)
         && !(trust_report.signed && trust_report.verified)
     {
         return Err(format!(
@@ -398,7 +398,7 @@ pub(crate) fn set_enabled(
             )
             .map_err(|e| format!("trust check {plugin_id}: {e}"))?;
             if system_plugin
-                && !library_abs.starts_with(system.config.plugin_dir.join("system"))
+                && !is_host_managed_plugin_path(&system.config.plugin_dir, &library_abs)
                 && !(trust_report.signed && trust_report.verified)
             {
                 return Err(format!(

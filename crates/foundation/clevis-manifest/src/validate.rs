@@ -50,6 +50,12 @@ impl Manifest {
                     message: format!("invalid mount path: {mount}"),
                 });
             }
+            if is_path_within("/initial", mount) || is_path_within("/close", mount) {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!("mount path is reserved for lifecycle interfaces: {mount}"),
+                });
+            }
         }
 
         let mut type_names = HashSet::new();
@@ -99,8 +105,34 @@ impl Manifest {
         detect_type_cycles(&references)?;
 
         let mut provided = HashSet::new();
+        let initial_path = format!("/common/initial/{}", self.plugin.id);
+        let close_path = format!("/common/close/{}", self.plugin.id);
         for service in &self.provides {
             validate_path(&service.path, line)?;
+            let is_initial = service.path == initial_path;
+            let is_close = service.path == close_path;
+            let is_lifecycle_candidate = is_path_within("/initial", &service.path)
+                || is_path_within("/common/initial", &service.path);
+            let is_close_candidate = is_path_within("/close", &service.path)
+                || is_path_within("/common/close", &service.path);
+            if is_lifecycle_candidate && !is_initial {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "initial interface must use {initial_path}, got {}",
+                        service.path
+                    ),
+                });
+            }
+            if is_close_candidate && !is_close {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "close interface must use {close_path}, got {}",
+                        service.path
+                    ),
+                });
+            }
             if service.description.trim().is_empty() {
                 return Err(ManifestError::Invalid {
                     line,
@@ -139,6 +171,32 @@ impl Manifest {
                     });
                 }
                 validate_method_types(&service.path, method, &type_names, line)?;
+            }
+            if is_initial && service.methods.is_empty() {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: "initial interface requires at least one method".into(),
+                });
+            }
+            if is_close {
+                let Some(method) = service.methods.first() else {
+                    return Err(ManifestError::Invalid {
+                        line,
+                        message: "close interface requires rpc close(bytes) -> bytes".into(),
+                    });
+                };
+                if service.methods.len() != 1
+                    || method.name != "close"
+                    || method.kind != MethodKind::Rpc
+                    || method.input != "bytes"
+                    || method.output != "bytes"
+                {
+                    return Err(ManifestError::Invalid {
+                        line,
+                        message: "close interface requires exactly rpc close(bytes) -> bytes"
+                            .into(),
+                    });
+                }
             }
         }
         for import in &self.imports {

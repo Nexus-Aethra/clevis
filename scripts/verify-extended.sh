@@ -5,13 +5,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 if [ -z "${CARGO:-}" ]; then
-  if [ -x /home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo ]; then
-    CARGO=/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo
+  if [ -x /home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/cargo ]; then
+    CARGO=/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/cargo
   else
     CARGO="$(command -v cargo)"
   fi
 fi
-RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc}"
+RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc}"
 export RUSTC
 
 if [ "${CLEVIS_SKIP_BUILD:-0}" != "1" ]; then
@@ -20,15 +20,15 @@ fi
 
 EXT="$ROOT/.clevis-ext"
 rm -rf "$EXT"
-mkdir -p "$EXT/plugins/system/nexusdb" "$EXT/plugins/system/cli-control" "$EXT/plugins/plugin-a" "$EXT/plugins/plugin-b" "$EXT/data" "$EXT/keys"
+mkdir -p "$EXT/plugins/sys/nexusdb" "$EXT/plugins/sys/cli-control" "$EXT/plugins/example/plugin-a" "$EXT/plugins/example/plugin-b" "$EXT/data" "$EXT/keys"
 
 # Reuse demo packaging of system + user plugins.
-cp plugins/system/nexusdb/plugin.clevis "$EXT/plugins/system/nexusdb/"
-ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/system/nexusdb/"
-cp plugins/cli-control/plugin.clevis "$EXT/plugins/system/cli-control/"
-ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/system/cli-control/"
-cp plugins/plugin-a/plugin.clevis "$EXT/plugins/plugin-a/"
-cp plugins/plugin-b/plugin.clevis "$EXT/plugins/plugin-b/"
+cp plugins/sys/nexusdb/plugin.clevis "$EXT/plugins/sys/nexusdb/"
+ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/sys/nexusdb/"
+cp plugins/sys/cli-control/plugin.clevis "$EXT/plugins/sys/cli-control/"
+ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/sys/cli-control/"
+cp plugins/example/plugin-a/plugin.clevis "$EXT/plugins/example/plugin-a/"
+cp plugins/example/plugin-b/plugin.clevis "$EXT/plugins/example/plugin-b/"
 
 # Build v2 bits for reload/rollback/snapshot restore.
 "$CARGO" build --release -p clevis-plugin-a --features v2 >/dev/null
@@ -45,8 +45,8 @@ cp "$KEY.pub" "$PUB"
 for lib in "$EXT/libclevis_plugin_a.so" "$EXT/libclevis_plugin_a_v2_ext.so" "$EXT/libclevis_plugin_b.so"; do
   ./target/release/clevis trust sign "$lib" --key "$KEY" >/dev/null
 done
-ln -sf "$EXT/libclevis_plugin_a.so" "$EXT/plugins/plugin-a/"
-ln -sf "$EXT/libclevis_plugin_b.so" "$EXT/plugins/plugin-b/"
+ln -sf "$EXT/libclevis_plugin_a.so" "$EXT/plugins/example/plugin-a/"
+ln -sf "$EXT/libclevis_plugin_b.so" "$EXT/plugins/example/plugin-b/"
 
 cat > "$EXT/clevis.conf" <<'EOF'
 plugin_dir ${CLEVIS_EXT_PLUGIN_DIR}
@@ -157,7 +157,7 @@ CALL=$(./target/release/clevis call /team/alpha/a ping --as cli --socket "$SOCK"
 assert_contains "$CALL" 'pong A' "route preserved after config reload"
 
 echo "== extended 3: hot reload, rollback and snapshot restore =="
-RELOAD=$(./target/release/clevis plugin reload plugin-a --library "$EXT/libclevis_plugin_a_v2_ext.so" --manifest "$EXT/plugins/plugin-a/plugin.clevis" --socket "$SOCK")
+RELOAD=$(./target/release/clevis plugin reload plugin-a --library "$EXT/libclevis_plugin_a_v2_ext.so" --manifest "$EXT/plugins/example/plugin-a/plugin.clevis" --socket "$SOCK")
 assert_contains "$RELOAD" '"status":"committed"' "reload committed"
 CALL=$(./target/release/clevis call /team/alpha/a ping --as cli --socket "$SOCK")
 assert_contains "$CALL" 'pong A v2' "v2 served on mounted route"
@@ -286,7 +286,7 @@ BENCH=$(./target/release/clevis-host bench --a "$ROOT/target/release/libclevis_p
 assert_contains "$BENCH" "async/stream/event/shm checks passed" "benchmark and rpc extensions"
 
 echo "== extended 6: build, sign and install immutable package, restart =="
-BUILD_OUT=$(./target/release/clevis build plugins/plugin-a --out "$EXT/build")
+BUILD_OUT=$(./target/release/clevis build plugins/example/plugin-a --out "$EXT/build")
 ART_DIR=$(printf '%s' "$BUILD_OUT" | json_get artifactDir)
 assert_contains "$BUILD_OUT" '"backend":"cargo"' "build backend recorded"
 ART_LIB=$(find "$ART_DIR" -maxdepth 1 -name 'lib*.so' | head -1)
@@ -331,7 +331,7 @@ assert_contains "$CALL" '"ok":true' "remember before migration"
 CARGO_TARGET_DIR="$EXT/target-state2" "$CARGO" build --release -p clevis-plugin-a --features state_v2 >/dev/null
 cp "$EXT/target-state2/release/libclevis_plugin_a.so" "$EXT/libclevis_plugin_a_state2.so"
 ./target/release/clevis trust sign "$EXT/libclevis_plugin_a_state2.so" --key "$KEY" >/dev/null
-sed 's/^state 1$/state 2/' plugins/plugin-a/plugin.clevis > "$EXT/plugin-a-state2.clevis"
+sed 's/^state 1$/state 2/' plugins/example/plugin-a/plugin.clevis > "$EXT/plugin-a-state2.clevis"
 RELOAD_STATE=$(./target/release/clevis plugin reload plugin-a --library "$EXT/libclevis_plugin_a_state2.so" --manifest "$EXT/plugin-a-state2.clevis" --socket "$SOCK")
 assert_contains "$RELOAD_STATE" '"status":"committed"' "state schema migration committed"
 SNAP_STATE=$(./target/release/clevis snapshot --socket "$SOCK")
@@ -383,7 +383,7 @@ trap - EXIT
 
 echo "== extended 9: npm/git build backends and multi-language SDKs =="
 mkdir -p "$EXT/npm-src"
-cp plugins/plugin-a/plugin.clevis "$EXT/npm-src/plugin.clevis"
+cp plugins/example/plugin-a/plugin.clevis "$EXT/npm-src/plugin.clevis"
 cp target/release/libclevis_plugin_a.so "$EXT/npm-src/prebuilt.so"
 cat > "$EXT/npm-src/package.json" <<'EOF'
 {
@@ -408,8 +408,8 @@ GIT_OUT=$(./target/release/clevis build "$GIT_REPO" --backend git --rev "$REV" -
 assert_contains "$GIT_OUT" "\"git_commit\":\"$REV\"" "git backend provenance commit"
 
 for lang in rust c typescript python go; do
-  ./target/release/clevis sdk generate plugins/plugin-a --lang "$lang" --mode both --out "$EXT/sdk/$lang" >/dev/null
-  CHECK=$(./target/release/clevis sdk check plugins/plugin-a --lang "$lang" --mode both --out "$EXT/sdk/$lang")
+  ./target/release/clevis sdk generate plugins/example/plugin-a --lang "$lang" --mode both --out "$EXT/sdk/$lang" >/dev/null
+  CHECK=$(./target/release/clevis sdk check plugins/example/plugin-a --lang "$lang" --mode both --out "$EXT/sdk/$lang")
   assert_contains "$CHECK" '"ok":true' "sdk check $lang"
 done
 gcc -std=c11 -fsyntax-only -I "$EXT/sdk/c/include" "$EXT/sdk/c/src/plugin_a.c"
@@ -417,6 +417,6 @@ python3 -m py_compile "$EXT/sdk/python/src/plugin_a.py"
 mkdir -p "$EXT/sdk/go-mod"
 cp "$EXT/sdk/go/plugin_a/plugin_a.go" "$EXT/sdk/go-mod/"
 (cd "$EXT/sdk/go-mod" && go mod init clevis.test/sdk >/dev/null 2>&1 && go build ./...)
-./target/release/clevis idl export plugins/plugin-a --out "$EXT/plugin-a.idl.json" >/dev/null
+./target/release/clevis idl export plugins/example/plugin-a --out "$EXT/plugin-a.idl.json" >/dev/null
 assert_contains "$(cat "$EXT/plugin-a.idl.json")" '"ir_version": 1' "IDL IR export"
 echo "extended verification passed"
