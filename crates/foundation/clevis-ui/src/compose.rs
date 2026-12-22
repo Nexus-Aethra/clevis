@@ -1,12 +1,18 @@
 use crate::protocol::UiSurface;
 
-/// Canonical snapshot ordering: window, slot rank, explicit order, owner and
-/// surface id. Renderers may regroup slots but keep this order within a slot.
+/// Canonical snapshot ordering: window, settings category, slot rank, explicit
+/// order, owner and surface id. Renderers may regroup slots but keep this order
+/// within a slot.
 pub fn sort_surfaces(surfaces: &mut [UiSurface]) {
     surfaces.sort_by(|left, right| {
         left.contribution
             .window
             .cmp(&right.contribution.window)
+            .then_with(|| {
+                left.contribution
+                    .category_or_default()
+                    .cmp(right.contribution.category_or_default())
+            })
             .then_with(|| {
                 left.contribution
                     .slot

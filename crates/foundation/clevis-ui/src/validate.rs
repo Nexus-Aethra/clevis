@@ -92,6 +92,9 @@ pub fn validate_contribution(contribution: &UiContribution) -> Result<(), String
     }
     validate_identifier(&contribution.surface_id, "surface_id", 64)?;
     validate_identifier(&contribution.window, "window", 64)?;
+    if let Some(category) = &contribution.category {
+        validate_identifier(category, "category", 64)?;
+    }
     if let Some(title) = &contribution.title {
         if title.is_empty() {
             return Err("title must not be empty when present".into());

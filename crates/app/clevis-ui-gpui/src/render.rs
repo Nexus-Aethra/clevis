@@ -516,6 +516,7 @@ pub fn render_node(
                             node_id.clone(),
                             action.clone(),
                             payload.clone(),
+                            cx,
                         );
                         cx.notify();
                     }))
@@ -658,6 +659,7 @@ pub fn render_node(
                             node_id.clone(),
                             action.clone(),
                             payload.clone(),
+                            cx,
                         );
                         cx.notify();
                     }))
@@ -1067,6 +1069,7 @@ fn render_graph_node(
                 node_id.clone(),
                 action.clone(),
                 payload.clone(),
+                cx,
             );
             cx.stop_propagation();
             cx.notify();

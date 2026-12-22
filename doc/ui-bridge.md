@@ -38,7 +38,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 - **为什么是 `/ui/<plugin_id>`**：runtime 要求普通插件的所有 provide 服务落在自身挂载点内；桥的清单 import `/ui` 按段边界覆盖全部贡献者，权限也只需一次授予 `/ui`，同时避免把回调放到任意全局路径。
 - **所有者由调用方身份决定，不由文档字段决定**：`clevis-abi` HostApi v7 新增 `caller_id` 回调，SDK 暴露 `HostContext::caller_id()`。runtime 在同步、异步、流式调用入口压入调用方身份（嵌套调用维护栈），因此 `ui-bridge` 能可靠知道每次 `publish/remove` 的真实调用方；UI 文档中不允许出现 `owner` 字段（反序列化会拒绝未知字段）。创建插件期间的调用回退为插件自身 ID。
 - **角色隔离**：`ui-bridge` 拒绝渲染端身份（`cli` / `host` / `cli-control`）调用 `publish/remove/check`，拒绝普通插件身份调用 `sync/action`，并拒绝 `ui-bridge` 向自己发布 surface。
-- **挂载冲突检测**：同一个 `window + slot + order` 只能由一个 surface 占用。`check` 接受 `MountCheckRequest {contribution}`，返回 `{owner,surface_id,ok,conflict?}`；`publish` 与 action callback 更新遇到冲突时返回 `MOUNT_CONFLICT`，不会覆盖已有 surface。同一 owner/surface 的更新会排除自身，不视为冲突。
+- **挂载冲突检测**：同一个 `window + slot + order` 只能由一个 surface 占用；对 `window: "settings"`，挂载身份还包含 `category`（缺省为 `core`），因此不同设置分类可以复用同一 `slot + order`，同分类内仍冲突。`check` 接受 `MountCheckRequest {contribution}`，返回 `{owner,surface_id,ok,conflict?}`；`publish` 与 action callback 更新遇到冲突时返回 `MOUNT_CONFLICT`，不会覆盖已有 surface。同一 owner/surface 的更新会排除自身，不视为冲突。
 
 ## 2. 协议 v1（`crates/foundation/clevis-ui`）
 
@@ -84,7 +84,8 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 
 - `protocol`：必须为 `1`；
 - `surface_id`：贡献者命名空间内的稳定 ID（同一 `owner + surface_id` 覆盖旧文档）；
-- `window`：默认 `main`；GPUI 首版渲染 `main`，桥本身转发所有窗口；
+- `window`：默认 `main`；GPUI 设置页打开时接收 `settings`，主页接收 `home`（兼容旧 `main`），桥本身转发所有窗口；
+- `category`：可选设置分类标识（1..64 字节，字符集同其它标识符），仅在 `window: "settings"` 时参与分类展示；省略时默认归入 `core` 并保持线格式省略（旧 surface 无需改动）；例如 `"window": "settings", "category": "tools"`；单层分类，无自定义显示名/图标/排序元数据；
 - `slot`：`top | left | center | right | bottom`（默认 `center`）；
 - `order`：同 slot 内的排序权重（升序，随后按 owner、surface_id 稳定排序）；
 - `root`：节点树。节点 `id` 在单份文档内唯一。
@@ -113,17 +114,19 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 - 节点数 ≤ 1024，嵌套深度 ≤ 24，总文本 ≤ 64 KiB，单个文本/按钮/标题长度受限，控制字符（除 text 中的换行/制表）被拒绝；
 - `list_item` 限制：`title` ≤ 120 bytes、`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`depth` 必须为 0..=8；`icon` 仅接受 `folder` / `folder_open`；`grid.columns` 必须为 1..=4；`row/column.gap` 必须为 0..=12；`spacer.size` 必须为 1..=12；
 - `graph` 限制：`nodes` ≤ 64、`edges` ≤ 128；graph 节点 ID 在整份文档内唯一，`label` 必填且 ≤ 120 bytes，`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`action` 合法；`edges` 的 `from/to` 必须引用已存在节点且禁止自环，`label` ≤ 120 bytes；
-- 按钮与 `list_item` 的 `payload` JSON ≤ 16 KiB；动作名与 node/surface/owner/window 使用受限字符集（字母数字与 `._-`）；
+- 按钮与 `list_item` 的 `payload` JSON ≤ 16 KiB；动作名与 node/surface/owner/window/category 使用受限字符集（字母数字与 `._-`）；`category` 若提供必须为 1..64 字节合法标识符；
 - 最多保存 `MAX_SURFACES = 128` 个 surface；重复 `(owner, surface_id)` 为更新；
 - 未知 type/字段、重复节点 id、非法动作名都会导致 `BAD_REQUEST`。
 
 ### 2.3 组合与渲染规则
 
-- 桥按 `window, slot rank, order, owner, surface_id` 规范化排序后返回快照；渲染端可以再次按 slot 分组，但不得改变同 slot 内的确定性顺序；
+- 桥按 `window, settings category（默认 core）, slot rank, order, owner, surface_id` 规范化排序后返回快照；渲染端可以再次按 slot 分组，但不得改变同 slot 内的确定性顺序；
 - 同一窗口中多个贡献者按 slot 组合。GPUI 首版的布局规则：
   - `top` / `bottom`：全宽条带，多个 surface 纵向堆叠；
   - 中间行：`left`（272px 可滚动侧栏）、`center`（自适应主区域）、`right`（340px 可滚动侧栏），三栏之间 12px 间距、窗口外缘 16px padding；
   - 每个 slot 内按 `order` 纵向堆叠；`panel.grow` 在所在列中撑满剩余高度，配合 `spacer.grow` 可把脚注压到底部；
+  - **设置中心（`window: "settings"`）**：左侧为 204px 分类侧栏，右侧为当前分类内容区，两者是同一行内的并列 flex 子项；侧栏固定展示并默认选中 `Core`（`core`），其它分类从当前 settings surface 的 `category` 动态发现并按分类 ID 稳定排序，不硬编码任何插件或具体分类。本地内置管理面板归属 `core`，远端 settings surface 缺省也归入 `core`；切换分类只展示该分类的 surface，分类为空时显示空态。侧栏与内容区各自裁剪，内容区 `min-width: 0` + `overflow: hidden`，任意 surface 无法覆盖侧栏；设置内容区内仍按 slot 组合，但远端 surface 按固有高度参与布局（`panel.grow` 只在其自身 surface 容器内生效），不会独占整个分类列或设置壳。分类切换不重播打开动画；
+  - **设置壳层动画**：打开/关闭设置页时由渲染端统一播放 220ms 淡入 + 轻微缩放入场（内容内缩边距恢复到满幅）+ 分类侧栏自左渐入，插件无需实现任何动画；每次打开/关闭转换生成唯一动画 ID，快照刷新、重绘或 `cx.notify()` 不会反复触发；齿轮球位于壳层之外并保持可交互，动画不阻塞关闭/重开或分类切换；动画自动遵守 GPUI `App::reduce_motion`（`AnimationExt::with_animation` 在减少动画时直接呈现终态），减少动画下关闭立即完成；
   - 每个远端 surface 顶端显示归属标记：小圆点 + `REMOTE` + owner、等宽的 `surface_id` 与 `seq` 胶囊；本地管理面板不显示该标记；
   - `list_item.depth` 仅作为缩进层级提示（GPUI 每级缩进 18px），不携带像素坐标或路径连接符；`list_item.icon` 只表达语义图标（`folder` / `folder_open`，GPUI 渲染为文件夹与展开/进入控件）；文件夹层级、当前层级、面包屑与节点集合由界面贡献者或渲染端自行决定；
   - `graph` 的布局完全由渲染端决定：GPUI 按依赖关系自上而下分层（根在上、依赖方在上、被依赖的提供方在下），有向边带箭头与导入路径标签；同层相邻节点的循环依赖用带垂直偏移的水平箭头直连（`▸` / `◂`），其他循环依赖节点共处一行并把边绕到该行下方（`▴`）；节点卡片可点击并进入可交互元素快照，文档不传像素坐标或配色；
@@ -165,16 +168,16 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 ## 4. 可选内嵌 GPUI 渲染插件（`ui-renderer` → `/ui/render/r-gpui`）
 
 - 位置、命名空间与打包：`crates/app/clevis-ui-gpui` 提供 GPUI 渲染库（`clevis_ui_gpui`，使用 `gpui`/`gpui_platform` 0.3）；`plugins/ui/render/r-gpui` 将其打包为可选 cdylib 插件 `libclevis_ui_renderer.so`（插件 ID 仍为 `ui-renderer`）。**渲染端服务统一使用 `/ui/render/<renderer-id>` 命名空间**，GPUI 渲染器挂载并提供 `/ui/render/r-gpui`，未来的 Web/Go/其他框架渲染器可并列使用 `/ui/render/r-web` 等路径。宿主二进制本身不链接 GPUI；把 `ui-renderer` 放进 `plugin_dir` 时由宿主加载并打开窗口，不放或禁用该插件时宿主保持无头运行。
-- 启动与生命周期：插件 `new()` 在独立线程中初始化 GPUI 应用并打开 1400×880 窗口；`plugin reload ui-renderer` 会停止旧窗口并重建，`plugin unload` 会退出 UI 线程与后台 worker，宿主继续运行。无 `DISPLAY`/`WAYLAND_DISPLAY` 时插件不启动窗口，`info` 返回原因，宿主不受影响。
+- 启动与生命周期：插件 `new()` 在独立线程中初始化 GPUI 应用并打开 1640×920 窗口（为设置分类侧栏留出宽度，同时保持 Core 原有三栏布局与 688px 依赖图视口完整显示）；`plugin reload ui-renderer` 会停止旧窗口并重建，`plugin unload` 会退出 UI 线程与后台 worker，宿主继续运行。无 `DISPLAY`/`WAYLAND_DISPLAY` 时插件不启动窗口，`info` 返回原因，宿主不受影响。
 - 控制连接与权限：宿主 `serve` 启动时通过内部环境变量 `CLEVIS_HOST_CONTROL_SOCKET` 告知插件控制 socket 路径；插件内 worker 仍以 `cli` 身份连接已认证控制 socket（token 从 `<socket>.token` 读取），因此管理动作、远端动作与权限模型与独立渲染端一致。bootstrap 已授予 `cli` 访问 `/ui/bridge` 与聚合路径 `/ui/render`（按段边界覆盖 `/ui/render/*` 下所有渲染端服务）。
 - 主题：插件配置或环境变量选择纯色主题，默认 `black`（背景精确 `#000000`）；`clevis config set ui-renderer --json '{"theme":"white"}'` 或启动宿主时设置 `CLEVIS_UI_THEME=white` 可切换纯白（`#ffffff`）独立亮色调色板。
 - 自截屏、信息与交互接口（`/ui/render/r-gpui`）：
   - `screenshot`：payload `{"out":"/path/file.png"}`，通过 X11 读取当前进程的 GPUI 窗口并写出 PNG，返回 `{ok,path,width,height,bytes}`；当前仅支持 X11（Xvfb 或 XWayland 下窗口运行于 X11 时），原生 Wayland 返回明确错误。
   - `info`：返回 pid、主题、控制 socket、UI 线程是否运行、窗口尺寸（X11 下附带 `x11: true`、`width`、`height`）与当前 `element_count`；未启动时附带 `start_error`。
   - `activate`：payload `{}`，让已有 GPUI 窗口回到前台；宿主 `launch` 调用 `/ui/render/r-gpui info` 前会先激活窗口，桌面图标因此不会只返回状态而不聚焦界面。
-  - `elements`：payload `{}`，返回当前可交互元素快照 `{ok,count,elements}`。元素来自本地管理面板的可见节点与 `window: "main"` 的远端 surface，包含 `button`、`list_item` 与 `graph` 节点（`kind: "graph_node"`）：
+  - `elements`：payload `{}`，返回当前可交互元素快照 `{ok,count,elements}`。元素来自当前可见的本地管理面板节点、设置中心分类项（`shell.settings.category.<category>`，action `admin.settings.category`，payload `{"category":"..."}`）以及当前页面接收的远端 surface（设置页为当前分类的 `window: "settings"` surface，主页为 `window: "home/main"` surface），包含 `button`、`list_item` 与 `graph` 节点（`kind: "graph_node"`）：
     - 字段：`id`（稳定元素 ID）、`node_id`、`kind`、`label`、可选 `subtitle`、`action`、可选 `payload`、`selected`、`disabled`、`origin`（`local` / `remote`）、可选 `owner`/`surface_id`/`seq`、`slot`、`order`、可选 `depth`；
-    - ID 规则：本地元素为 `local:<node_id>`，远端元素为 `remote:<owner>/<surface_id>:<node_id>`（例如 `local:admin.folder.item._ui`、`local:admin.folder.up`、`local:admin.folder.crumb._ui`、`local:admin.map.host`、`local:admin.map.node.ui-demo`、`local:admin.map.zoom_in`、`local:admin.inspector.action`、`remote:ui-demo/demo.panel:ui-demo.increment`）；
+    - ID 规则：本地元素为 `local:<node_id>`，远端元素为 `remote:<owner>/<surface_id>:<node_id>`，壳层固定控件使用 `shell.settings.orb` 与 `shell.settings.category.<category>`（例如 `local:admin.folder.item._ui`、`local:admin.folder.up`、`local:admin.folder.crumb._ui`、`local:admin.map.host`、`local:admin.map.node.ui-demo`、`local:admin.map.zoom_in`、`local:admin.inspector.action`、`remote:ui-demo/demo.panel:ui-demo.increment`）；
     - 排序：先按 slot（`top/left/center/right/bottom`）的渲染顺序，再按 `order`、`origin`、`id` 稳定排序；`disabled: true` 的元素仍会列出，但点击会被拒绝；
     - 元素快照随快照刷新、bridge 同步、文件夹导航、插件聚焦/详情分页、接口详情、缩放状态、Activity 显隐、本地动作与远端 surface 更新同步刷新。
   - `click`：payload `{"id":"<元素 ID>"}`，按当前元素快照解析并复用 UI 自身的动作分发：本地元素走本地管理动作（权限与按钮点击完全一致），远端元素走 `/ui/bridge action`（附带所属 `owner`、`surface_id` 与 `seq`）。成功返回 `{ok,clicked}`；元素不存在/已过期、`disabled` 或 2 秒内未响应返回 `CLICK_FAILED`，请求格式错误返回 `BAD_REQUEST`，UI 未启动或窗口线程已停止返回 `UNAVAILABLE`。点击会等待 UI 完成一次重绘并额外留出约 20ms 渲染间隔再返回，便于随后立即调用 `screenshot` 获取更新后的画面；每次调用只点击一个元素，不按截图坐标模拟点击。
@@ -197,7 +200,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 - 界面组合：
   - **本地内置管理面板**（renderer 作为可信本地身份）：通过同一套 `UiNode` 模型渲染 `clevis.status`（top，`order` 0）、`clevis.plugins`（left，`order` 0）、`clevis.map`（center，`order` 0，未打开详情时）、`clevis.detail`（center，`order` 0，打开详情时）、`clevis.inspector`（right，`order` 0，聚焦或选中插件时）与 `clevis.audit`（right，`order` 100）。顶栏精简为 `Clevis` / `CONTROL PLANE`、连接状态、`Refresh`（Activity 隐藏时追加 `Show activity`；仅 UI bridge 出错时显示 `UI bridge unavailable`）；backend 与插件计数固定在左栏底部。
   - 窗口装饰：Linux 使用 GPUI client-side decorations，避免系统服务端标题栏的灰色边框；应用自绘 28px 无文字拖拽标题栏，提供窗口拖动、最小化与关闭。平台不支持客户端装饰时 GPUI 会回退到服务端装饰。
-- 页面壳层：主画布默认保持空白，只在左下角显示悬浮齿轮球；顶栏、Library、依赖图、Inspector、Activity 与详情全部属于系统设置页，点击齿轮球才挂载。设置页内再次点击齿轮球返回空白主画布并清空聚焦/详情状态。主页的五个 bridge slot 保留给后续 agent/服务/页面：贡献者使用 `window: "home"`（兼容旧 `main`）挂载主页，使用 `window: "settings"` 挂载设置页；设置页打开时只接收 `settings`，主页打开时只接收 `home/main`。
+- 页面壳层：主画布默认保持空白，只在左下角显示悬浮齿轮球；设置页是带左侧分类边栏（Core 默认选中）和右侧内容区的设置中心，顶栏、Library、依赖图、Inspector、Activity 与详情属于 `Core` 分类，点击齿轮球挂载/关闭设置中心，关闭时播放统一壳层动画并清空聚焦/详情状态。主页的五个 bridge slot 保留给后续 agent/服务/页面：贡献者使用 `window: "home"`（兼容旧 `main`）挂载主页，使用 `window: "settings"` 挂载设置页；设置页打开时只接收 `settings` 并按 `category` 归入分类（省略时默认 `core`），主页打开时只接收 `home/main`。分类侧栏和动画由设置壳统一提供，远端 settings surface 只提供当前分类内容。
 - 左栏 `LIBRARY` 根据插件 `path` 构建文件夹层级并**只显示当前层级的直接子文件夹与插件**；根层显示 `system` / `ui` 等顶层文件夹。文件夹行只显示文件夹图标、名称与子树插件计数（不使用展开三角），点击通过 `admin.folder.open`（payload `{"path":"/ui"}`）进入下一级。进入文件夹后顶部显示紧凑面包屑（`Up` / `root` / 各段路径，段间用 `›` 分隔，当前层级选中；`Up`、`root` 与各级按钮均触发 `admin.folder.open`），支持长路径逐级上下切换；当前文件夹在快照更新后不存在时自动回退到最近存在的祖先目录。插件叶节点点击触发 `admin.focus`：不直接打开详情页，而是定位、居中放大（125%）并高亮该插件节点，同时把右栏切换为 Inspector 简介。
   - 中栏为初始有向依赖图与插件多级页面：未打开详情时渲染 `clevis.map`，由快照中的插件及清单 import/provide 关系实时生成带根节点的 `UiNode::Graph`。顶部 `Clevis Host` 根节点（`admin.map.host`，badge `root`，点击触发 `admin.refresh`）沿有向边可达所有插件；插件节点（`admin.map.node.<id>`，点击触发 `admin.inspect`）显示插件名、路径与状态；边从依赖方指向被依赖的提供方（同层相邻节点的循环依赖用带偏移的水平箭头直连，其他循环边在该行下方绕行），标签为声明导入路径。图头部提供缩放控件 `−` / 百分比 badge / `+` / `Reset`（`admin.map.zoom_out` / `admin.map.zoom_in` / `admin.map.zoom_reset`，动作 `admin.graph.zoom_out|zoom_in|zoom_reset`，范围 75%–200%，默认 100%；Reset 同时退出聚焦并恢复默认视图）；图视口 688×400，支持滚轮/捏合缩放（围绕视口中心）与左键拖拽平移；拖拽指针离开图视口但仍处于窗口内时继续平移，拖拽超过 3px 不会误触发节点点击；聚焦插件时该节点及相连边、路径标签高亮加粗，无关节点与边变暗，图例说明聚焦对象。点击图节点触发 `admin.inspect`：保留当前缩放/平移，只聚焦高亮并在右栏显示 Inspector 简介。图随插件加载、禁用、重载、授权与路径变化后的快照动态重建。
   - 右栏 `clevis.inspector`（order 0）是动态简介栏：对当前聚焦或选中的插件显示 `INSPECTOR` 标题、版本、插件名、状态、描述、Path、Generation 与动作按钮。未打开详情时按钮为 `Open details`（`admin.open_detail`），点击后中栏切换为 `clevis.detail` 完整详情页；详情打开时按钮变为 `Back to graph`（`admin.deselect`）。完整详情页顶部保留 `Back to map`（`admin.deselect`），展示版本、状态、`trust_class`、generation、retired 数量、描述与 Reload / Rollback / Disable（或 Enable）/ Unload（危险动作先进入确认层）；五个页签 `Overview` / `Services` / `Access` / `Interfaces` / `History` 通过 `admin.page`（payload `{"page":"overview|services|access|interfaces|history"}`）切换，默认 `Overview`。`Interfaces` 页先列出 provide/import 列表，点击条目（`admin.interface.open`，payload `{"path":"..."}`）进入二级接口详情页展示版本、optional 标记、描述与方法签名，通过 `admin.interface.back` 返回列表；切换插件或页签会重置到默认页面并清空接口详情。
@@ -215,11 +218,11 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 
 ### 4.2 语言与字体回退（i18n）
 
-- **UI chrome 本地化**：`clevis-ui-gpui::i18n` 是渲染端唯一的本地化入口。语言优先级为 `CLEVIS_UI_LANG`（`en`、`en-*`、`zh`、`zh-*` 或 `auto`）> `LC_ALL` / `LC_MESSAGES` / `LANG` 的 `zh*` 判定 > 英文默认。简体中文下翻译顶栏、文件夹导航、依赖图标题/图例、Inspector、详情页签与固定标签、按钮、Activity 与动态计数/模板（如 `3 个插件`、`还有 12 个插件`、`提供 · 2 个方法`、确认提示等）。
+- **UI chrome 本地化**：`clevis-ui-gpui::i18n` 是渲染端唯一的本地化入口。语言优先级为 `CLEVIS_UI_LANG`（`en`、`en-*`、`zh`、`zh-*` 或 `auto`）> `LC_ALL` / `LC_MESSAGES` / `LANG` 的 `zh*` 判定 > 英文默认。简体中文下翻译顶栏、设置中心标题与 `Core`（`核心`）/空分类提示、文件夹导航、依赖图标题/图例、Inspector、详情页签与固定标签、按钮、Activity 与动态计数/模板（如 `3 个插件`、`还有 12 个插件`、`提供 · 2 个方法`、确认提示等）；自定义分类 ID 属于贡献者数据，按原样展示。
 - **稳定契约**：本地化只改变展示文本，不改变节点 `id`、`action`、payload、surface/node 结构与 `/ui/render/r-gpui elements|click` 的 ID 规则；因此已有自动化与 Agent 交互不随语言切换失效。文档中的截图使用 `CLEVIS_UI_LANG=en` 采集，保持英文界面说明一致。
 - **数据与 chrome 分离**：插件清单的 `description`、接口描述、插件 ID、路径、审计 detail 以及远端 contributor surface 的文本属于插件/数据内容，按原样展示、不做隐式机器翻译；只有精确命中的 UI chrome 标签与模板会被本地化。registry v2 为桌面入口提供显式 `localized` 标题/描述，安装包据此生成 `.desktop` 的 `Name[locale]` / `Comment[locale]` 与 Windows 本地化快捷方式；详见 `doc/desktop-packaging.md`。
 - **CJK 字体回退**：GPUI 的 Linux 默认 fallback 栈不包含 CJK 字体。渲染端在 `render.rs` 通过扩展 trait `FontStackExt` 为所有 `UI_FONT` / `DISPLAY_FONT` / `MONO_FONT` 文本设置 `Font.fallbacks`：`Noto Sans CJK SC`、`Noto Sans CJK TC`、`Noto Sans CJK JP`、`Noto Sans SC`、`WenQuanYi Zen Hei`、`Droid Sans Fallback`、`DejaVu Sans`、`Arial Unicode MS`。这样界面翻译文本与中文插件描述都能正常渲染，不出现缺字方框，也不会覆盖拉丁主字体与字重继承。
-- **验收**：Xvfb 下分别以 `CLEVIS_UI_LANG=en` 运行英文断言测试、以 `CLEVIS_UI_LANG=zh` 检查元素标签（`打开详情` / `刷新` / `重置`）与截图（`doc/assets/ui-gpui-zh.png`），确认中文 glyph 正常且布局不溢出。
+- **验收**：Xvfb 下分别以 `CLEVIS_UI_LANG=en` 运行英文断言测试、以 `CLEVIS_UI_LANG=zh` 检查元素标签（`打开详情` / `刷新` / `重置` / `核心`）与截图（`doc/assets/ui-gpui-zh.png`），确认中文 glyph 正常且布局不溢出；设置中心另行以真实 GPUI 验证 Core 边栏、旧 grow surface 共存、动态分类切换、逐帧打开/关闭动画以及 `CLEVIS_UI_REDUCE_MOTION=1` 下立即切换（截图 `doc/assets/ui-gpui-settings-*.png`）。
 
 ![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）初始页面：精简顶栏，左栏根文件夹 system/ui（文件夹图标无三角），中栏为以 Clevis Host 为根的有向 DEPENDENCY GRAPH 与 100% 缩放工具栏，节点路径显示 /ui/render/r-gpui，右侧为远端 ui-demo surface 与本地 Activity](assets/ui-gpui.png)
 
@@ -237,6 +240,16 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 
 ![GPUI 渲染端（内嵌 ui-renderer 插件，纯黑主题）：在插件详情隐藏本地 Activity 后顶栏出现 Show activity，右栏保留远端 ui-demo surface](assets/ui-gpui-activity-hidden.png)
 
+![GPUI 渲染端设置中心（英文/纯黑主题）：左侧分类边栏由 settings surface 动态生成并默认选中 Core，右侧为 Core 内容区（Library、DEPENDENCY GRAPH、远端 ui-demo 与 Activity）](assets/ui-gpui-settings-core.png)
+
+![GPUI 渲染端设置中心：无 category、slot=center、根 Panel grow:true 的旧版 settings surface 仍默认归入 Core，在内容区中栏与本地管理面板同屏共存，不遮挡左侧分类边栏](assets/ui-gpui-settings-banana.png)
+
+![GPUI 渲染端设置中心动态分类：tools 分类由表面 category 字段发现并出现在边栏；选中后同一分类的 left/center 两个 settings surface 在内容区并存](assets/ui-gpui-settings-tools.png)
+
+![GPUI 渲染端设置中心打开动画中点（220ms 淡入 + 轻微内缩恢复 + 侧栏渐入），真实 GPUI 运行逐帧截取](assets/ui-gpui-settings-open-mid.png)
+
+![GPUI 渲染端设置中心关闭动画中点（220ms 淡出），真实 GPUI 运行逐帧截取](assets/ui-gpui-settings-close-mid.png)
+
 ![GPUI 渲染端（内嵌 ui-renderer 插件，纯白主题）：纯色 #ffffff 背景与独立亮色调色板，根文件夹列表与带缩放工具栏的有向依赖图](assets/ui-gpui-white.png)
 
 ![GPUI 渲染端（中文界面，CLEVIS_UI_LANG=zh / zh 系统 locale）：顶栏、文件夹导航、依赖图、Inspector、Activity 与动态计数均本地化为简体中文，CJK 字体通过 fallback 栈正常渲染](assets/ui-gpui-zh.png)
@@ -252,6 +265,9 @@ cargo build --release --workspace
 
 # 启动宿主（加载可选 ui-renderer 插件）+ 授权 + reload ui-demo + 打开内嵌 GPUI 窗口
 ./scripts/demo-ui.sh
+
+# 减少动画模式（打开/关闭设置中心直接呈现终态）
+CLEVIS_UI_REDUCE_MOTION=1 ./scripts/demo-ui.sh
 ```
 
 手工控制面调用示例（宿主已配置 grant）：
@@ -274,6 +290,8 @@ clevis call /ui/render/r-gpui click --socket .clevis-ui/control.sock \
 - `ui-bridge` 的 surface 表仅存在于 bridge 插件内存中：桥 reload/重启后贡献者需要重新 `publish`（`ui-demo` 在 `new()` 中尝试发布；授权后 reload 即可生效）；
 - 当前没有自动的“插件卸载时通知桥”钩子：贡献者应在 `deactivate()` 中携带自己的 `instance_token` `remove` surface（`ui-demo` 已实现，`verify-ui.sh` 覆盖普通卸载与 reload 竞态）；未实现的贡献者可能在卸载后留下旧 surface，需重新发布或由算子清理；
 - `ui-bridge` 固定 `concurrency 1` 以保证跨实例状态一致；不支持回调内重入 `ui-bridge`；
+- 协议 v1 的 `category` 是可选向后兼容字段：旧贡献者不发送该字段时默认归入 `core` 且线格式保持不变；旧版桥/渲染端因 `deny_unknown_fields` 不识别已声明 `category` 的文档，要先升级桥与渲染端；当前只支持单层分类 ID，没有自定义分类显示名/图标/排序元数据（顺序固定为 `core` 优先、其余按 ID 排序）；
+- 设置壳层动画遵守 GPUI `App::reduce_motion`；GPUI 0.3 平台层尚未自动读取桌面系统减少动画偏好，内置渲染端额外支持 `CLEVIS_UI_REDUCE_MOTION=1`（或 `true`/`yes`/`on`）设置该标记；
 - 协议 v1 无文本输入、无自定义颜色/像素布局、无覆盖层/isolation 沙箱；渲染端对每个远端 surface 做归属标记与尺寸/滚动限制；`list_item.depth` 只表达层级提示，`list_item.icon` 只表达 `folder` / `folder_open` 语义（GPUI 文件夹行只画文件夹图标，不画展开三角），文件夹层级构建、当前层级、面包屑与聚焦缩放属于渲染端/贡献者行为；`graph` 节点与边只表达有向语义拓扑，根节点选择、布局、箭头/绕线、缩放平移与配色由渲染端/贡献者决定；
 - 渲染端路径命名空间 `/ui/render/*` 目前作为约定与 bootstrap 授权边界存在，桥尚不维护渲染端注册/能力表；多个渲染端可共享桥快照，但显式身份/注册需要后续扩展（见 4.1）；
 - 交互接口面向后续 Agent：`elements` 给出稳定 ID、动作名、payload、选中/禁用状态与来源（包含 `button`、`list_item` 与 `graph_node`），`click` 通过 ID 触发同一套受权限约束的动作分发；ID 过期、元素被禁用或界面已变化时会拒绝点击，调用方应重新 `elements` 后再点击；单次 `click` 只触发一个元素且不保证动作的异步业务完成（例如远端桥回调需随后再 `sync` 或等下一帧）；

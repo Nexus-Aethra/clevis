@@ -64,6 +64,8 @@ fn localize_zh(text: &str) -> String {
         "Refresh" => "刷新".into(),
         "Settings" => "设置".into(),
         "Close settings" => "关闭设置".into(),
+        "Core" => "核心".into(),
+        "No settings in this category." => "此分类中暂无设置页面。".into(),
         "ERROR" => "错误".into(),
         "NOTICE" => "提示".into(),
         "OK" => "成功".into(),
@@ -235,6 +237,11 @@ mod tests {
         assert_eq!(localize_zh("Refresh"), "刷新");
         assert_eq!(localize_zh("Settings"), "设置");
         assert_eq!(localize_zh("Close settings"), "关闭设置");
+        assert_eq!(localize_zh("Core"), "核心");
+        assert_eq!(
+            localize_zh("No settings in this category."),
+            "此分类中暂无设置页面。"
+        );
         assert_eq!(localize_zh("Open details"), "打开详情");
         assert_eq!(localize_zh("3 plugins"), "3 个插件");
         assert_eq!(

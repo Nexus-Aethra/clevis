@@ -143,6 +143,19 @@ pub fn spawn_ui(socket: PathBuf, token: Option<String>, theme: Theme) -> Result<
     })
 }
 
+fn parse_reduce_motion(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+fn reduce_motion_requested() -> bool {
+    std::env::var("CLEVIS_UI_REDUCE_MOTION")
+        .map(|value| parse_reduce_motion(&value))
+        .unwrap_or(false)
+}
+
 fn run_ui(
     socket: PathBuf,
     token: Option<String>,
@@ -155,7 +168,10 @@ fn run_ui(
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             cx.set_app_identity("dev.clevis.control", "Clevis Control");
-            let bounds = Bounds::centered(None, size(px(1400.), px(880.)), cx);
+            if reduce_motion_requested() {
+                cx.set_reduce_motion(true);
+            }
+            let bounds = Bounds::centered(None, size(px(1640.), px(920.)), cx);
             cx.open_window(
                 WindowOptions {
                     focus: true,
@@ -169,4 +185,19 @@ fn run_ui(
             cx.activate(true);
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_reduce_motion;
+
+    #[test]
+    fn parses_reduce_motion_env_values() {
+        for value in ["1", "true", "TRUE", " yes ", "On"] {
+            assert!(parse_reduce_motion(value));
+        }
+        for value in ["", "0", "false", "off", "no"] {
+            assert!(!parse_reduce_motion(value));
+        }
+    }
 }

@@ -238,6 +238,7 @@ fn local_surface(surface_id: &str, slot: UiSlot, order: i32, root: UiNode) -> Ui
             surface_id: surface_id.into(),
             title: Some("Clevis Control".into()),
             window: "main".into(),
+            category: None,
             slot,
             order,
             root,

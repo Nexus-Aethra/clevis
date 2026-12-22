@@ -42,6 +42,7 @@ fn build_contribution(clicks: u64, published: bool, last_error: Option<&str>) ->
             surface_id: SURFACE_ID.into(),
             title: Some("UI Demo".into()),
             window: "settings".into(),
+            category: None,
             slot: UiSlot::Right,
             order: 10,
             root: UiNode::Panel {
@@ -295,5 +296,8 @@ mod tests {
         let contribution = build_contribution(2, true, None);
         clevis_ui::validate_contribution(&contribution).unwrap();
         assert_eq!(contribution.slot, UiSlot::Right);
+        // Legacy surfaces omit category and default to the core settings category.
+        assert_eq!(contribution.category, None);
+        assert_eq!(contribution.category_or_default(), "core");
     }
 }
