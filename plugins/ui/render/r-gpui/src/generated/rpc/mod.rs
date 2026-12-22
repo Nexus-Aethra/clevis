@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x022e99632b803519;
+pub const INTERFACE_HASH: u64 = 0x4344fbbef0414077;
 pub const PLUGIN_ID: &str = "ui-renderer";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Optional embedded GPUI control-plane renderer with screenshot, element exposure and click interaction services";
@@ -19,6 +19,8 @@ pub mod provides {
         pub const SCREENSHOT_KIND: &str = "rpc";
         pub const INFO: &str = "info";
         pub const INFO_KIND: &str = "rpc";
+        pub const ACTIVATE: &str = "activate";
+        pub const ACTIVATE_KIND: &str = "rpc";
         pub const ELEMENTS: &str = "elements";
         pub const ELEMENTS_KIND: &str = "rpc";
         pub const CLICK: &str = "click";

@@ -1,8 +1,9 @@
 use clevis_rpc::RpcError;
 use clevis_ui::{
     sort_surfaces, validate_contribution, validate_identifier, ActionCallbackRequest,
-    ActionRequest, ActionResponse, PublishRequest, PublishResponse, RemoveRequest, RemoveResponse,
-    SyncRequest, SyncResponse, UiContribution, UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
+    ActionRequest, ActionResponse, MountCheckResponse, MountConflict, PublishRequest,
+    PublishResponse, RemoveRequest, RemoveResponse, SyncRequest, SyncResponse, UiContribution,
+    UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
 };
 use std::collections::BTreeMap;
 
@@ -57,6 +58,7 @@ impl BridgeCore {
                 format!("ui-bridge holds at most {MAX_SURFACES} surfaces"),
             ));
         }
+        self.ensure_mount_available(&key, &contribution)?;
         if let Some(stored) = self.surfaces.get_mut(&key) {
             if stored.contribution != contribution {
                 self.seq = self.seq.saturating_add(1);
@@ -82,6 +84,62 @@ impl BridgeCore {
             owner: owner.to_string(),
             surface_id,
             seq: self.seq,
+        })
+    }
+
+    pub fn check_mount(&self, owner: &str, contribution: &UiContribution) -> MountCheckResponse {
+        let key = (owner.to_string(), contribution.surface_id.clone());
+        let conflict = self.mount_conflict(&key, contribution);
+        MountCheckResponse {
+            owner: owner.to_string(),
+            surface_id: contribution.surface_id.clone(),
+            ok: conflict.is_none(),
+            conflict,
+        }
+    }
+
+    fn ensure_mount_available(
+        &self,
+        key: &(String, String),
+        contribution: &UiContribution,
+    ) -> Result<(), RpcError> {
+        if let Some(conflict) = self.mount_conflict(key, contribution) {
+            return Err(RpcError::new(
+                "MOUNT_CONFLICT",
+                format!(
+                    "mount conflict at {}/{}:{} order {} is already used by {}/{}",
+                    conflict.window,
+                    conflict.slot.as_str(),
+                    contribution.surface_id,
+                    conflict.order,
+                    conflict.owner,
+                    conflict.surface_id
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn mount_conflict(
+        &self,
+        key: &(String, String),
+        contribution: &UiContribution,
+    ) -> Option<MountConflict> {
+        self.surfaces.iter().find_map(|(other_key, stored)| {
+            if other_key == key {
+                return None;
+            }
+            let other = &stored.contribution;
+            let same_mount = other.window == contribution.window
+                && other.slot == contribution.slot
+                && other.order == contribution.order;
+            same_mount.then(|| MountConflict {
+                owner: other_key.0.clone(),
+                surface_id: other_key.1.clone(),
+                window: other.window.clone(),
+                slot: other.slot,
+                order: other.order,
+            })
         })
     }
 
@@ -212,12 +270,14 @@ impl BridgeCore {
         validate_contribution(&updated)
             .map_err(|message| RpcError::new("INVALID_RESPONSE", message))?;
         let key = (owner.to_string(), surface_id.to_string());
-        let Some(stored) = self.surfaces.get_mut(&key) else {
+        if !self.surfaces.contains_key(&key) {
             return Err(RpcError::new(
                 "STALE_SURFACE",
                 "surface was removed while its action was running",
             ));
-        };
+        }
+        self.ensure_mount_available(&key, &updated)?;
+        let stored = self.surfaces.get_mut(&key).expect("checked surface exists");
         self.seq = self.seq.saturating_add(1);
         let surface_seq = self.seq;
         stored.contribution = updated;
@@ -311,11 +371,46 @@ mod tests {
             .publish("plugin-a", publish_request("panel", "two"))
             .unwrap();
         assert_eq!(updated.seq, 2);
-        // Same surface id under another owner is a separate surface.
-        let other = core
-            .publish("plugin-b", publish_request("panel", "other"))
-            .unwrap();
+        // Same surface id under another owner is a separate surface when its mount differs.
+        let mut other_request = publish_request("panel", "other");
+        other_request.contribution.order = 2;
+        let other = core.publish("plugin-b", other_request).unwrap();
         assert_eq!(other.seq, 3);
+        assert_eq!(core.surface_count(), 2);
+    }
+
+    #[test]
+    fn mount_conflicts_are_rejected_and_preflight_reports_owner() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish("plugin-a", publish_request("panel", "one"))
+            .unwrap();
+
+        let conflicting = contribution("other", "two");
+        let check = core.check_mount("plugin-b", &conflicting);
+        assert!(!check.ok);
+        let conflict = check.conflict.unwrap();
+        assert_eq!(conflict.owner, "plugin-a");
+        assert_eq!(conflict.surface_id, "panel");
+        assert_eq!(conflict.slot, UiSlot::Right);
+        assert_eq!(conflict.order, 1);
+
+        let error = core
+            .publish("plugin-b", publish_request("other", "two"))
+            .unwrap_err();
+        assert_eq!(error.code, "MOUNT_CONFLICT");
+        assert_eq!(core.surface_count(), 1);
+
+        let mut available = conflicting;
+        available.order = 2;
+        assert!(core.check_mount("plugin-b", &available).ok);
+        core.publish(
+            "plugin-b",
+            PublishRequest {
+                contribution: available,
+                instance_token: None,
+            },
+        )
+        .unwrap();
         assert_eq!(core.surface_count(), 2);
     }
 

@@ -11,7 +11,8 @@ use clevis_rpc::{AuditEvent, ControlSnapshot};
 use clevis_ui::{UiSlot, UiSurface, UiTone};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rems, AnyElement, Context, FontWeight, Pixels, Render, SharedString, Task, Window,
+    div, px, rems, AnyElement, Context, FontWeight, MouseButton, MouseMoveEvent, Pixels, Render,
+    SharedString, Task, Window,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -36,11 +37,13 @@ pub struct ClevisUi {
     detail_page: DetailPage,
     interface_path: Option<String>,
     folder_path: String,
-    focused_plugin: Option<String>,
+    pub(crate) focused_plugin: Option<String>,
     graph_zoom: f32,
     graph_pan: (f32, f32),
     graph_drag: Option<(f32, f32, f32, f32)>,
+    pub(crate) graph_click_suppressed: bool,
     show_activity: bool,
+    settings_open: bool,
     pending: Option<PendingAction>,
     notice: Option<Notice>,
     _poll_task: Task<()>,
@@ -65,6 +68,9 @@ impl ClevisUi {
             if poll_stop.load(Ordering::Relaxed) {
                 if let Ok(mut state) = poll_interaction.lock() {
                     for command in state.pending_clicks.drain(..) {
+                        let _ = command.respond.send(Err("UI is shutting down".to_string()));
+                    }
+                    for command in state.pending_activations.drain(..) {
                         let _ = command.respond.send(Err("UI is shutting down".to_string()));
                     }
                 }
@@ -113,6 +119,25 @@ impl ClevisUi {
                     let _ = respond.send(result);
                 }
             }
+            let activations = poll_interaction
+                .lock()
+                .map(|mut state| std::mem::take(&mut state.pending_activations))
+                .unwrap_or_default();
+            if !activations.is_empty() {
+                let entity_id = this.entity_id();
+                let updated = this.update(cx, |_this, cx| {
+                    for command in activations {
+                        let result = gpui::AppContext::with_window(cx, entity_id, |window, _| {
+                            window.activate_window()
+                        })
+                        .ok_or_else(|| "UI window is no longer available".to_string());
+                        let _ = command.respond.send(result);
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
             let mut events = Vec::new();
             while let Ok(event) = event_rx.try_recv() {
                 events.push(event);
@@ -148,7 +173,9 @@ impl ClevisUi {
             graph_zoom: 1.0,
             graph_pan: (crate::graph::DEFAULT_PAN_X, crate::graph::DEFAULT_PAN_Y),
             graph_drag: None,
+            graph_click_suppressed: false,
             show_activity: true,
+            settings_open: false,
             pending: None,
             notice: None,
             _poll_task: poll_task,
@@ -170,13 +197,35 @@ impl ClevisUi {
             focused: self.focused_plugin.as_deref(),
             graph_zoom: self.graph_zoom,
             show_activity: self.show_activity,
+            settings_open: self.settings_open,
             pending: self.pending.as_ref(),
             notice: self.notice.as_ref(),
         }
     }
 
     fn collect_interaction_elements(&self) -> Vec<UiInteractiveElement> {
-        let mut elements = Vec::new();
+        let mut elements = vec![UiInteractiveElement {
+            id: "shell.settings.orb".into(),
+            node_id: "shell.settings.orb".into(),
+            kind: "button".into(),
+            subtitle: None,
+            label: crate::i18n::localize(if self.settings_open {
+                "Close settings"
+            } else {
+                "Settings"
+            }),
+            action: "admin.settings.toggle".into(),
+            payload: None,
+            selected: self.settings_open,
+            disabled: false,
+            origin: "local".into(),
+            owner: None,
+            surface_id: None,
+            seq: None,
+            slot: "bottom".into(),
+            order: 0,
+            depth: None,
+        }];
         let local = {
             let view = self.admin_view();
             admin::local_surfaces(&view)
@@ -184,11 +233,19 @@ impl ClevisUi {
         for surface in local {
             collect_surface_elements(&surface, &ActionOrigin::Local, &mut elements);
         }
-        let mut remote: Vec<&UiSurface> = self
-            .remote_surfaces
-            .iter()
-            .filter(|surface| surface.contribution.window == "main")
-            .collect();
+        let mut remote: Vec<&UiSurface> = if self.settings_open {
+            self.remote_surfaces
+                .iter()
+                .filter(|surface| surface.contribution.window == "settings")
+                .collect()
+        } else {
+            self.remote_surfaces
+                .iter()
+                .filter(|surface| {
+                    surface.contribution.window == "home" || surface.contribution.window == "main"
+                })
+                .collect()
+        };
         remote.sort_by(|left, right| {
             left.contribution
                 .order
@@ -308,14 +365,12 @@ impl ClevisUi {
             })
             .unwrap_or(false);
         if !focused_exists && self.focused_plugin.is_some() {
-            self.focused_plugin = None;
-            self.graph_zoom = 1.0;
-            self.graph_pan = (crate::graph::DEFAULT_PAN_X, crate::graph::DEFAULT_PAN_Y);
-            self.graph_drag = None;
+            self.reset_graph_view();
         }
     }
 
     fn focus_graph_plugin(&mut self, plugin_id: &str) {
+        self.settings_open = true;
         self.focused_plugin = Some(plugin_id.to_string());
         self.selected_plugin = None;
         self.detail_page = DetailPage::default();
@@ -361,12 +416,16 @@ impl ClevisUi {
     }
 
     pub(crate) fn begin_graph_drag(&mut self, x: f32, y: f32) {
+        self.graph_click_suppressed = false;
         self.graph_drag = Some((x, y, self.graph_pan.0, self.graph_pan.1));
     }
 
     pub(crate) fn move_graph_drag(&mut self, x: f32, y: f32) {
         if let Some((start_x, start_y, pan_x, pan_y)) = self.graph_drag {
             self.graph_pan = (pan_x + x - start_x, pan_y + y - start_y);
+            if (self.graph_pan.0 - pan_x).abs() > 3.0 || (self.graph_pan.1 - pan_y).abs() > 3.0 {
+                self.graph_click_suppressed = true;
+            }
         }
     }
 
@@ -374,7 +433,8 @@ impl ClevisUi {
         self.graph_drag = None;
     }
 
-    fn reset_graph_view(&mut self) {
+    pub(crate) fn reset_graph_view(&mut self) {
+        self.focused_plugin = None;
         self.graph_zoom = 1.0;
         self.graph_pan = (crate::graph::DEFAULT_PAN_X, crate::graph::DEFAULT_PAN_Y);
         self.graph_drag = None;
@@ -431,6 +491,7 @@ impl ClevisUi {
             }
             "admin.select" | "admin.open_detail" => {
                 if let Some(plugin_id) = plugin_id {
+                    self.settings_open = true;
                     if self.selected_plugin.as_deref() != Some(plugin_id.as_str()) {
                         self.detail_page = DetailPage::default();
                         self.interface_path = None;
@@ -447,6 +508,7 @@ impl ClevisUi {
             }
             "admin.inspect" => {
                 if let Some(plugin_id) = plugin_id {
+                    self.settings_open = true;
                     self.focused_plugin = Some(plugin_id);
                     self.selected_plugin = None;
                     self.detail_page = DetailPage::default();
@@ -459,6 +521,17 @@ impl ClevisUi {
                 self.detail_page = DetailPage::default();
                 self.interface_path = None;
                 self.pending = None;
+                self.reset_graph_view();
+            }
+            "admin.settings.toggle" => {
+                self.settings_open = !self.settings_open;
+                if !self.settings_open {
+                    self.selected_plugin = None;
+                    self.detail_page = DetailPage::default();
+                    self.interface_path = None;
+                    self.pending = None;
+                    self.reset_graph_view();
+                }
             }
             "admin.graph.zoom_in" => {
                 self.set_graph_zoom(self.graph_zoom * 1.15);
@@ -682,8 +755,102 @@ fn render_slot_full_width(
     el.into_any_element()
 }
 
+impl ClevisUi {
+    fn render_settings_orb(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id("shell-settings-orb")
+            .absolute()
+            .left(px(20.))
+            .bottom(px(20.))
+            .w(px(48.))
+            .h(px(48.))
+            .rounded_full()
+            .bg(if self.settings_open {
+                theme.accent().opacity(0.24)
+            } else {
+                theme.field_bg()
+            })
+            .text_color(theme.text_primary())
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(rems(1.1))
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.86))
+            .child("⚙")
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.on_local_action("admin.settings.toggle", None);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn render_titlebar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let button_style = || {
+            div()
+                .w(px(28.))
+                .h(px(20.))
+                .rounded_md()
+                .bg(theme.field_bg())
+                .text_color(theme.text_secondary())
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(rems(0.75))
+        };
+        div()
+            .id("clevis-window-titlebar")
+            .w_full()
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(8.))
+            .bg(theme.base_bg())
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this, _event, window, cx| {
+                            window.start_window_move();
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            .child(
+                button_style()
+                    .id("clevis-window-minimize")
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.text_faint().opacity(0.18)))
+                    .child("−")
+                    .on_click(cx.listener(|_this, _event, window, _cx| {
+                        window.minimize_window();
+                    })),
+            )
+            .child(
+                button_style()
+                    .id("clevis-window-close")
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.text_faint().opacity(0.18)))
+                    .child("×")
+                    .on_click(cx.listener(|_this, _event, _window, cx| {
+                        cx.quit();
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for ClevisUi {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let graph_view = GraphView {
             zoom: self.graph_zoom,
             pan_x: self.graph_pan.0,
@@ -693,15 +860,26 @@ impl Render for ClevisUi {
             let view = self.admin_view();
             admin::local_surfaces(&view)
         };
-        let remote = self.remote_surfaces.clone();
+        let remote: Vec<UiSurface> = if self.settings_open {
+            self.remote_surfaces
+                .iter()
+                .filter(|surface| surface.contribution.window == "settings")
+                .cloned()
+                .collect()
+        } else {
+            self.remote_surfaces
+                .iter()
+                .filter(|surface| {
+                    surface.contribution.window == "home" || surface.contribution.window == "main"
+                })
+                .cloned()
+                .collect()
+        };
         let mut all: Vec<(UiSurface, ActionOrigin)> = local
             .into_iter()
             .map(|surface| (surface, ActionOrigin::Local))
             .collect();
         for surface in remote {
-            if surface.contribution.window != "main" {
-                continue;
-            }
             let origin = ActionOrigin::Remote {
                 owner: surface.owner.clone(),
                 surface_id: surface.contribution.surface_id.clone(),
@@ -740,16 +918,60 @@ impl Render for ClevisUi {
 
         let theme = self.theme;
         let mut root = div()
+            .relative()
             .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.base_bg())
+            .text_color(theme.text_primary());
+        if matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        ) {
+            root = root.child(self.render_titlebar(window, cx));
+        }
+        let mut content = div()
+            .flex_1()
+            .min_h(px(0.))
             .flex()
             .flex_col()
             .gap(px(12.))
             .p(px(16.))
+            .pb(px(72.))
             .font_stack(UI_FONT)
-            .bg(theme.base_bg())
-            .text_color(theme.text_primary());
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if this.graph_drag.is_none() {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.move_graph_drag(event.position.x.as_f32(), event.position.y.as_f32());
+                    cx.notify();
+                } else {
+                    this.end_graph_drag();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    let was_dragging = this.graph_drag.is_some();
+                    this.end_graph_drag();
+                    if was_dragging {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    let was_dragging = this.graph_drag.is_some();
+                    this.end_graph_drag();
+                    if was_dragging {
+                        cx.notify();
+                    }
+                }),
+            );
         if !top.is_empty() {
-            root = root.child(render_slot_full_width(&top, theme, graph_view, cx));
+            content = content.child(render_slot_full_width(&top, theme, graph_view, cx));
         }
         let mut middle = div()
             .flex()
@@ -791,13 +1013,13 @@ impl Render for ClevisUi {
                 cx,
             ));
         }
-        root = root.child(middle);
+        content = content.child(middle);
         if !bottom.is_empty() {
-            root = root.child(render_slot_full_width(&bottom, theme, graph_view, cx));
+            content = content.child(render_slot_full_width(&bottom, theme, graph_view, cx));
         }
         if let Ok(mut state) = self.interaction.lock() {
             state.render_generation = state.render_generation.wrapping_add(1);
         }
-        root
+        root.child(content).child(self.render_settings_orb(cx))
     }
 }

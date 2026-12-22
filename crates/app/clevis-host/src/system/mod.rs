@@ -40,6 +40,7 @@ pub struct HostSystem {
     pub scope_policies: HashMap<String, ScopePolicyInfo>,
 }
 
+#[derive(Debug)]
 pub(super) struct DiscoveredPlugin {
     pub(super) record: PluginRecord,
     pub(super) manifest: Manifest,

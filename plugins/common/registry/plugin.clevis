@@ -1,7 +1,7 @@
-plugin registry 0.1.0
-description Shared namespaced registry for launch intents and plugin metadata entries
+plugin registry 0.2.0
+description Shared namespaced registry for localized launch intents and desktop package metadata
 mount /common/registry
-state 1
+state 2
 concurrency 4
 
 struct StoragePutRequest {
@@ -34,6 +34,21 @@ struct StorageListResponse {
   keys: list<string>
 }
 
+struct RegistryLocalizedText {
+  locale: string
+  title: string
+  description: string
+}
+
+struct RegistryPackageMetadata {
+  name: string
+  version: string
+  vendor: string
+  homepage: string
+  license: string
+  categories: string
+}
+
 struct RegistryEntry {
   owner: string
   owner_mount: string
@@ -47,6 +62,10 @@ struct RegistryEntry {
   payload: bytes
   order: u32
   enabled: bool
+  localized: list<RegistryLocalizedText>
+  icon_png: bytes
+  package: RegistryPackageMetadata
+  socket: string
 }
 
 struct RegistryRegisterRequest {
@@ -61,6 +80,10 @@ struct RegistryRegisterRequest {
   payload: bytes
   order: u32
   enabled: bool
+  localized: list<RegistryLocalizedText>
+  icon_png: bytes
+  package: RegistryPackageMetadata
+  socket: string
 }
 
 struct RegistryRemoveRequest {
@@ -95,8 +118,8 @@ import /common/storage 1 {
   rpc list(StorageListRequest) -> StorageListResponse
 }
 
-provide /common/registry 1 {
-  description Shared namespaced registry; plugins write only their own owner namespace unless privileged
+provide /common/registry 2 {
+  description Shared namespaced registry with localized launch metadata and durable v1 migration
   rpc register(RegistryRegisterRequest) -> bool
   rpc remove(RegistryRemoveRequest) -> bool
   rpc list(RegistryListRequest) -> RegistryListResponse

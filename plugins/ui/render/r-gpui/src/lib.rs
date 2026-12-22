@@ -146,6 +146,14 @@ impl UiRenderer {
         }))
     }
 
+    fn activate(&self) -> Result<Vec<u8>, RpcError> {
+        let handle = self.require_runtime()?;
+        handle
+            .activate()
+            .map_err(|error| RpcError::new("ACTIVATE_FAILED", error))?;
+        to_json(&json!({ "ok": true, "activated": true }))
+    }
+
     fn elements(&self) -> Result<Vec<u8>, RpcError> {
         let handle = self.require_runtime()?;
         let elements = handle.elements();
@@ -237,6 +245,7 @@ impl Plugin for UiRenderer {
                     self.screenshot(&request.payload)
                 }
                 method if method == rpc::provides::ui_render_r_gpui::INFO => self.info(),
+                method if method == rpc::provides::ui_render_r_gpui::ACTIVATE => self.activate(),
                 method if method == rpc::provides::ui_render_r_gpui::ELEMENTS => self.elements(),
                 method if method == rpc::provides::ui_render_r_gpui::CLICK => {
                     self.click(&request.payload)

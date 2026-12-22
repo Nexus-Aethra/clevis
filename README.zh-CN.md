@@ -174,6 +174,19 @@ provide /demo/a 1 {
 
 插件与每个 `import` / `provide` 接口都必须提供 `description`，该字段会进入控制快照、稳定 IDL IR JSON 与 SDK 文档输出，供 Agent 发现与工具选择使用。代码生成会把插件描述与每个接口描述写进产物（`PLUGIN_DESCRIPTION`、接口内 `DESCRIPTION`、`INTERFACES` 元数据），构建阶段还会把它们记录到 `artifact.json`，接入方无需再解析清单即可读到能力描述。插件只能调用自己在 `import` 中声明的接口（以及自己 provide 的接口），其余调用直接以 `POLICY_DENIED` 拒绝，不会被路由。清单扩展支持 `priority N`、`concurrency N`、`backend native|process|wasm`、`build cargo|npm|git|local`、`artifact PATH`、可选依赖（`import /path 1 optional { ... }`），以及 `rpc`、`rpc_async`、`stream`、`subscribe`、`mmap` 方法类型。
 
+多插件仓库可在根目录提供 `bundle.clevis` 显式索引，同时每个列出的插件目录仍保留自己的 `plugin.clevis`：
+
+~~~clevis
+bundle clevis-banana 0.1.0
+description Banana agent plugin bundle
+plugins {
+  plugins/agent/context
+  plugins/agent/tools
+}
+~~~
+
+加载器发现 `bundle.clevis`（位于插件根目录或子目录）时按清单顺序加载列出的插件，并停止递归扫描该 bundle 目录；缺失目录/清单、重复列出目录、重复插件 ID、插件间重复 mount/服务路径以及路径逃逸都会报错，错误信息包含 bundle 文件与相关插件路径。没有 `bundle.clevis` 的旧目录继续走原有递归发现；`clevis rpc generate|check <bundle-dir>` 会处理清单中的全部插件。
+
 ### 04.2 生成绑定与 SDK
 
 ~~~bash
@@ -418,8 +431,8 @@ spec:
 
 | 命令 | 作用 |
 | --- | --- |
-| `clevis rpc generate <plugin-dir>` | 从 `.clevis` 生成 Rust 类型与客户端 |
-| `clevis rpc check <plugin-dir>` | 校验生成绑定是否最新 |
+| `clevis rpc generate <plugin-dir|bundle-dir>` | 从 `.clevis` 生成 Rust 类型与客户端（bundle 根目录处理全部插件） |
+| `clevis rpc check <plugin-dir|bundle-dir>` | 校验生成绑定是否最新（bundle 根目录处理全部插件） |
 | `clevis grant <id> <path> --socket PATH` | 在线授予节点/子树访问权（段边界）并写入 SQL |
 | `clevis revoke <id> <path> --socket PATH` | 撤销直接授权并返回剩余有效权限 |
 | `clevis scope list|get|set|remove` | 管理聚合节点 scope policy 与继承默认授权 |

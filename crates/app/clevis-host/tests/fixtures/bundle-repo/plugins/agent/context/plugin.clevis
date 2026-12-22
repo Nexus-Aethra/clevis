@@ -1,0 +1,8 @@
+plugin banana-context 0.1.0
+description Banana context plugin used by bundle discovery tests
+mount /banana/context
+
+provide /banana/context 1 {
+  description Banana context lookup interface
+  rpc ping(bytes) -> bytes
+}

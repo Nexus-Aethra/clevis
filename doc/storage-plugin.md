@@ -106,9 +106,14 @@ default_concurrency 1
     plugin.clevis
     <library>.so
     <library>.so.sig
+  <bundle-dir>/
+    bundle.clevis
+    plugins/<group>/<plugin-dir>/
+      plugin.clevis
+      <one .so>
 ```
 
-发现阶段跳过隐藏目录与 `.clevis-packages`，隐藏包仓库由 DB `plugins` 记录优先驱动；每个包目录恰好一个 `.so`，发现时计算 artifact SHA-256 并记录。`<plugin_dir>/sys/**` 与 `<plugin_dir>/common/**` 下的插件候选 `trust_class=system`，其余为 `ordinary`；现有 DB 的 `system` 记录只有在 artifact hash 未变且签名仍有效时才保留，否则 fail-closed。普通插件 manifest 声明 `/system` 挂载直接拒绝。`nexusdb` 始终最先加载，`cli-control` 位于受管系统目录并优先于普通插件；依赖按 import 拓扑排序，循环依赖按确定顺序打破，required import 缺失或版本不兼容时记录 pending/失败状态。
+多插件仓库可在包根目录提供 `bundle.clevis` 作为显式索引（`bundle <id> <version>`、`description`、`plugins { ... }` 相对路径列表），每个插件目录仍保留自己的 `plugin.clevis`。发现阶段遇到顶层或子目录中的 `bundle.clevis` 时按清单顺序加载列出的插件，并不再递归扫描该 bundle 目录；路径相对 bundle 根目录解析，缺失清单、重复目录/插件 ID/mount/服务路径及路径逃逸（含符号链接逃逸）都会报错，错误信息带上 bundle 与插件路径。没有 `bundle.clevis` 的旧目录继续走原有递归发现。发现阶段跳过隐藏目录与 `.clevis-packages`，隐藏包仓库由 DB `plugins` 记录优先驱动；每个包目录恰好一个 `.so`，发现时计算 artifact SHA-256 并记录。`<plugin_dir>/sys/**` 与 `<plugin_dir>/common/**` 下的插件候选 `trust_class=system`，其余为 `ordinary`；现有 DB 的 `system` 记录只有在 artifact hash 未变且签名仍有效时才保留，否则 fail-closed。普通插件 manifest 声明 `/system` 挂载直接拒绝。`nexusdb` 始终最先加载，`cli-control` 位于受管系统目录并优先于普通插件；依赖按 import 拓扑排序，循环依赖按确定顺序打破，required import 缺失或版本不兼容时记录 pending/失败状态。
 
 ## 5. 启动流程
 

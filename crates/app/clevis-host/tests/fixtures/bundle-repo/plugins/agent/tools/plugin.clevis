@@ -1,0 +1,8 @@
+plugin banana-tools 0.1.0
+description Banana tools plugin used by bundle discovery tests
+mount /banana/tools
+
+provide /banana/tools 1 {
+  description Banana tool invocation interface
+  rpc ping(bytes) -> bytes
+}

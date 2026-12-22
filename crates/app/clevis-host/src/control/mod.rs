@@ -2,6 +2,7 @@ mod admit;
 mod config;
 mod history;
 mod install;
+mod launch;
 mod lifecycle;
 mod permissions;
 mod queries;
@@ -25,6 +26,7 @@ const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb"];
 
 pub(crate) use admit::*;
 pub(crate) use config::*;
+pub(crate) use launch::launch;
 pub(crate) use lifecycle::reload_plugin_record;
 pub(crate) use lifecycle::*;
 pub(crate) use permissions::*;
@@ -67,6 +69,7 @@ pub fn handle(
         "config.reload" => config_reload(system, actor),
         "audit.list" => audit_list(system, payload),
         "call" => call(system, payload),
+        "launch" => launch(system, actor, payload),
         "migrate.status" => migrate_status(system),
         "trust.verify" => trust_verify(system, payload),
         "backend.list" => to_json(&json!({

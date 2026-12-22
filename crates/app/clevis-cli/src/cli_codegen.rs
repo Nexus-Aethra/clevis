@@ -12,7 +12,51 @@ pub(crate) fn rpc(args: &[String]) -> Result<(), String> {
     }
 }
 
+#[derive(Debug)]
+struct PluginTarget {
+    dir: PathBuf,
+    context: Option<String>,
+}
+
+fn plugin_targets(dir: &Path) -> Result<Vec<PluginTarget>, String> {
+    let bundle_path = dir.join(clevis_manifest::BUNDLE_MANIFEST_FILE);
+    if bundle_path.is_file() {
+        let resolved = clevis_manifest::resolve_bundle(&bundle_path).map_err(|e| e.to_string())?;
+        Ok(resolved
+            .plugins
+            .into_iter()
+            .map(|plugin| PluginTarget {
+                context: Some(format!(
+                    "bundle {}: plugin {}",
+                    bundle_path.display(),
+                    plugin.path
+                )),
+                dir: plugin.dir,
+            })
+            .collect())
+    } else {
+        Ok(vec![PluginTarget {
+            dir: dir.to_path_buf(),
+            context: None,
+        }])
+    }
+}
+
+fn with_target_context(target: &PluginTarget, error: String) -> String {
+    match &target.context {
+        Some(context) => format!("{context}: {error}"),
+        None => error,
+    }
+}
+
 pub(crate) fn generate(dir: &Path) -> Result<(), String> {
+    for target in plugin_targets(dir)? {
+        generate_plugin(&target.dir).map_err(|e| with_target_context(&target, e))?;
+    }
+    Ok(())
+}
+
+fn generate_plugin(dir: &Path) -> Result<(), String> {
     let manifest = Manifest::load_dir(dir).map_err(|e| e.to_string())?;
     let code = generate_rust(&manifest);
     let output = dir.join("src/generated/rpc/mod.rs");
@@ -25,6 +69,13 @@ pub(crate) fn generate(dir: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn check(dir: &Path) -> Result<(), String> {
+    for target in plugin_targets(dir)? {
+        check_plugin(&target.dir).map_err(|e| with_target_context(&target, e))?;
+    }
+    Ok(())
+}
+
+fn check_plugin(dir: &Path) -> Result<(), String> {
     let manifest = Manifest::load_dir(dir).map_err(|e| e.to_string())?;
     let expected = generate_rust(&manifest);
     let output = dir.join("src/generated/rpc/mod.rs");
@@ -175,4 +226,105 @@ pub(crate) fn sdk(args: &[String]) -> Result<(), String> {
         _ => unreachable!(),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(name: &str) -> TempDir {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "clevis-cli-bundle-{name}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        TempDir(path)
+    }
+
+    fn write_plugin(root: &Path, rel: &str, id: &str, mount: &str) {
+        let dir = root.join(rel);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.clevis"),
+            format!(
+                "plugin {id} 0.1.0\ndescription Test plugin {id}\nmount {mount}\nprovide {mount} 1 {{\n  description Test service {mount}\n  rpc ping(bytes) -> bytes\n}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn write_bundle(root: &Path, entries: &[&str]) {
+        let mut text =
+            String::from("bundle test-bundle 0.1.0\ndescription Test bundle\nplugins {\n");
+        for entry in entries {
+            text.push_str(&format!("  {entry}\n"));
+        }
+        text.push_str("}\n");
+        fs::write(root.join("bundle.clevis"), text).unwrap();
+    }
+
+    #[test]
+    fn rpc_bundle_targets_generate_and_check_plugins_in_manifest_order() {
+        let temp = temp_dir("rpc");
+        let root = &temp.0;
+        write_plugin(root, "plugins/tools", "banana-tools", "/banana/tools");
+        write_plugin(root, "plugins/context", "banana-context", "/banana/context");
+        write_bundle(root, &["plugins/tools", "plugins/context"]);
+
+        let targets = plugin_targets(root).unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].dir, root.join("plugins/tools"));
+        assert_eq!(targets[1].dir, root.join("plugins/context"));
+        assert!(targets[0]
+            .context
+            .as_deref()
+            .unwrap()
+            .contains("bundle.clevis"));
+        assert!(targets[0]
+            .context
+            .as_deref()
+            .unwrap()
+            .contains("plugins/tools"));
+
+        generate(root).unwrap();
+        assert!(root
+            .join("plugins/tools/src/generated/rpc/mod.rs")
+            .is_file());
+        assert!(root
+            .join("plugins/context/src/generated/rpc/mod.rs")
+            .is_file());
+        check(root).unwrap();
+    }
+
+    #[test]
+    fn rpc_bundle_rejects_duplicate_plugin_ids_with_bundle_context() {
+        let temp = temp_dir("duplicate");
+        let root = &temp.0;
+        write_plugin(root, "plugins/one", "duplicate-id", "/demo/one");
+        write_plugin(root, "plugins/two", "duplicate-id", "/demo/two");
+        write_bundle(root, &["plugins/one", "plugins/two"]);
+
+        let error = plugin_targets(root).unwrap_err();
+        assert!(error.contains("bundle.clevis"), "{error}");
+        assert!(
+            error.contains("duplicate plugin id duplicate-id"),
+            "{error}"
+        );
+        assert!(error.contains("plugins/one"), "{error}");
+        assert!(error.contains("plugins/two"), "{error}");
+    }
 }

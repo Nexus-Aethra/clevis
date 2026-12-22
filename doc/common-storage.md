@@ -94,9 +94,11 @@ close {
 
 - **命名空间隔离**：普通插件只能写 `owner = caller_id` 的命名空间；跨 owner 写入/删除返回 `PERMISSION_DENIED`。条目中的 `owner_mount` 自动记录调用方当前 effective mount（通过 `HostContext::caller_mount()`，例如 `storage-demo` 注册时记录 `/demo/storage-demo`）。
 - **稳定 id**：`kind=launch` 的条目 id 在所有 owner 间全局唯一，冲突返回 `CONFLICT`，便于桌面启动器用稳定 id 解析；其他 kind 仍按 owner 命名空间隔离。
-- **持久化**：registry 通过 manifest 导入 `/common/storage`，bootstrap 授权 `registry -> /common/storage`，以 `entry/<owner>/<id>` 为 key 存入路径 `/common/registry` 对应的表；宿主重启后条目保留。
-- **宿主引导授权**：bootstrap 额外授予 `cli -> /common/registry`、`host -> /common/registry`（用于桌面/CLI 读取与高权限运维）；普通插件调用前仍需显式 grant 或 scope 默认授权。
+- **持久化**：registry 通过 manifest 导入 `/common/storage`，bootstrap 授权 `registry -> /common/storage`；v2 以 `entry-v2/<owner>/<id>` 为 key 存入路径 `/common/registry` 对应的表，宿主重启后条目保留。
+- **宿主引导授权**：bootstrap 额外授予 `cli` / `host` 访问 `/common/registry` 与 `/common/storage`（用于桌面/CLI 读取、迁移和高权限运维）；普通插件调用前仍需显式 grant 或 scope 默认授权。
 - `scripts/verify-registry.sh` 覆盖 owner 隔离、高权限代管、launch id 冲突与解析、跨 owner 删除拒绝以及重启持久化。
+- **registry v2 与迁移**：接口版本为 2、插件状态 schema 为 2；entry 新增显式 `localized` 标题/描述、`icon_png`、`package` 元数据与可选 `socket`。v1 记录仍保存在 `entry/<owner>/<id>`，首次读取时迁移到 `entry-v2/<owner>/<id>` 并补齐默认包元数据，旧 key 随后删除。
+- **桌面打包**：`clevis registry package` 从 registry 读取入口并构建 DEB、RPM、Windows NSIS 或 portable 包；`clevis launch` 通过宿主控制方法解析并调用入口。格式、目录选择、Windows 边界与语言方案见 `doc/desktop-packaging.md`。
 
 ## 6. 验收
 

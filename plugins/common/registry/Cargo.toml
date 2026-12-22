@@ -1,6 +1,6 @@
 [package]
 name = "clevis-common-registry"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [lib]
@@ -9,4 +9,5 @@ crate-type = ["cdylib"]
 [dependencies]
 clevis-manifest = { path = "../../../crates/foundation/clevis-manifest" }
 clevis-plugin-sdk = { path = "../../../crates/runtime/clevis-plugin-sdk" }
+clevis-registry = { path = "../../../crates/foundation/clevis-registry" }
 clevis-rpc = { path = "../../../crates/foundation/clevis-rpc" }

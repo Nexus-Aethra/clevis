@@ -20,6 +20,7 @@ pub struct AdminView<'a> {
     pub focused: Option<&'a str>,
     pub graph_zoom: f32,
     pub show_activity: bool,
+    pub settings_open: bool,
     pub pending: Option<&'a PendingAction>,
     pub notice: Option<&'a Notice>,
 }
@@ -617,6 +618,23 @@ fn plugins_surface(view: &AdminView) -> UiSurface {
         .unwrap_or("NativeBackend");
     children.push(spacer_grow("admin.left.footer.spacer"));
     children.push(divider("admin.left.footer.divider"));
+    children.push(compact_button(
+        "admin.settings.toggle",
+        if view.settings_open {
+            "Close settings"
+        } else {
+            "Settings"
+        },
+        "admin.settings.toggle",
+        None,
+        if view.settings_open {
+            UiTone::Info
+        } else {
+            UiTone::Neutral
+        },
+        view.settings_open,
+        false,
+    ));
     children.push(text(
         "admin.left.footer",
         format!("{backend} · {count} plugins"),
@@ -1693,6 +1711,9 @@ fn inspector_surface(view: &AdminView, plugin: &PluginSnapshot) -> UiSurface {
 }
 
 pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
+    if !view.settings_open {
+        return Vec::new();
+    }
     let mut surfaces = vec![top_surface(view), plugins_surface(view)];
     if let Some(center) = center_surface(view) {
         surfaces.push(center);

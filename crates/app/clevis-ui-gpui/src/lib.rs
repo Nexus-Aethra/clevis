@@ -16,7 +16,7 @@ pub use screenshot::{capture_window, window_geometry, Capture};
 use app::ClevisUi;
 use control::ControlClient;
 use gpui::{px, size, App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions};
-use interaction::{ClickCommand, InteractionState, SharedInteraction};
+use interaction::{ActivationCommand, ClickCommand, InteractionState, SharedInteraction};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +49,32 @@ impl UiHandle {
             .lock()
             .map(|state| state.elements.clone())
             .unwrap_or_default()
+    }
+
+    pub fn activate(&self) -> Result<(), String> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        {
+            let mut state = self
+                .interaction
+                .lock()
+                .map_err(|_| "interaction state poisoned".to_string())?;
+            if !self.is_running() {
+                return Err("UI thread is not running".to_string());
+            }
+            state
+                .pending_activations
+                .push(ActivationCommand { respond: sender });
+        }
+        match receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(error),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err("timed out waiting for UI thread to activate".to_string())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("UI thread is not running".to_string())
+            }
+        }
     }
 
     pub fn click(&self, id: &str) -> Result<InteractiveElement, String> {
@@ -134,6 +160,7 @@ fn run_ui(
                 WindowOptions {
                     focus: true,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_decorations: Some(gpui::WindowDecorations::Client),
                     ..Default::default()
                 },
                 move |_window, cx| cx.new(|cx| ClevisUi::new(cx, client, theme, stop, interaction)),

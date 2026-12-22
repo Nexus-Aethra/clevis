@@ -7,6 +7,7 @@ provide /ui/render/r-gpui 1 {
   description Embedded GPUI renderer service: screenshot, interactive elements listing and click dispatch
   rpc screenshot(bytes) -> bytes
   rpc info(bytes) -> bytes
+  rpc activate(bytes) -> bytes
   rpc elements(bytes) -> bytes
   rpc click(bytes) -> bytes
 }

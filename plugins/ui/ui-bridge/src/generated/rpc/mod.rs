@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xa6f61b4354f07c42;
+pub const INTERFACE_HASH: u64 = 0xe9e0a2a2fe1b0785;
 pub const PLUGIN_ID: &str = "ui-bridge";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "UI composition bridge relaying declarative surfaces from contributing plugins to renderers and actions back to owners";
@@ -34,6 +34,8 @@ pub mod provides {
         pub const DESCRIPTION: &str = "UI composition bridge: contributors publish/remove surfaces, renderers sync snapshots and submit actions";
         pub const PUBLISH: &str = "publish";
         pub const PUBLISH_KIND: &str = "rpc";
+        pub const CHECK: &str = "check";
+        pub const CHECK_KIND: &str = "rpc";
         pub const REMOVE: &str = "remove";
         pub const REMOVE_KIND: &str = "rpc";
         pub const SYNC: &str = "sync";

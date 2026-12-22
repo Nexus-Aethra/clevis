@@ -2,11 +2,13 @@
 members = [
   "crates/foundation/clevis-abi",
   "crates/foundation/clevis-rpc",
+  "crates/foundation/clevis-registry",
   "crates/foundation/clevis-manifest",
   "crates/foundation/clevis-codegen",
   "crates/foundation/clevis-trust",
   "crates/foundation/clevis-ui",
   "crates/runtime/clevis-build",
+  "crates/runtime/clevis-package",
   "crates/runtime/clevis-core",
   "crates/runtime/clevis-plugin-sdk",
   "crates/app/clevis-host",

@@ -1,0 +1,7 @@
+# Multi-plugin repository bundle manifest
+bundle clevis-banana 0.1.0
+description Banana agent plugin bundle
+plugins {
+  plugins/agent/tools
+  plugins/agent/context
+}

@@ -11,6 +11,7 @@ import /ui 1 optional {
 provide /ui/bridge 1 {
   description UI composition bridge: contributors publish/remove surfaces, renderers sync snapshots and submit actions
   rpc publish(bytes) -> bytes
+  rpc check(bytes) -> bytes
   rpc remove(bytes) -> bytes
   rpc sync(bytes) -> bytes
   rpc action(bytes) -> bytes

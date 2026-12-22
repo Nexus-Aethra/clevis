@@ -41,7 +41,7 @@ fn build_contribution(clicks: u64, published: bool, last_error: Option<&str>) ->
             protocol: UI_PROTOCOL_VERSION,
             surface_id: SURFACE_ID.into(),
             title: Some("UI Demo".into()),
-            window: "main".into(),
+            window: "settings".into(),
             slot: UiSlot::Right,
             order: 10,
             root: UiNode::Panel {

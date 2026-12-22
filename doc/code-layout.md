@@ -7,7 +7,7 @@ crates/
   foundation/             # 稳定契约、协议与纯工具，不依赖运行时
     clevis-abi/           # C ABI v6、PluginDescriptor、HostApi/PluginApi、错误码
     clevis-rpc/           # RPC 帧、控制信封、控制面请求/响应、快照与权限类型
-    clevis-manifest/      # .clevis DSL 解析、结构校验、effective 路由计算、interface hash
+    clevis-manifest/      # .clevis DSL（plugin.clevis / bundle.clevis）解析、结构校验、bundle 解析校验、effective 路由计算、interface hash
     clevis-codegen/       # IDL IR JSON、Rust/C/TypeScript/Python/Go 生成器与 SDK 校验
     clevis-trust/         # SHA-256、Ed25519 密钥/签名、permissive/strict 信任策略
     clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 list_item.depth/icon、graph 依赖图）、校验、快照排序、桥 API 消息

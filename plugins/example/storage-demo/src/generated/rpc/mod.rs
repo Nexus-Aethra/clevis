@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x07021640b7ee2523;
+pub const INTERFACE_HASH: u64 = 0xe5889ef86e1433ae;
 pub const PLUGIN_ID: &str = "storage-demo";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Demo plugin that stores data through /common/storage using its own mount path and exposes initial/close lifecycle hooks";
@@ -140,7 +140,7 @@ pub mod imports {
     }
     pub mod common_registry {
         pub const PATH: &str = "/common/registry";
-        pub const VERSION: u32 = 1;
+        pub const VERSION: u32 = 2;
         pub const OPTIONAL: bool = false;
         pub const DESCRIPTION: &str = "Shared namespaced registry used by the storage-demo ownership tests";
         pub const REGISTER: &str = "register";

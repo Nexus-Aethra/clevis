@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 clevis-core = { path = "../../runtime/clevis-core" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }
+clevis-registry = { path = "../../foundation/clevis-registry" }
 clevis-manifest = { path = "../../foundation/clevis-manifest" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
 serde = { version = "1", features = ["derive"] }

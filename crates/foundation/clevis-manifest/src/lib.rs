@@ -177,6 +177,7 @@ impl TypeExpr {
     }
 }
 
+mod bundle;
 mod hash;
 mod manifest;
 mod parse;
@@ -186,5 +187,6 @@ mod syntax;
 mod tests;
 mod validate;
 
+pub use bundle::*;
 pub use path::*;
 use syntax::*;

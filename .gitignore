@@ -41,6 +41,10 @@ permissions.json
 .clevis-perm/
 .clevis-storage/
 .clevis-registry/
+.clevis-package/
+.clevis-ui/
+.clevis-ui-conflict/
+.mavis/
 artifacts/
 *.sock
 *.sock.token

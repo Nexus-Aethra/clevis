@@ -36,10 +36,15 @@ pub struct ClickCommand {
     pub respond: SyncSender<Result<(), String>>,
 }
 
+pub struct ActivationCommand {
+    pub respond: SyncSender<Result<(), String>>,
+}
+
 #[derive(Default)]
 pub struct InteractionState {
     pub elements: Vec<InteractiveElement>,
     pub pending_clicks: Vec<ClickCommand>,
+    pub pending_activations: Vec<ActivationCommand>,
     pub render_generation: u64,
 }
 

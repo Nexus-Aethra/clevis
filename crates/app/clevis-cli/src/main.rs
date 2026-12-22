@@ -50,6 +50,8 @@ fn run() -> Result<(), String> {
         "audit" => audit(&args[1..]),
         "config" => config(&args[1..]),
         "call" => call(&args[1..]),
+        "registry" => registry(&args[1..]),
+        "launch" => launch(&args[1..]),
         "migrate" => migrate(&args[1..]),
         "build" => build_cmd(&args[1..]),
         "install" => install_cmd(&args[1..], false),
@@ -63,7 +65,7 @@ fn run() -> Result<(), String> {
 
 fn print_help() {
     println!("usage:");
-    println!("  clevis rpc generate <plugin-dir> | check <plugin-dir>");
+    println!("  clevis rpc generate <plugin-dir|bundle-dir> | check <plugin-dir|bundle-dir>");
     println!("  clevis idl export <plugin-dir> [--out FILE]");
     println!("  clevis sdk list | generate <plugin-dir> --lang L --out DIR [--mode M] [--package P] [--transport T]");
     println!("  clevis sdk check <plugin-dir> --lang L --out DIR [--mode M]; sdk pack <plugin-dir> --lang L --out DIR");
@@ -82,6 +84,8 @@ fn print_help() {
     println!(
         "  clevis call <service> <method> [--payload TEXT|--hex HEX] [--as CALLER] [--socket PATH]"
     );
+    println!("  clevis registry list|show|register|package|desktop ...");
+    println!("  clevis launch <entry-id> [--socket PATH]");
     println!("  clevis migrate status [--socket PATH]");
     println!("  clevis build <source> [--out DIR] [--backend cargo|npm|git|local] [--rev REV]");
     println!("  clevis install|update <package-dir> [--socket PATH]");
@@ -96,9 +100,11 @@ fn print_help() {
 mod cli_codegen;
 mod cli_ops;
 mod cli_plugin;
+mod cli_registry;
 mod cli_support;
 
 use cli_codegen::*;
 use cli_ops::*;
 use cli_plugin::*;
+use cli_registry::*;
 use cli_support::*;

@@ -238,7 +238,11 @@ impl Manifest {
 
 /// Descriptions are embedded verbatim into generated code for several target
 /// languages, so control characters would produce unbalanced literals.
-fn reject_control_characters(label: &str, value: &str, line: usize) -> Result<(), ManifestError> {
+pub(super) fn reject_control_characters(
+    label: &str,
+    value: &str,
+    line: usize,
+) -> Result<(), ManifestError> {
     // Descriptions are embedded with Rust debug escaping in every generated
     // language, and only ASCII escapes are valid there.
     if value

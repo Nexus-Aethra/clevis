@@ -7,7 +7,7 @@ use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 use clevis_ui::{
     validate_action_callback_response, validate_identifier, ActionCallbackResponse, ActionRequest,
-    PublishRequest, RemoveRequest, SyncRequest, MAX_RENDERER_REQUEST_BYTES,
+    MountCheckRequest, PublishRequest, RemoveRequest, SyncRequest, MAX_RENDERER_REQUEST_BYTES,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -27,6 +27,15 @@ impl UiBridge {
         let request: PublishRequest = decode_json(payload)?;
         let response = self.core.publish(caller, request)?;
         encode_json(&response)
+    }
+
+    fn handle_check(&self, caller: &str, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+        ensure_contributor(caller)?;
+        ensure_not_self(caller)?;
+        let request: MountCheckRequest = decode_json(payload)?;
+        clevis_ui::validate_contribution(&request.contribution)
+            .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        encode_json(&self.core.check_mount(caller, &request.contribution))
     }
 
     fn handle_remove(&mut self, caller: &str, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
@@ -127,6 +136,9 @@ impl Plugin for UiBridge {
         match request.method.as_str() {
             method if method == rpc::provides::ui_bridge::PUBLISH => {
                 self.handle_publish(&caller, &request.payload)
+            }
+            method if method == rpc::provides::ui_bridge::CHECK => {
+                self.handle_check(&caller, &request.payload)
             }
             method if method == rpc::provides::ui_bridge::REMOVE => {
                 self.handle_remove(&caller, &request.payload)

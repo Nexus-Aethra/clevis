@@ -104,6 +104,18 @@ def dec_s(buf, off):
     return raw.decode(), off
 
 
+def enc_package(name="", version="", vendor="", homepage="", license="", categories=""):
+    return b"".join(enc_s(value) for value in [name, version, vendor, homepage, license, categories])
+
+
+def dec_package(buf, off):
+    values = []
+    for _ in range(6):
+        value, off = dec_s(buf, off)
+        values.append(value)
+    return dict(zip(["name", "version", "vendor", "homepage", "license", "categories"], values)), off
+
+
 def enc_entry_args(args):
     owner, ident, kind, title, desc, icon, svc, method, payload, order, enabled = args
     return b"".join([
@@ -118,6 +130,19 @@ def enc_entry_args(args):
         enc_bytes(payload.encode()),
         struct.pack("<I", int(order)),
         bytes([1 if enabled == "true" else 0]),
+        struct.pack("<Q", 0),
+        enc_bytes(b""),
+        enc_package(),
+        enc_s(""),
+    ])
+
+
+def enc_legacy_entry(args):
+    owner, owner_mount, ident, kind, title, desc, icon, svc, method, payload, order, enabled = args
+    return b"".join([
+        enc_s(owner), enc_s(owner_mount), enc_s(ident), enc_s(kind), enc_s(title),
+        enc_s(desc), enc_s(icon), enc_s(svc), enc_s(method), enc_bytes(payload.encode()),
+        struct.pack("<I", int(order)), bytes([1 if enabled == "true" else 0]),
     ])
 
 
@@ -136,6 +161,17 @@ def dec_entry(buf, off=0):
     off += 4
     enabled = buf[off] != 0
     off += 1
+    localized_count = struct.unpack_from("<Q", buf, off)[0]
+    off += 8
+    localized = []
+    for _ in range(localized_count):
+        locale, off = dec_s(buf, off)
+        local_title, off = dec_s(buf, off)
+        local_desc, off = dec_s(buf, off)
+        localized.append({"locale": locale, "title": local_title, "description": local_desc})
+    icon_png, off = dec_bytes(buf, off)
+    package, off = dec_package(buf, off)
+    socket, off = dec_s(buf, off)
     return {
         "owner": owner,
         "owner_mount": owner_mount,
@@ -149,6 +185,10 @@ def dec_entry(buf, off=0):
         "payload": payload.decode("utf-8", "replace"),
         "order": order,
         "enabled": enabled,
+        "localized": localized,
+        "icon_png_bytes": len(icon_png),
+        "package": package,
+        "socket": socket,
     }, off
 
 
@@ -161,6 +201,10 @@ def main():
     cmd = sys.argv[1]
     if cmd == "register-req":
         print(enc_entry_args(sys.argv[2:13]).hex())
+    elif cmd == "legacy-entry":
+        print(enc_legacy_entry(sys.argv[2:14]).hex())
+    elif cmd == "storage-put-req":
+        print((enc_s(sys.argv[2]) + enc_s(sys.argv[3]) + enc_bytes(bytes.fromhex(sys.argv[4]))).hex())
     elif cmd == "remove-req":
         print((enc_s(sys.argv[2]) + enc_s(sys.argv[3])).hex())
     elif cmd == "list-req":
@@ -205,6 +249,16 @@ call_registry() {
   ./target/release/clevis call /common/registry "$method" --hex "$hex" --as "$caller" --socket "$SOCK"
 }
 
+echo "== registry 1b: durable v1 entries migrate to v2 =="
+LEGACY_HEX=$(python3 "$EXT/codec.py" legacy-entry "cli" "" "legacy.status" "launch" "Legacy Status" "Migrated from v1" "legacy-status" "/demo/storage-demo" "load" "" "5" "true")
+PUT_HEX=$(python3 "$EXT/codec.py" storage-put-req "/common/registry" "entry/cli/legacy.status" "$LEGACY_HEX")
+./target/release/clevis call /common/storage put --hex "$PUT_HEX" --as cli --socket "$SOCK" >/dev/null
+LEGACY_RESOLVE_HEX=$(python3 "$EXT/codec.py" resolve-req "legacy.status")
+LEGACY_RESOLVE=$(call_registry resolve "$LEGACY_RESOLVE_HEX" cli | python3 "$EXT/codec.py" resolve-resp)
+assert_contains "$LEGACY_RESOLVE" '"found": true' "legacy entry migrated"
+assert_contains "$LEGACY_RESOLVE" '"title": "Legacy Status"' "legacy title preserved"
+assert_contains "$LEGACY_RESOLVE" '"version": "0.1.0"' "legacy package default applied"
+
 echo "== registry 1: common plugin, trust class and bootstrap grants =="
 SNAP=$(./target/release/clevis snapshot --socket "$SOCK")
 python3 -c 'import json,sys
@@ -247,16 +301,44 @@ assert_contains "$LIST_RESP" '"owner": "storage-demo"' "privileged entry owner"
 REMOVE_HEX=$(python3 "$EXT/codec.py" remove-req "storage-demo" "admin-added")
 CALL=$(call_registry remove "$REMOVE_HEX" cli)
 assert_contains "$CALL" '"ok":true' "privileged remove another namespace"
-echo "== registry 3: launch resolve, conflict and cross-owner remove denial =="
-STATUS_HEX=$(python3 "$EXT/codec.py" register-req "cli" "system.status" "launch" "系统状态" "Show system status" "system-status" "/ui/render/r-gpui" "info" "" "1" "true")
-CALL=$(call_registry register "$STATUS_HEX" cli)
-assert_contains "$CALL" '"ok":true' "admin registers system.status"
+echo "== registry 3: localized launch resolve, conflict and cross-owner remove denial =="
+cat > "$EXT/status.json" <<'JSON'
+{
+  "owner": "cli",
+  "id": "system.status",
+  "kind": "launch",
+  "title": "System Status",
+  "description": "Show system status",
+  "icon": "system-status",
+  "target_service": "/ui/render/r-gpui",
+  "target_method": "info",
+  "payload": [],
+  "order": 1,
+  "enabled": true,
+  "localized": [
+    {"locale": "zh-CN", "title": "系统状态", "description": "查看系统状态"},
+    {"locale": "en-US", "title": "System Status", "description": "Show system status"}
+  ],
+  "icon_png": [],
+  "package": {
+    "name": "clevis-entry-system-status",
+    "version": "0.1.0",
+    "vendor": "Clevis",
+    "homepage": "",
+    "license": "LicenseRef-Proprietary",
+    "categories": "Utility;"
+  },
+  "socket": ""
+}
+JSON
+./target/release/clevis registry register --file "$EXT/status.json" --socket "$SOCK" >/dev/null
 RESOLVE_HEX=$(python3 "$EXT/codec.py" resolve-req "system.status")
 RESOLVE_RESP=$(call_registry resolve "$RESOLVE_HEX" cli | python3 "$EXT/codec.py" resolve-resp)
 assert_contains "$RESOLVE_RESP" '"found": true' "resolve found"
 assert_contains "$RESOLVE_RESP" '"owner": "cli"' "resolve owner"
-assert_contains "$RESOLVE_RESP" '系统状态' "resolve title utf-8"
+assert_contains "$RESOLVE_RESP" '系统状态' "resolve localized title utf-8"
 assert_contains "$RESOLVE_RESP" '"target_service": "/ui/render/r-gpui"' "resolve target service"
+assert_contains "$RESOLVE_RESP" '"name": "clevis-entry-system-status"' "resolve package metadata"
 
 DUP_HEX=$(python3 "$EXT/codec.py" register-req "" "system.status" "launch" "Duplicate" "" "" "/demo/storage-demo" "load" "" "1" "true")
 expect_fail "global launch id conflict" ./target/release/clevis call /common/registry register --hex "$DUP_HEX" --as storage-demo --socket "$SOCK"
@@ -266,7 +348,7 @@ REMOVE_CLI_HEX=$(python3 "$EXT/codec.py" remove-req "cli" "system.status")
 expect_fail "plugin cannot remove another owner entry" ./target/release/clevis call /common/registry remove --hex "$REMOVE_CLI_HEX" --as storage-demo --socket "$SOCK"
 assert_contains "$OUT" 'cannot remove entries owned by cli' "cross owner remove denied"
 
-echo "== registry 4: entries persist across host restart =="
+echo "== registry 4: localized entries persist across host restart =="
 kill "$HOST_PID"
 wait "$HOST_PID" 2>/dev/null || true
 trap - EXIT

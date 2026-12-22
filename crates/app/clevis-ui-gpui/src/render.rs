@@ -320,6 +320,7 @@ pub fn render_node(
 ) -> AnyElement {
     match node {
         UiNode::Panel {
+            id,
             title,
             tone,
             grow,
@@ -341,6 +342,18 @@ pub fn render_node(
                 .bg(background);
             if *grow {
                 el = el.flex_1().min_h(px(0.));
+            }
+            if id == "admin.map.panel" {
+                el = el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                        this.begin_graph_drag(event.position.x.as_f32(), event.position.y.as_f32());
+                        if this.focused_plugin.is_some() {
+                            this.reset_graph_view();
+                            cx.notify();
+                        }
+                    }),
+                );
             }
             if let Some(title) = title {
                 let title_color = tone
@@ -688,6 +701,7 @@ fn render_graph(
         .map(|node| node.id.as_str());
     let has_focus = focused_id.is_some();
     let mut viewport = div()
+        .id("clevis-graph-viewport")
         .relative()
         .w(px(graph::VIEWPORT_WIDTH))
         .h(px(graph::VIEWPORT_HEIGHT))
@@ -713,7 +727,10 @@ fn render_graph(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                 this.begin_graph_drag(event.position.x.as_f32(), event.position.y.as_f32());
-                cx.stop_propagation();
+                if this.focused_plugin.is_some() {
+                    this.reset_graph_view();
+                    cx.notify();
+                }
             }),
         )
         .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
@@ -1032,13 +1049,26 @@ fn render_graph_node(
     card.id(SharedString::from(element_id))
         .cursor_pointer()
         .hover(move |style| style.bg(hover_background))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                this.begin_graph_drag(event.position.x.as_f32(), event.position.y.as_f32());
+                cx.stop_propagation();
+            }),
+        )
         .on_click(cx.listener(move |this, _event, _window, cx| {
+            if this.graph_click_suppressed {
+                this.graph_click_suppressed = false;
+                cx.stop_propagation();
+                return;
+            }
             this.on_node_action(
                 origin.clone(),
                 node_id.clone(),
                 action.clone(),
                 payload.clone(),
             );
+            cx.stop_propagation();
             cx.notify();
         }))
         .into_any_element()

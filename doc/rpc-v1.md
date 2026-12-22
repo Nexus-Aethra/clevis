@@ -48,6 +48,26 @@ provide /demo/a 1 {
 - `/system/**` 与 `/common/**` 为受保护共享命名空间，普通插件不能挂载或 provide；`/common/initial/<自身 id>`、`/common/close/<自身 id>` 是生命周期虚拟服务例外（按插件 ID 隔离）。`/initial/**` 与 `/close/**` 顶层路径保留不可用。
 - `clevis-rpc` 中的 `interface_hash()` 使用 FNV-1a 64 计算接口签名，不包含 state schema，因而状态 schema 迁移不会改变接口标识。
 
+### 1.1 插件包清单 `bundle.clevis`
+
+多插件仓库可在仓库根目录放置 `bundle.clevis`，显式列出包内插件目录；它只是索引，每个插件仍必须保留自己的 `plugin.clevis`：
+
+```text
+bundle clevis-banana 0.1.0
+description Banana agent plugin bundle
+plugins {
+  plugins/agent/context
+  plugins/agent/model
+  plugins/agent/ui
+}
+```
+
+- `bundle <id> <version>`、必填 `description` 与必填 `plugins { ... }` 块，支持 `#` 注释、空行与引号描述，风格与 `plugin.clevis` 一致。
+- 列出的目录相对 `bundle.clevis` 所在根目录解析，并按清单顺序加载；禁止绝对路径、`..` 逃逸、反斜杠分隔符和空白字符，解析后的目录与清单经规范化后仍须位于 bundle 根目录内（阻止符号链接逃逸）。
+- 加载时校验缺失目录/清单、重复列出同一目录、重复插件 ID、不同插件间重复 mount 或 provide 服务路径、非法插件清单，错误信息包含 `bundle.clevis` 路径与相关插件路径。
+- 发现 `bundle.clevis` 后不再递归扫描该 bundle 目录，避免包内插件被重复发现；没有 `bundle.clevis` 的旧插件目录继续使用原有递归扫描。bundle 可位于 `plugin_dir` 顶层，也可作为子目录被发现。
+- `clevis rpc generate <bundle-dir>` 与 `clevis rpc check <bundle-dir>` 会对该 bundle 内全部插件按清单顺序执行同样的校验与生成/检查。
+
 ## 2. 生成 RPC 绑定与多语言 SDK
 
 ```bash

@@ -12,6 +12,29 @@ pub struct PublishRequest {
     pub instance_token: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MountCheckRequest {
+    pub contribution: UiContribution,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountConflict {
+    pub owner: String,
+    pub surface_id: String,
+    pub window: String,
+    pub slot: UiSlot,
+    pub order: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountCheckResponse {
+    pub owner: String,
+    pub surface_id: String,
+    pub ok: bool,
+    pub conflict: Option<MountConflict>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishResponse {
     pub owner: String,

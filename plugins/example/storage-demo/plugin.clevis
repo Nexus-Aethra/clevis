@@ -72,7 +72,7 @@ import /common/storage 1 {
   rpc list(StorageListRequest) -> StorageListResponse
 }
 
-import /common/registry 1 {
+import /common/registry 2 {
   description Shared namespaced registry used by the storage-demo ownership tests
   rpc register(bytes) -> bytes
   rpc remove(bytes) -> bytes

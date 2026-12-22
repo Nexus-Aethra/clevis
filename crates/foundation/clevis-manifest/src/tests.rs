@@ -484,3 +484,154 @@ fn rejects_control_characters_in_descriptions() {
     .unwrap_err();
     assert!(error.to_string().contains("control characters"), "{error}");
 }
+
+#[test]
+fn parses_bundle_manifest_in_listed_order() {
+    let manifest = BundleManifest::parse(
+        r#"
+bundle clevis-banana 0.1.0
+description Banana agent plugin bundle
+plugins {
+  plugins/agent/context
+  ./plugins/agent/model/
+  # comments and blank lines are ignored
+  plugins/agent/ui
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(manifest.bundle.id, "clevis-banana");
+    assert_eq!(manifest.bundle.version, "0.1.0");
+    assert_eq!(manifest.bundle.description, "Banana agent plugin bundle");
+    assert_eq!(
+        manifest.plugins,
+        vec![
+            "plugins/agent/context".to_string(),
+            "plugins/agent/model".to_string(),
+            "plugins/agent/ui".to_string(),
+        ]
+    );
+    assert_eq!(normalize_bundle_plugin_path("a//b/./c/").unwrap(), "a/b/c");
+}
+
+#[test]
+fn parses_bundle_with_quoted_description_and_comment() {
+    let manifest = BundleManifest::parse(
+        "bundle demo-bundle 1.2.3 # inline comment\ndescription \"Quoted bundle description\"\nplugins {\n  plugins/a # plugin a\n}\n",
+    )
+    .unwrap();
+    assert_eq!(manifest.bundle.id, "demo-bundle");
+    assert_eq!(manifest.bundle.version, "1.2.3");
+    assert_eq!(manifest.bundle.description, "Quoted bundle description");
+    assert_eq!(manifest.plugins, vec!["plugins/a".to_string()]);
+}
+
+#[test]
+fn rejects_incomplete_bundle_manifests() {
+    let missing_bundle =
+        BundleManifest::parse("description Demo bundle\nplugins {\n  plugins/a\n}\n").unwrap_err();
+    assert!(missing_bundle
+        .to_string()
+        .contains("bundle declaration is required"));
+
+    let missing_description =
+        BundleManifest::parse("bundle demo 0.1.0\nplugins {\n  plugins/a\n}\n").unwrap_err();
+    assert!(missing_description
+        .to_string()
+        .contains("bundle description is required"));
+
+    let missing_plugins =
+        BundleManifest::parse("bundle demo 0.1.0\ndescription Demo bundle\n").unwrap_err();
+    assert!(missing_plugins
+        .to_string()
+        .contains("bundle must list at least one plugin"));
+
+    let empty_plugins =
+        BundleManifest::parse("bundle demo 0.1.0\ndescription Demo bundle\nplugins {\n}\n")
+            .unwrap_err();
+    assert!(empty_plugins
+        .to_string()
+        .contains("bundle must list at least one plugin"));
+}
+
+#[test]
+fn rejects_duplicate_bundle_declarations_and_entries() {
+    let duplicate_bundle = BundleManifest::parse(
+        "bundle demo 0.1.0\nbundle demo 0.1.0\ndescription Demo bundle\nplugins {\n  plugins/a\n}\n",
+    )
+    .unwrap_err();
+    assert!(duplicate_bundle
+        .to_string()
+        .contains("duplicate bundle declaration"));
+
+    let duplicate_description = BundleManifest::parse(
+        "bundle demo 0.1.0\ndescription First\ndescription Second\nplugins {\n  plugins/a\n}\n",
+    )
+    .unwrap_err();
+    assert!(duplicate_description
+        .to_string()
+        .contains("duplicate bundle description"));
+
+    let duplicate_block = BundleManifest::parse(
+        "bundle demo 0.1.0\ndescription Demo\nplugins {\n  plugins/a\n}\nplugins {\n  plugins/b\n}\n",
+    )
+    .unwrap_err();
+    assert!(duplicate_block
+        .to_string()
+        .contains("duplicate plugins block"));
+
+    let duplicate_directory = BundleManifest::parse(
+        "bundle demo 0.1.0\ndescription Demo\nplugins {\n  plugins/a\n  ./plugins/a/\n}\n",
+    )
+    .unwrap_err();
+    assert!(duplicate_directory
+        .to_string()
+        .contains("duplicate plugin directory in bundle"));
+}
+
+#[test]
+fn rejects_bundle_path_escapes_and_invalid_entries() {
+    for (path, needle) in [
+        ("/plugins/a", "plugin path must be relative"),
+        ("C:/plugins/a", "plugin path must be relative"),
+        ("plugins/../escape", "escapes bundle root"),
+        ("plugins\\a", "separators"),
+        ("plugins/a b", "whitespace"),
+        (".", "must name a plugin directory"),
+    ] {
+        let text = format!("bundle demo 0.1.0\ndescription Demo\nplugins {{\n  {path}\n}}\n");
+        let error = BundleManifest::parse(&text).unwrap_err().to_string();
+        assert!(error.contains(needle), "path {path}: {error}");
+    }
+}
+
+#[test]
+fn rejects_malformed_bundle_syntax() {
+    let invalid_id =
+        BundleManifest::parse("bundle bad$id 0.1.0\ndescription Demo\nplugins {\n  plugins/a\n}\n")
+            .unwrap_err();
+    assert!(invalid_id.to_string().contains("invalid bundle id"));
+
+    let description_in_block = BundleManifest::parse(
+        "bundle demo 0.1.0\ndescription Demo\nplugins {\n  description Nope\n}\n",
+    )
+    .unwrap_err();
+    assert!(description_in_block
+        .to_string()
+        .contains("description is not allowed inside plugins block"));
+
+    let unclosed =
+        BundleManifest::parse("bundle demo 0.1.0\ndescription Demo\nplugins {\n  plugins/a\n")
+            .unwrap_err();
+    assert!(unclosed.to_string().contains("unclosed plugins block"));
+
+    let stray_brace =
+        BundleManifest::parse("bundle demo 0.1.0\ndescription Demo\n}\n").unwrap_err();
+    assert!(stray_brace.to_string().contains("unexpected }"));
+
+    let control = BundleManifest::parse(
+        "bundle demo 0.1.0\ndescription Demo\u{7}bundle\nplugins {\n  plugins/a\n}\n",
+    )
+    .unwrap_err();
+    assert!(control.to_string().contains("control characters"));
+}
