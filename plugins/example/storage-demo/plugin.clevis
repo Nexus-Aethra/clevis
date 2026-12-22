@@ -72,6 +72,12 @@ import /common/storage 1 {
   rpc list(StorageListRequest) -> StorageListResponse
 }
 
+import /common/registry 1 {
+  description Shared namespaced registry used by the storage-demo ownership tests
+  rpc register(bytes) -> bytes
+  rpc remove(bytes) -> bytes
+}
+
 initial {
   description Plugin-defined initialization interface called externally through /common/initial/storage-demo
   rpc bootstrap(bytes) -> bytes

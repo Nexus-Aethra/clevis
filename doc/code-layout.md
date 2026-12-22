@@ -35,6 +35,7 @@ plugins/
     nexusdb/              # /system/nexusdb SQL + KV 存储插件，store/{control,kv,records,schema,audit,applied,tests}.rs
   common/                 # 共享服务（/common/* 命名空间，plugin_dir/common 同样为可信系统源目录）
     storage/              # /common/storage 路径映射存储抽象，bootstrap 授权调用 /system/nexusdb/record
+    registry/             # /common/registry 命名空间隔离注册表（owner 写入隔离、launch intent resolve、经 storage 持久化）
   ui/                     # UI 插件（/ui/* 命名空间）
     ui-bridge/            # /ui/bridge UI 组合中继：发布、订阅游标、动作回调、所有权/角色校验
     ui-demo/              # /ui/ui-demo UI 贡献者示例与 ui_action 回调

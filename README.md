@@ -50,6 +50,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
 | Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags; optional `close` block receives a graceful shutdown signal with a bounded wait before retirement |
 | Shared services & storage abstraction | ✅ | Protected `/common/**` namespace and host-managed `plugins/common`; `/common/storage` maps request path to a collision-free DB namespace, hiding DB/tables from callers while storage uses bootstrap permission on `/system/nexusdb/record` |
+| Shared registry | ✅ | `/common/registry` enforces owner-namespace writes (plugins can only modify their own entries; `host`/`cli`/`cli-control` can manage any namespace), resolves launch intents by stable id with conflict checks, and persists entries via `/common/storage` |
 | Lifecycle interfaces | ✅ | Top-level `initial { ... }` exposes plugin-defined initialization at `/common/initial/<plugin_id>` for external calls; `close { ... }` exposes `/common/close/<plugin_id>` called gracefully before unload/reload/rollback retirement |
 | Permission storage | ✅ | SQL `grants` explicit grants + `scope_policies` defaults; effective = direct + inherited; Runtime uses `ArcSwap` explicit/inherited stores |
 | Permission boundary | ✅ | Explicit `trust_class`; ordinary plugins can never mount or receive `/system/**`; system admission requires verified signature unless from host-managed `system/**`; runtime guard blocks system calls |
@@ -107,6 +108,7 @@ plugins/
     nexusdb/                         /system/nexusdb (SQL + KV hybrid store)
   common/
     storage/                         /common/storage (path-mapped shared storage using /system/nexusdb/record)
+    registry/                        /common/registry (owner-namespaced shared registry)
   ui/
     ui-bridge/                       /ui/bridge (UI composition relay)
     ui-demo/                         /ui/ui-demo (demo UI contributor)
@@ -484,11 +486,12 @@ cargo build --release --workspace
 ./scripts/verify-extended.sh
 ./scripts/verify-permissions.sh
 ./scripts/verify-storage.sh    # /common/storage path mapping, initial/close lifecycle
+./scripts/verify-registry.sh   # /common/registry owner isolation, privileged override and persistence
 ./scripts/verify-ui.sh     # UI bridge protocol, callbacks and composition
 ./scripts/demo-ui.sh       # host + grants + GPUI renderer window
 ~~~
 
-The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed. `verify-storage.sh` covers the protected `/common` shared namespace, storage system trust and DB grant, path-to-namespace mapping with caller isolation, external `initial` calls and `close` persistence before reload/unload. `verify-ui.sh` covers `ui-bridge` contributor ownership, role separation, action callbacks, multi-contributor composition, validation and unload cleanup; see `doc/ui-bridge.md`:
+The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed. `verify-registry.sh` covers `/common/registry` owner-namespace write isolation, privileged overrides, launch id conflicts/resolution and restart persistence. `verify-storage.sh` covers the protected `/common` shared namespace, storage system trust and DB grant, path-to-namespace mapping with caller isolation, external `initial` calls and `close` persistence before reload/unload. `verify-ui.sh` covers `ui-bridge` contributor ownership, role separation, action callbacks, multi-contributor composition, validation and unload cleanup; see `doc/ui-bridge.md`:
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -503,6 +506,7 @@ clevis-host serve --config .clevis/clevis.conf
 | Generated bindings | `clevis rpc check` passes for all plugins (including `initial`/`close` lifecycle constants and storage plugins) |
 | Default system mount | Services include `/system/nexusdb/*` after startup; staging `plugins/common/storage` adds `/common/storage` |
 | Shared storage & lifecycle | `./scripts/verify-storage.sh` passes: transparent path→namespace mapping, cross-path rejection, external `/common/initial/storage-demo` call, and close hook persistence before reload/disable |
+| Shared registry | `./scripts/verify-registry.sh` passes: plugins write only their own owner namespace while privileged identities can manage any owner; launch id conflicts/resolution work; entries survive restart |
 | Config & env vars | literal / `$VAR` / `${VAR}` all resolve; missing env var fails startup |
 | Shard lock | Reopening a data dir with another shard count reports `shard count mismatch` |
 | Permission boundary | Ordinary plugin requesting `/system/nexusdb/*` or `/system/agent-b` is rejected; runtime denies system calls even with malformed grants |
@@ -532,8 +536,9 @@ clevis-host serve --config .clevis/clevis.conf
 | [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` control-plane plugin |
 | [plugins/example/plugin-a](plugins/example/plugin-a), [plugins/example/plugin-b](plugins/example/plugin-b), [plugins/example/storage-demo](plugins/example/storage-demo) | Demo and test plugins |
 | [plugins/common/storage](plugins/common/storage) | `/common/storage` shared storage abstraction (path mapping, bootstrap NexusDB record access) |
+| [plugins/common/registry](plugins/common/registry) | `/common/registry` shared registry (owner namespaces, launch intent resolution, storage persistence) |
 | [plugins/ui/ui-bridge](plugins/ui/ui-bridge), [plugins/ui/ui-demo](plugins/ui/ui-demo), [plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI composition bridge, demo contributor and optional embedded renderer plugin |
-| [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh), [scripts/verify-storage.sh](scripts/verify-storage.sh), [scripts/verify-ui.sh](scripts/verify-ui.sh), [scripts/demo-ui.sh](scripts/demo-ui.sh) | Core, extended, permission, shared-storage and UI end-to-end verification/demo |
+| [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh), [scripts/verify-storage.sh](scripts/verify-storage.sh), [scripts/verify-registry.sh](scripts/verify-registry.sh), [scripts/verify-ui.sh](scripts/verify-ui.sh), [scripts/demo-ui.sh](scripts/demo-ui.sh) | Core, extended, permission, shared-storage and UI end-to-end verification/demo |
 | [doc/clevis-design.md](doc/clevis-design.md) | Overall design document |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` shared namespace, storage path mapping and `initial`/`close` lifecycle interfaces |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC protocol, encoding and permissions |

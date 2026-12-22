@@ -81,9 +81,28 @@ close {
 
 `storage-demo` 的 close 处理器把关闭原因写入 `/common/storage`（key `closed`），因此可在 reload/卸载后验证优雅关闭确实执行并落盘。
 
-## 5. 验收
+## 5. /common/registry
+
+`plugins/common/registry`（crate `clevis-common-registry`，产物 `libclevis_common_registry.so`）挂载并提供 `/common/registry`，用于保存插件声明/注册的 launch intent 与元数据条目：
+
+| 方法 | 说明 |
+| --- | --- |
+| `register` | 注册或更新条目；`owner` 为空时自动绑定调用方，高权限身份（`host`/`cli`/`cli-control`）可显式指定目标 owner |
+| `remove` | 删除自己的条目；高权限身份可跨 owner 删除 |
+| `list` | 按 owner / kind / id 前缀列出公开条目 |
+| `resolve` | 按稳定 id 解析 launch 条目，返回 `{found, entry}` |
+
+- **命名空间隔离**：普通插件只能写 `owner = caller_id` 的命名空间；跨 owner 写入/删除返回 `PERMISSION_DENIED`。条目中的 `owner_mount` 自动记录调用方当前 effective mount（通过 `HostContext::caller_mount()`，例如 `storage-demo` 注册时记录 `/demo/storage-demo`）。
+- **稳定 id**：`kind=launch` 的条目 id 在所有 owner 间全局唯一，冲突返回 `CONFLICT`，便于桌面启动器用稳定 id 解析；其他 kind 仍按 owner 命名空间隔离。
+- **持久化**：registry 通过 manifest 导入 `/common/storage`，bootstrap 授权 `registry -> /common/storage`，以 `entry/<owner>/<id>` 为 key 存入路径 `/common/registry` 对应的表；宿主重启后条目保留。
+- **宿主引导授权**：bootstrap 额外授予 `cli -> /common/registry`、`host -> /common/registry`（用于桌面/CLI 读取与高权限运维）；普通插件调用前仍需显式 grant 或 scope 默认授权。
+- `scripts/verify-registry.sh` 覆盖 owner 隔离、高权限代管、launch id 冲突与解析、跨 owner 删除拒绝以及重启持久化。
+
+## 6. 验收
 
 `./scripts/verify-storage.sh` 覆盖：
+
+- `./scripts/verify-registry.sh` 验证 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析、跨 owner 删除拒绝和重启持久化；
 
 1. snapshot 中 storage 为 `trust_class=system`、路径 `/common/storage`；storage-demo 为 `ordinary` 且服务含 `/demo/storage-demo`、`/common/initial/storage-demo`、`/common/close/storage-demo`；
 2. storage-demo 通过 storage 完成 `store/load`；直接按同一 path 调用 `/common/storage get` 读到同一份数据，证明 path 映射透明；

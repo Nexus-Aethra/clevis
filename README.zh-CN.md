@@ -49,6 +49,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 安全退役 | ✅ | 活跃调用归零前不卸载；排空/dlclose 未完成显式 `resident_retired` |
 | 在线生命周期 | ✅ | `plugin unload/disable/enable`、在线 reload/rollback、drain 超时与 force；`close` 块在退役前发送优雅关闭信号并有限等待 |
 | 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
+| 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化 |
 | 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`（外部可调用的插件自定义初始化逻辑），`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
 | 权限边界 | ✅ | 显式 `trust_class`；普通插件不可挂载或获得 `/system/**`；系统准入要求签名校验（宿主受管 `system/**` 目录除外）；运行时守卫拒绝越权系统调用 |
@@ -106,6 +107,7 @@ plugins/
     nexusdb/                         /system/nexusdb（SQL + KV 混合存储）
   common/
     storage/                         /common/storage（path 映射的共享存储抽象，调用 /system/nexusdb/record）
+    registry/                        /common/registry（owner 命名空间隔离的共享注册表）
   ui/
     ui-bridge/                       /ui/bridge（UI 组合中继）
     ui-demo/                         /ui/ui-demo（UI 贡献者示例）
@@ -480,11 +482,12 @@ cargo build --release --workspace
 ./scripts/verify-extended.sh
 ./scripts/verify-permissions.sh
 ./scripts/verify-storage.sh    # /common/storage、path 映射、initial/close 生命周期验收
+./scripts/verify-registry.sh   # /common/registry 命名空间隔离、高权限代管与持久化验收
 ./scripts/verify-ui.sh     # UI bridge 协议、回调与组合验收
 ./scripts/demo-ui.sh       # 启动宿主 + 授权 + GPUI 渲染窗口
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调、多贡献者组合、校验与卸载清理；协议与渲染规则见 `doc/ui-bridge.md`：
+演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调、多贡献者组合、校验与卸载清理；协议与渲染规则见 `doc/ui-bridge.md`：
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -499,6 +502,7 @@ clevis-host serve --config .clevis/clevis.conf
 | 生成绑定 | `clevis rpc check` 覆盖全部插件通过（含 `initial`/`close` 生命周期常量与 storage 插件） |
 | 默认系统挂载 | 启动后服务包含 `/system/nexusdb/*`；加载 `plugins/common/storage` 后包含 `/common/storage` |
 | 共享存储与生命周期 | `./scripts/verify-storage.sh` 通过：path→namespace 映射透明、跨 path 访问被拒绝、`/common/initial/storage-demo` 可外部调用、reload/disable 前 close 钩子落盘 |
+| 共享注册表 | `./scripts/verify-registry.sh` 通过：普通插件只能写自己的 owner 命名空间，`cli`/`host` 可代管；launch id 冲突与 resolve 正确；条目重启持久化 |
 | 配置与环境变量 | 字面量 / `$VAR` / `${VAR}` 均可解析；缺失变量启动报错 |
 | Shard 锁 | 同一数据目录改 shard 数报 `shard count mismatch` |
 | 权限边界 | 普通插件申请 `/system/nexusdb/*` 或 `/system/agent-b` 被拒绝；即使权限表被写坏运行时也拒绝系统调用 |
@@ -528,8 +532,9 @@ clevis-host serve --config .clevis/clevis.conf
 | [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` 控制面插件 |
 | [plugins/example/plugin-a](plugins/example/plugin-a)、[plugins/example/plugin-b](plugins/example/plugin-b)、[plugins/example/storage-demo](plugins/example/storage-demo) | 演示与测试插件 |
 | [plugins/common/storage](plugins/common/storage) | `/common/storage` 共享存储抽象（path 映射、bootstrap 调用 NexusDB record） |
+| [plugins/common/registry](plugins/common/registry) | `/common/registry` 共享注册表（owner 命名空间、launch intent resolve、storage 持久化） |
 | [plugins/ui/ui-bridge](plugins/ui/ui-bridge)、[plugins/ui/ui-demo](plugins/ui/ui-demo)、[plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI 组合中继、示例贡献者与可选内嵌渲染插件 |
-| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储与 UI 端到端验收/演示 |
+| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-registry.sh](scripts/verify-registry.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储与 UI 端到端验收/演示 |
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` 共享命名空间、storage path 映射、`initial`/`close` 生命周期接口 |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC 协议、编码与权限说明 |

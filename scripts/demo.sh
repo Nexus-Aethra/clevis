@@ -14,6 +14,7 @@ export RUSTC
 ./target/release/clevis rpc generate plugins/example/plugin-b
 ./target/release/clevis rpc generate plugins/example/storage-demo
 ./target/release/clevis rpc generate plugins/common/storage
+./target/release/clevis rpc generate plugins/common/registry
 ./target/release/clevis rpc generate plugins/sys/cli-control
 ./target/release/clevis rpc generate plugins/sys/nexusdb
 ./target/release/clevis rpc generate plugins/ui/ui-bridge
@@ -22,6 +23,7 @@ export RUSTC
 ./target/release/clevis rpc check plugins/example/plugin-b
 ./target/release/clevis rpc check plugins/example/storage-demo
 ./target/release/clevis rpc check plugins/common/storage
+./target/release/clevis rpc check plugins/common/registry
 ./target/release/clevis rpc check plugins/sys/cli-control
 ./target/release/clevis rpc check plugins/sys/nexusdb
 ./target/release/clevis rpc check plugins/ui/ui-bridge

@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x1c6a5c6590dd4244;
+pub const INTERFACE_HASH: u64 = 0x07021640b7ee2523;
 pub const PLUGIN_ID: &str = "storage-demo";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Demo plugin that stores data through /common/storage using its own mount path and exposes initial/close lifecycle hooks";
@@ -135,6 +135,30 @@ pub mod imports {
                 let payload = clevis_rpc::encode_typed(request)?;
                 let reply = self.host.invoke(PATH, LIST, payload)?;
                 clevis_rpc::decode_typed::<super::super::types::StorageListResponse>(&reply)
+            }
+        }
+    }
+    pub mod common_registry {
+        pub const PATH: &str = "/common/registry";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Shared namespaced registry used by the storage-demo ownership tests";
+        pub const REGISTER: &str = "register";
+        pub const REGISTER_KIND: &str = "rpc";
+        pub const REMOVE: &str = "remove";
+        pub const REMOVE_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn register(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, REGISTER, payload)?;
+                Ok(reply)
+            }
+            pub fn remove(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, REMOVE, payload)?;
+                Ok(reply)
             }
         }
     }

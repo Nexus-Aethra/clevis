@@ -139,7 +139,7 @@ state_schema_version: u32,
 - **生命周期接口与优雅关闭**：运行时在 generation 退役前（活跃调用排空后）向插件发送 `/common/close/<plugin_id>::close`，负载为 JSON `{plugin_id,reason,timeout_ms}`，在独立线程中最多等待 `drain_timeout_ms`；超时标记 `resident_retired` 而不强行 `dlclose`，`unload --force` 跳过该步骤。调用矩阵、path 编码与 storage 见 `doc/common-storage.md`。
 - **在线管理**：`clevis grant/revoke`、`clevis scope list|get|set|remove`、`clevis plugin admit` 均经认证控制 socket 执行；插件没有准入或 remount 的 HostApi 回调。`revoke` 只移除该路径的直接授权，响应返回祖先继承后的 `effective` 结果。
 - **运行时**：`ArcSwap<PermissionStore>` 分别保存显式授权与 scope 继承授权，`invoke`、`invoke_async`、流与事件入口共用同一套路径匹配和系统守卫；策略或挂载变化后由宿主原子重算继承权限。
-- **内部身份与引导授权**：bootstrap 授权只在内存中存在，除 `storage` 的系统授权外不写入 SQL `grants`；`host` 拥有 `/system/nexusdb/*`，`cli/cli-control` 拥有 `/system/cli/*`，`cli` 拥有 `/ui/bridge`、`/ui/render` 与 `/common/initial`（可外部调用任意 `/common/initial/<plugin_id>`），`storage` 拥有 `/system/nexusdb/record`。普通插件使用 `/common/storage` 仍需显式授权或 scope 默认授权。
+- **内部身份与引导授权**：bootstrap 授权只在内存中存在，除 `storage` 的系统授权外不写入 SQL `grants`；`host` 拥有 `/system/nexusdb/*`，`cli/cli-control` 拥有 `/system/cli/*`，`cli` 拥有 `/ui/bridge`、`/ui/render`、`/common/initial`（可外部调用任意 `/common/initial/<plugin_id>`）与 `/common/registry`，`host` 拥有 `/common/registry`，`storage` 拥有 `/system/nexusdb/record`，`registry` 拥有 `/common/storage`。普通插件使用 `/common/storage` 仍需显式授权或 scope 默认授权。
 - **快照**：`ControlSnapshot` 包含插件的 `trust_class`、三类授权与 `scope_policies`；快照恢复只回退普通插件及其显式授权，不回退系统插件/信任，也不改写 scope 策略。
 
 ## 7. 异步、流、事件与共享内存

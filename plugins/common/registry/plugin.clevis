@@ -1,0 +1,104 @@
+plugin registry 0.1.0
+description Shared namespaced registry for launch intents and plugin metadata entries
+mount /common/registry
+state 1
+concurrency 4
+
+struct StoragePutRequest {
+  path: string
+  key: string
+  payload: bytes
+}
+
+struct StorageGetRequest {
+  path: string
+  key: string
+}
+
+struct StorageGetResponse {
+  found: bool
+  payload: bytes
+}
+
+struct StorageDeleteRequest {
+  path: string
+  key: string
+}
+
+struct StorageListRequest {
+  path: string
+  prefix: string
+}
+
+struct StorageListResponse {
+  keys: list<string>
+}
+
+struct RegistryEntry {
+  owner: string
+  owner_mount: string
+  id: string
+  kind: string
+  title: string
+  description: string
+  icon: string
+  target_service: string
+  target_method: string
+  payload: bytes
+  order: u32
+  enabled: bool
+}
+
+struct RegistryRegisterRequest {
+  owner: string
+  id: string
+  kind: string
+  title: string
+  description: string
+  icon: string
+  target_service: string
+  target_method: string
+  payload: bytes
+  order: u32
+  enabled: bool
+}
+
+struct RegistryRemoveRequest {
+  owner: string
+  id: string
+}
+
+struct RegistryListRequest {
+  owner: string
+  kind: string
+  prefix: string
+}
+
+struct RegistryListResponse {
+  entries: list<RegistryEntry>
+}
+
+struct RegistryResolveRequest {
+  id: string
+}
+
+struct RegistryResolveResponse {
+  found: bool
+  entry: RegistryEntry
+}
+
+import /common/storage 1 {
+  description Shared path-mapped storage used to persist registry entries
+  rpc put(StoragePutRequest) -> bool
+  rpc get(StorageGetRequest) -> StorageGetResponse
+  rpc delete(StorageDeleteRequest) -> bool
+  rpc list(StorageListRequest) -> StorageListResponse
+}
+
+provide /common/registry 1 {
+  description Shared namespaced registry; plugins write only their own owner namespace unless privileged
+  rpc register(RegistryRegisterRequest) -> bool
+  rpc remove(RegistryRemoveRequest) -> bool
+  rpc list(RegistryListRequest) -> RegistryListResponse
+  rpc resolve(RegistryResolveRequest) -> RegistryResolveResponse
+}

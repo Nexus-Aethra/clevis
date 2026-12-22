@@ -21,8 +21,8 @@ fi
 EXT="$ROOT/.clevis-storage"
 rm -rf "$EXT"
 mkdir -p "$EXT/plugins/sys/nexusdb" "$EXT/plugins/sys/cli-control" \
-  "$EXT/plugins/common/storage" "$EXT/plugins/example/storage-demo" \
-  "$EXT/data" "$EXT/keys"
+  "$EXT/plugins/common/storage" "$EXT/plugins/common/registry" \
+  "$EXT/plugins/example/storage-demo" "$EXT/data" "$EXT/keys"
 
 cp plugins/sys/nexusdb/plugin.clevis "$EXT/plugins/sys/nexusdb/"
 ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/sys/nexusdb/"
@@ -30,6 +30,8 @@ cp plugins/sys/cli-control/plugin.clevis "$EXT/plugins/sys/cli-control/"
 ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/sys/cli-control/"
 cp plugins/common/storage/plugin.clevis "$EXT/plugins/common/storage/"
 ln -sf "$ROOT/target/release/libclevis_common_storage.so" "$EXT/plugins/common/storage/"
+cp plugins/common/registry/plugin.clevis "$EXT/plugins/common/registry/"
+ln -sf "$ROOT/target/release/libclevis_common_registry.so" "$EXT/plugins/common/registry/"
 cp plugins/example/storage-demo/plugin.clevis "$EXT/plugins/example/storage-demo/"
 cp "$ROOT/target/release/libclevis_plugin_storage_demo.so" "$EXT/libclevis_plugin_storage_demo.so"
 ln -sf "$EXT/libclevis_plugin_storage_demo.so" "$EXT/plugins/example/storage-demo/"

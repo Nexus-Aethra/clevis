@@ -16,6 +16,7 @@ members = [
   "plugins/example/plugin-b",
   "plugins/example/storage-demo",
   "plugins/common/storage",
+  "plugins/common/registry",
   "plugins/sys/cli-control",
   "plugins/sys/nexusdb",
   "plugins/ui/ui-bridge",
