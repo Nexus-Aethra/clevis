@@ -20,6 +20,7 @@ fn contribution(slot: UiSlot, children: Vec<UiNode>) -> UiContribution {
         surface_id: "panel".into(),
         title: Some("Panel".into()),
         window: "main".into(),
+        category: None,
         slot,
         order: 0,
         root: UiNode::Panel {
@@ -351,6 +352,74 @@ fn snapshot_ordering_is_deterministic() {
             ("right", "plugin-b")
         ]
     );
+}
+
+#[test]
+fn settings_category_is_optional_and_defaults_to_core() {
+    let legacy = contribution(UiSlot::Center, Vec::new());
+    assert_eq!(legacy.category, None);
+    assert_eq!(legacy.category_or_default(), DEFAULT_SETTINGS_CATEGORY);
+    let encoded = serde_json::to_value(&legacy).unwrap();
+    assert!(encoded.get("category").is_none());
+    validate_contribution(&legacy).unwrap();
+
+    let legacy_json = json!({
+        "protocol": 1,
+        "surface_id": "legacy",
+        "window": "settings",
+        "slot": "center",
+        "order": 0,
+        "root": { "type": "text", "id": "legacy.text", "text": "hi" }
+    });
+    let decoded: UiContribution = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(decoded.category, None);
+    assert_eq!(decoded.category_or_default(), "core");
+    validate_contribution(&decoded).unwrap();
+
+    let mut categorized = legacy.clone();
+    categorized.category = Some("plugins".into());
+    validate_contribution(&categorized).unwrap();
+    let encoded = serde_json::to_value(&categorized).unwrap();
+    assert_eq!(encoded["category"], json!("plugins"));
+    let decoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, categorized);
+    assert_eq!(decoded.category_or_default(), "plugins");
+
+    let mut invalid = legacy;
+    invalid.category = Some("bad category".into());
+    assert!(validate_contribution(&invalid)
+        .unwrap_err()
+        .contains("category"));
+    invalid.category = Some(String::new());
+    assert!(validate_contribution(&invalid)
+        .unwrap_err()
+        .contains("category"));
+}
+
+#[test]
+fn snapshot_ordering_groups_settings_categories() {
+    let make = |category: Option<&str>, owner: &str| UiSurface {
+        owner: owner.into(),
+        seq: 1,
+        contribution: UiContribution {
+            window: "settings".into(),
+            category: category.map(str::to_string),
+            surface_id: owner.into(),
+            ..contribution(UiSlot::Center, Vec::new())
+        },
+    };
+    let mut surfaces = vec![
+        make(Some("zeta"), "z"),
+        make(None, "legacy"),
+        make(Some("alpha"), "a"),
+        make(Some("core"), "explicit"),
+    ];
+    sort_surfaces(&mut surfaces);
+    let ordered: Vec<&str> = surfaces
+        .iter()
+        .map(|surface| surface.owner.as_str())
+        .collect();
+    assert_eq!(ordered, vec!["a", "explicit", "legacy", "z"]);
 }
 
 #[test]

@@ -110,6 +110,31 @@ second['contribution']['order'] = 11
 assert inner(call('check', {'contribution': second['contribution']}, 'plugin-b'))['ok'] is True
 assert inner(call('publish', second, 'plugin-b'))['surface_id'] == 'beta'
 
+# Settings mounts are scoped by category: the same slot/order can coexist in
+# different settings categories, while the same category still conflicts.
+def settings_surface(surface_id, category):
+    doc = contribution(surface_id, 10)
+    doc['window'] = 'settings'
+    if category is not None:
+        doc['category'] = category
+    return doc
+
+assert inner(call('publish', {'contribution': settings_surface('settings-tools', 'tools'), 'instance_token': None}, 'plugin-a'))['surface_id'] == 'settings-tools'
+plugins_doc = settings_surface('settings-plugins', 'plugins')
+assert inner(call('check', {'contribution': plugins_doc}, 'plugin-b'))['ok'] is True
+assert inner(call('publish', {'contribution': plugins_doc, 'instance_token': None}, 'plugin-b'))['surface_id'] == 'settings-plugins'
+
+legacy_core = settings_surface('settings-core', 'core')
+assert inner(call('publish', {'contribution': legacy_core, 'instance_token': None}, 'plugin-a'))['surface_id'] == 'settings-core'
+legacy_default = settings_surface('settings-legacy', None)
+assert inner(call('check', {'contribution': legacy_default}, 'plugin-b'))['ok'] is False
+legacy_conflict = call('publish', {'contribution': legacy_default, 'instance_token': None}, 'plugin-b')
+assert legacy_conflict.returncode != 0 and 'MOUNT_CONFLICT' in legacy_conflict.stderr, legacy_conflict.stderr
+
+same_category = settings_surface('settings-tools-2', 'tools')
+same_conflict = call('publish', {'contribution': same_category, 'instance_token': None}, 'plugin-b')
+assert same_conflict.returncode != 0 and 'MOUNT_CONFLICT' in same_conflict.stderr, same_conflict.stderr
+
 # Updating the existing owner/surface remains valid at the same mount.
 first['contribution']['root']['text'] = 'alpha updated'
 assert inner(call('publish', first, 'plugin-a'))['surface_id'] == 'alpha'

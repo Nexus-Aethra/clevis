@@ -131,6 +131,7 @@ impl BridgeCore {
             }
             let other = &stored.contribution;
             let same_mount = other.window == contribution.window
+                && mount_category(other) == mount_category(contribution)
                 && other.slot == contribution.slot
                 && other.order == contribution.order;
             same_mount.then(|| MountConflict {
@@ -299,6 +300,16 @@ impl BridgeCore {
     }
 }
 
+/// Category is part of the mount identity only for settings surfaces; other
+/// windows keep the original window/slot/order conflict rule.
+fn mount_category(contribution: &UiContribution) -> &str {
+    if contribution.window == "settings" {
+        contribution.category_or_default()
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +329,7 @@ mod tests {
             surface_id: surface_id.into(),
             title: Some("Demo".into()),
             window: "main".into(),
+            category: None,
             slot: UiSlot::Right,
             order: 1,
             root: UiNode::Panel {
@@ -412,6 +424,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(core.surface_count(), 2);
+    }
+
+    #[test]
+    fn settings_mount_conflicts_are_scoped_by_category() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        let mut first = publish_request("panel", "one");
+        first.contribution.window = "settings".into();
+        first.contribution.slot = UiSlot::Center;
+        first.contribution.order = 0;
+        first.contribution.category = Some("tools".into());
+        core.publish("plugin-a", first.clone()).unwrap();
+
+        // Same window/slot/order in another category is a separate settings page.
+        let mut other_category = publish_request("panel", "two");
+        other_category.contribution.window = "settings".into();
+        other_category.contribution.slot = UiSlot::Center;
+        other_category.contribution.order = 0;
+        other_category.contribution.category = Some("plugins".into());
+        assert!(
+            core.check_mount("plugin-b", &other_category.contribution)
+                .ok
+        );
+        core.publish("plugin-b", other_category).unwrap();
+
+        // Same category still conflicts.
+        let mut same_category = publish_request("other", "three");
+        same_category.contribution.window = "settings".into();
+        same_category.contribution.slot = UiSlot::Center;
+        same_category.contribution.order = 0;
+        same_category.contribution.category = Some("tools".into());
+        let check = core.check_mount("plugin-c", &same_category.contribution);
+        assert!(!check.ok);
+        assert_eq!(check.conflict.unwrap().owner, "plugin-a");
+        assert_eq!(
+            core.publish("plugin-c", same_category).unwrap_err().code,
+            "MOUNT_CONFLICT"
+        );
+
+        // Legacy surfaces omit category and therefore share the core mount.
+        let mut explicit_core = publish_request("explicit-core", "four");
+        explicit_core.contribution.window = "settings".into();
+        explicit_core.contribution.slot = UiSlot::Center;
+        explicit_core.contribution.order = 0;
+        explicit_core.contribution.category = Some("core".into());
+        core.publish("plugin-c", explicit_core).unwrap();
+        let mut legacy_core = publish_request("legacy", "five");
+        legacy_core.contribution.window = "settings".into();
+        legacy_core.contribution.slot = UiSlot::Center;
+        legacy_core.contribution.order = 0;
+        legacy_core.contribution.category = None;
+        let check = core.check_mount("plugin-d", &legacy_core.contribution);
+        assert!(!check.ok);
+        assert_eq!(check.conflict.unwrap().owner, "plugin-c");
+        assert_eq!(core.surface_count(), 3);
     }
 
     #[test]

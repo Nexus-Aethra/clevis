@@ -3,6 +3,8 @@ use serde_json::Value;
 
 pub const UI_PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_WINDOW: &str = "main";
+/// Settings surfaces without an explicit category belong to `core`.
+pub const DEFAULT_SETTINGS_CATEGORY: &str = "core";
 pub const MAX_SURFACES: usize = 128;
 pub const MAX_NODES: usize = 1024;
 pub const MAX_NODE_DEPTH: usize = 24;
@@ -307,11 +309,26 @@ pub struct UiContribution {
     pub title: Option<String>,
     #[serde(default = "default_window")]
     pub window: String,
+    /// Optional settings category for `window: "settings"` surfaces. Legacy
+    /// surfaces omit this field and default to [`DEFAULT_SETTINGS_CATEGORY`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     #[serde(default)]
     pub slot: UiSlot,
     #[serde(default)]
     pub order: i32,
     pub root: UiNode,
+}
+
+impl UiContribution {
+    /// Returns the declared settings category, or `core` for legacy surfaces
+    /// (and surfaces that omit the optional field).
+    pub fn category_or_default(&self) -> &str {
+        self.category
+            .as_deref()
+            .filter(|category| !category.is_empty())
+            .unwrap_or(DEFAULT_SETTINGS_CATEGORY)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

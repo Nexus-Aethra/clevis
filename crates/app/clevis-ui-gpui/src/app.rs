@@ -4,15 +4,18 @@ use crate::interaction::{
     collect_surface_elements, sort_elements, InteractiveElement as UiInteractiveElement,
     SharedInteraction,
 };
-use crate::model::{ActionOrigin, DetailPage, Notice, PendingAction};
+use crate::model::{
+    category_label, effective_settings_category, settings_categories, ActionOrigin, DetailPage,
+    Notice, PendingAction, SettingsState, SETTINGS_SHELL_ANIMATION_MS,
+};
 use crate::render::{self, FontStackExt, GraphView, Theme, MONO_FONT, UI_FONT};
 use crate::worker::{spawn_worker, WorkerCommand, WorkerEvent};
 use clevis_rpc::{AuditEvent, ControlSnapshot};
 use clevis_ui::{UiSlot, UiSurface, UiTone};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rems, AnyElement, Context, FontWeight, MouseButton, MouseMoveEvent, Pixels, Render,
-    SharedString, Task, Window,
+    div, px, rems, Animation, AnimationExt, AnyElement, Context, FontWeight, MouseButton,
+    MouseMoveEvent, Pixels, Render, SharedString, Task, Window,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -43,7 +46,8 @@ pub struct ClevisUi {
     graph_drag: Option<(f32, f32, f32, f32)>,
     pub(crate) graph_click_suppressed: bool,
     show_activity: bool,
-    settings_open: bool,
+    settings: SettingsState,
+    settings_close_task: Option<Task<()>>,
     pending: Option<PendingAction>,
     notice: Option<Notice>,
     _poll_task: Task<()>,
@@ -89,7 +93,7 @@ impl ClevisUi {
                 let mut results = Vec::new();
                 let updated = this.update(cx, |this, cx| {
                     for command in commands {
-                        let result = this.handle_interaction_click(&command.id);
+                        let result = this.handle_interaction_click(&command.id, cx);
                         this.sync_interaction_elements();
                         results.push((command.respond, result));
                     }
@@ -175,7 +179,8 @@ impl ClevisUi {
             graph_drag: None,
             graph_click_suppressed: false,
             show_activity: true,
-            settings_open: false,
+            settings: SettingsState::default(),
+            settings_close_task: None,
             pending: None,
             notice: None,
             _poll_task: poll_task,
@@ -197,9 +202,61 @@ impl ClevisUi {
             focused: self.focused_plugin.as_deref(),
             graph_zoom: self.graph_zoom,
             show_activity: self.show_activity,
-            settings_open: self.settings_open,
+            settings_open: self.settings.is_visible(),
             pending: self.pending.as_ref(),
             notice: self.notice.as_ref(),
+        }
+    }
+
+    fn settings_categories_with(&self, local: &[UiSurface]) -> Vec<String> {
+        settings_categories(
+            local.iter().chain(
+                self.remote_surfaces
+                    .iter()
+                    .filter(|surface| surface.contribution.window == "settings"),
+            ),
+        )
+    }
+
+    fn clear_settings_selection(&mut self) {
+        self.selected_plugin = None;
+        self.detail_page = DetailPage::default();
+        self.interface_path = None;
+        self.pending = None;
+        self.reset_graph_view();
+    }
+
+    fn open_settings(&mut self) {
+        let _cancelled = self.settings_close_task.take();
+        let _ = self.settings.open();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.is_open() && !self.settings.is_closing() {
+            return;
+        }
+        if self.settings.is_closing() && !self.settings.is_open() {
+            return;
+        }
+        let animate = !cx.reduce_motion();
+        if let Some(generation) = self.settings.start_close(animate) {
+            self.settings_close_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(SETTINGS_SHELL_ANIMATION_MS))
+                    .await;
+                let _ = this.update(cx, |ui, cx| {
+                    if ui.settings.finish_close(generation) {
+                        ui.clear_settings_selection();
+                        ui.sync_interaction_elements();
+                        cx.notify();
+                    }
+                });
+            }));
+            self.sync_interaction_elements();
+        } else {
+            let _cancelled = self.settings_close_task.take();
+            self.clear_settings_selection();
+            self.sync_interaction_elements();
         }
     }
 
@@ -209,14 +266,14 @@ impl ClevisUi {
             node_id: "shell.settings.orb".into(),
             kind: "button".into(),
             subtitle: None,
-            label: crate::i18n::localize(if self.settings_open {
+            label: crate::i18n::localize(if self.settings.is_open() {
                 "Close settings"
             } else {
                 "Settings"
             }),
             action: "admin.settings.toggle".into(),
             payload: None,
-            selected: self.settings_open,
+            selected: self.settings.is_open(),
             disabled: false,
             origin: "local".into(),
             owner: None,
@@ -226,44 +283,74 @@ impl ClevisUi {
             order: 0,
             depth: None,
         }];
-        let local = {
-            let view = self.admin_view();
-            admin::local_surfaces(&view)
-        };
-        for surface in local {
-            collect_surface_elements(&surface, &ActionOrigin::Local, &mut elements);
-        }
-        let mut remote: Vec<&UiSurface> = if self.settings_open {
-            self.remote_surfaces
+        if self.settings.is_visible() {
+            let local = {
+                let view = self.admin_view();
+                admin::local_surfaces(&view)
+            };
+            let categories = self.settings_categories_with(&local);
+            let active =
+                effective_settings_category(self.settings.category(), &categories).to_string();
+            for category in &categories {
+                elements.push(UiInteractiveElement {
+                    id: format!("shell.settings.category.{category}"),
+                    node_id: format!("shell.settings.category.{category}"),
+                    kind: "button".into(),
+                    subtitle: None,
+                    label: category_label(category),
+                    action: "admin.settings.category".into(),
+                    payload: Some(json!({ "category": category })),
+                    selected: category == &active,
+                    disabled: false,
+                    origin: "local".into(),
+                    owner: None,
+                    surface_id: None,
+                    seq: None,
+                    slot: "left".into(),
+                    order: 0,
+                    depth: None,
+                });
+            }
+            for surface in local
                 .iter()
-                .filter(|surface| surface.contribution.window == "settings")
-                .collect()
+                .filter(|surface| surface.contribution.category_or_default() == active.as_str())
+            {
+                collect_surface_elements(surface, &ActionOrigin::Local, &mut elements);
+            }
+            let mut remote: Vec<&UiSurface> = self
+                .remote_surfaces
+                .iter()
+                .filter(|surface| {
+                    surface.contribution.window == "settings"
+                        && surface.contribution.category_or_default() == active.as_str()
+                })
+                .collect();
+            sort_remote_surfaces(&mut remote);
+            for surface in remote {
+                let origin = ActionOrigin::Remote {
+                    owner: surface.owner.clone(),
+                    surface_id: surface.contribution.surface_id.clone(),
+                    seq: surface.seq,
+                };
+                collect_surface_elements(surface, &origin, &mut elements);
+            }
         } else {
-            self.remote_surfaces
+            let mut remote: Vec<&UiSurface> = self
+                .remote_surfaces
                 .iter()
                 .filter(|surface| {
                     surface.contribution.window == "home" || surface.contribution.window == "main"
                 })
-                .collect()
-        };
-        remote.sort_by(|left, right| {
-            left.contribution
-                .order
-                .cmp(&right.contribution.order)
-                .then_with(|| left.owner.cmp(&right.owner))
-                .then_with(|| {
-                    left.contribution
-                        .surface_id
-                        .cmp(&right.contribution.surface_id)
-                })
-        });
-        for surface in remote {
-            let origin = ActionOrigin::Remote {
-                owner: surface.owner.clone(),
-                surface_id: surface.contribution.surface_id.clone(),
-                seq: surface.seq,
-            };
-            collect_surface_elements(surface, &origin, &mut elements);
+                .collect();
+            sort_remote_surfaces(&mut remote);
+            for surface in remote {
+                let origin = ActionOrigin::Remote {
+                    owner: surface.owner.clone(),
+                    surface_id: surface.contribution.surface_id.clone(),
+                    seq: surface.seq,
+                };
+                collect_surface_elements(surface, &origin, &mut elements);
+            }
         }
         sort_elements(&mut elements);
         elements
@@ -276,7 +363,7 @@ impl ClevisUi {
         }
     }
 
-    fn handle_interaction_click(&mut self, id: &str) -> Result<(), String> {
+    fn handle_interaction_click(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let elements = self.collect_interaction_elements();
         let element = elements
             .into_iter()
@@ -297,7 +384,7 @@ impl ClevisUi {
         } else {
             ActionOrigin::Local
         };
-        self.on_node_action(origin, element.node_id, element.action, element.payload);
+        self.on_node_action(origin, element.node_id, element.action, element.payload, cx);
         Ok(())
     }
 
@@ -370,7 +457,7 @@ impl ClevisUi {
     }
 
     fn focus_graph_plugin(&mut self, plugin_id: &str) {
-        self.settings_open = true;
+        self.open_settings();
         self.focused_plugin = Some(plugin_id.to_string());
         self.selected_plugin = None;
         self.detail_page = DetailPage::default();
@@ -446,9 +533,10 @@ impl ClevisUi {
         node_id: String,
         action: String,
         payload: Option<Value>,
+        cx: &mut Context<Self>,
     ) {
         match origin {
-            ActionOrigin::Local => self.on_local_action(&action, payload),
+            ActionOrigin::Local => self.on_local_action(&action, payload, cx),
             ActionOrigin::Remote {
                 owner,
                 surface_id,
@@ -470,7 +558,7 @@ impl ClevisUi {
         self.sync_interaction_elements();
     }
 
-    fn on_local_action(&mut self, action: &str, payload: Option<Value>) {
+    fn on_local_action(&mut self, action: &str, payload: Option<Value>, cx: &mut Context<Self>) {
         let plugin_id = payload
             .as_ref()
             .and_then(|payload| payload.get("plugin_id"))
@@ -491,7 +579,7 @@ impl ClevisUi {
             }
             "admin.select" | "admin.open_detail" => {
                 if let Some(plugin_id) = plugin_id {
-                    self.settings_open = true;
+                    self.open_settings();
                     if self.selected_plugin.as_deref() != Some(plugin_id.as_str()) {
                         self.detail_page = DetailPage::default();
                         self.interface_path = None;
@@ -508,7 +596,7 @@ impl ClevisUi {
             }
             "admin.inspect" => {
                 if let Some(plugin_id) = plugin_id {
-                    self.settings_open = true;
+                    self.open_settings();
                     self.focused_plugin = Some(plugin_id);
                     self.selected_plugin = None;
                     self.detail_page = DetailPage::default();
@@ -524,13 +612,19 @@ impl ClevisUi {
                 self.reset_graph_view();
             }
             "admin.settings.toggle" => {
-                self.settings_open = !self.settings_open;
-                if !self.settings_open {
-                    self.selected_plugin = None;
-                    self.detail_page = DetailPage::default();
-                    self.interface_path = None;
-                    self.pending = None;
-                    self.reset_graph_view();
+                if self.settings.is_open() {
+                    self.close_settings(cx);
+                } else {
+                    self.open_settings();
+                }
+            }
+            "admin.settings.category" => {
+                if let Some(category) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("category"))
+                    .and_then(Value::as_str)
+                {
+                    self.settings.select_category(category);
                 }
             }
             "admin.graph.zoom_in" => {
@@ -642,77 +736,96 @@ impl Drop for ClevisUi {
     }
 }
 
+fn sort_remote_surfaces(surfaces: &mut Vec<&UiSurface>) {
+    surfaces.sort_by(|left, right| {
+        left.contribution
+            .order
+            .cmp(&right.contribution.order)
+            .then_with(|| left.owner.cmp(&right.owner))
+            .then_with(|| {
+                left.contribution
+                    .surface_id
+                    .cmp(&right.contribution.surface_id)
+            })
+    });
+}
+
 fn render_surface(
     surface: &UiSurface,
     origin: &ActionOrigin,
     theme: Theme,
     graph_view: GraphView,
+    constrain_remote: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
     let content = render::render_node(&surface.contribution.root, origin, theme, graph_view, cx);
     match origin {
         ActionOrigin::Local => content,
-        ActionOrigin::Remote { owner, .. } => div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .w_full()
-            .min_w(px(0.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(2.))
-                    .child(
-                        div()
-                            .w(px(5.))
-                            .h(px(5.))
-                            .rounded_full()
-                            .bg(theme.accent())
-                            .opacity(0.75),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(0.625))
-                            .font_stack(UI_FONT)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted())
-                            .child(crate::i18n::localize("REMOTE")),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(0.6875))
-                            .font_stack(MONO_FONT)
-                            .text_color(theme.text_secondary())
-                            .child(SharedString::from(owner.clone())),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(0.6875))
-                            .font_stack(MONO_FONT)
-                            .text_color(theme.text_faint())
-                            .child(SharedString::from(format!(
-                                "/ {}",
-                                surface.contribution.surface_id
-                            ))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(theme.field_bg())
-                            .text_size(rems(0.625))
-                            .font_stack(MONO_FONT)
-                            .text_color(theme.text_muted())
-                            .child(SharedString::from(format!("seq {}", surface.seq))),
-                    ),
-            )
-            .child(content)
-            .into_any_element(),
+        ActionOrigin::Remote { owner, .. } => {
+            let mut wrapper = div().flex().flex_col().gap(px(8.)).w_full().min_w(px(0.));
+            if constrain_remote {
+                // Settings pages keep remote surfaces at intrinsic height so a
+                // single `panel.grow` cannot claim the whole category column
+                // or cover the settings shell sidebar.
+                wrapper = wrapper.flex_none();
+            }
+            wrapper
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(2.))
+                        .child(
+                            div()
+                                .w(px(5.))
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(theme.accent())
+                                .opacity(0.75),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(0.625))
+                                .font_stack(UI_FONT)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_muted())
+                                .child(crate::i18n::localize("REMOTE")),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(0.6875))
+                                .font_stack(MONO_FONT)
+                                .text_color(theme.text_secondary())
+                                .child(SharedString::from(owner.clone())),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(0.6875))
+                                .font_stack(MONO_FONT)
+                                .text_color(theme.text_faint())
+                                .child(SharedString::from(format!(
+                                    "/ {}",
+                                    surface.contribution.surface_id
+                                ))),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(theme.field_bg())
+                                .text_size(rems(0.625))
+                                .font_stack(MONO_FONT)
+                                .text_color(theme.text_muted())
+                                .child(SharedString::from(format!("seq {}", surface.seq))),
+                        ),
+                )
+                .child(content)
+                .into_any_element()
+        }
     }
 }
 
@@ -722,6 +835,7 @@ fn render_slot_column(
     entries: &[(UiSurface, ActionOrigin)],
     theme: Theme,
     graph_view: GraphView,
+    constrain_remote: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
     let mut el = div()
@@ -730,14 +844,22 @@ fn render_slot_column(
         .flex_col()
         .gap(px(12.))
         .h_full()
+        .min_h(px(0.))
         .min_w(px(0.))
         .overflow_y_scroll();
     el = match width {
         Some(width) => el.w(width).flex_shrink_0(),
-        None => el.flex_1().min_w(px(0.)),
+        None => el.flex_1().min_w(px(0.)).min_h(px(0.)),
     };
     for (surface, origin) in entries {
-        el = el.child(render_surface(surface, origin, theme, graph_view, cx));
+        el = el.child(render_surface(
+            surface,
+            origin,
+            theme,
+            graph_view,
+            constrain_remote,
+            cx,
+        ));
     }
     el.into_any_element()
 }
@@ -746,13 +868,301 @@ fn render_slot_full_width(
     entries: &[(UiSurface, ActionOrigin)],
     theme: Theme,
     graph_view: GraphView,
+    constrain_remote: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
-    let mut el = div().flex().flex_col().gap(px(12.)).w_full();
+    let mut el = div().flex().flex_col().gap(px(12.)).w_full().min_w(px(0.));
     for (surface, origin) in entries {
-        el = el.child(render_surface(surface, origin, theme, graph_view, cx));
+        el = el.child(render_surface(
+            surface,
+            origin,
+            theme,
+            graph_view,
+            constrain_remote,
+            cx,
+        ));
     }
     el.into_any_element()
+}
+
+fn render_slot_layout(
+    entries: Vec<(UiSurface, ActionOrigin)>,
+    theme: Theme,
+    graph_view: GraphView,
+    constrain_remote: bool,
+    cx: &mut Context<ClevisUi>,
+) -> AnyElement {
+    let mut by_slot: BTreeMap<u8, Vec<(UiSurface, ActionOrigin)>> = BTreeMap::new();
+    for (surface, origin) in entries {
+        by_slot
+            .entry(surface.contribution.slot.rank())
+            .or_default()
+            .push((surface, origin));
+    }
+    for entries in by_slot.values_mut() {
+        entries.sort_by(|(left, _), (right, _)| {
+            left.contribution
+                .order
+                .cmp(&right.contribution.order)
+                .then_with(|| left.owner.cmp(&right.owner))
+                .then_with(|| {
+                    left.contribution
+                        .surface_id
+                        .cmp(&right.contribution.surface_id)
+                })
+        });
+    }
+    let mut take = |slot: UiSlot| -> Vec<(UiSurface, ActionOrigin)> {
+        by_slot.remove(&slot.rank()).unwrap_or_default()
+    };
+    let top = take(UiSlot::Top);
+    let left = take(UiSlot::Left);
+    let center = take(UiSlot::Center);
+    let right = take(UiSlot::Right);
+    let bottom = take(UiSlot::Bottom);
+
+    let mut layout = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .overflow_hidden();
+    if !top.is_empty() {
+        layout = layout.child(render_slot_full_width(
+            &top,
+            theme,
+            graph_view,
+            constrain_remote,
+            cx,
+        ));
+    }
+    let mut middle = div()
+        .flex()
+        .flex_row()
+        .gap(px(12.))
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .overflow_hidden();
+    if !left.is_empty() {
+        middle = middle.child(render_slot_column(
+            "clevis-ui-slot-left",
+            Some(px(272.)),
+            &left,
+            theme,
+            graph_view,
+            constrain_remote,
+            cx,
+        ));
+    }
+    if !center.is_empty() {
+        middle = middle.child(render_slot_column(
+            "clevis-ui-slot-center",
+            None,
+            &center,
+            theme,
+            graph_view,
+            constrain_remote,
+            cx,
+        ));
+    } else if !left.is_empty() && !right.is_empty() {
+        middle = middle.child(div().flex_1().min_w(px(0.)));
+    }
+    if !right.is_empty() {
+        middle = middle.child(render_slot_column(
+            "clevis-ui-slot-right",
+            Some(px(340.)),
+            &right,
+            theme,
+            graph_view,
+            constrain_remote,
+            cx,
+        ));
+    }
+    layout = layout.child(middle);
+    if !bottom.is_empty() {
+        layout = layout.child(render_slot_full_width(
+            &bottom,
+            theme,
+            graph_view,
+            constrain_remote,
+            cx,
+        ));
+    }
+    layout.into_any_element()
+}
+
+fn render_settings_empty(theme: Theme) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_xl()
+        .bg(theme.surface_bg())
+        .text_size(rems(0.8125))
+        .font_stack(UI_FONT)
+        .text_color(theme.text_muted())
+        .child(SharedString::from(crate::i18n::localize(
+            "No settings in this category.",
+        )))
+        .into_any_element()
+}
+
+fn render_settings_shell(
+    categories: &[String],
+    active: &str,
+    content: AnyElement,
+    theme: Theme,
+    closing: bool,
+    generation: u64,
+    cx: &mut Context<ClevisUi>,
+) -> AnyElement {
+    let sidebar_inner =
+        {
+            let mut inner = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .w_full()
+                .h_full()
+                .min_h(px(0.));
+            inner = inner.child(
+                div()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .text_size(rems(0.6875))
+                    .font_stack(UI_FONT)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted())
+                    .child(SharedString::from(crate::i18n::localize("Settings"))),
+            );
+            for category in categories {
+                let selected = category == active;
+                let node_id = format!("shell.settings.category.{category}");
+                let payload = json!({ "category": category });
+                let label = category_label(category);
+                let hover_bg = if selected {
+                    theme.accent().opacity(0.22)
+                } else {
+                    theme.surface_hover()
+                };
+                let item =
+                    div()
+                        .id(SharedString::from(format!("settings-category-{category}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .w_full()
+                        .min_w(px(0.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            theme.accent().opacity(0.16)
+                        } else {
+                            theme.surface_bg()
+                        })
+                        .hover(move |style| style.bg(hover_bg))
+                        .child(div().w(px(6.)).h(px(6.)).flex_none().rounded_full().bg(
+                            if selected {
+                                theme.accent()
+                            } else {
+                                theme.text_faint().opacity(0.55)
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(rems(0.8125))
+                                .font_stack(UI_FONT)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if selected {
+                                    theme.accent_soft()
+                                } else {
+                                    theme.text_primary()
+                                })
+                                .child(SharedString::from(label)),
+                        )
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.on_node_action(
+                                ActionOrigin::Local,
+                                node_id.clone(),
+                                "admin.settings.category".into(),
+                                Some(payload.clone()),
+                                cx,
+                            );
+                            cx.notify();
+                        }));
+                inner = inner.child(item);
+            }
+            inner
+        };
+    let sidebar_animation = Animation::new(Duration::from_millis(SETTINGS_SHELL_ANIMATION_MS))
+        .with_easing(gpui::ease_out_quint());
+    let sidebar_inner = sidebar_inner.with_animation(
+        ("settings-sidebar", generation),
+        sidebar_animation,
+        move |el, delta| {
+            let progress = (if closing { 1.0 - delta } else { delta }).clamp(0.0, 1.0);
+            el.ml(px(-10.0 * (1.0 - progress)))
+                .opacity(0.25 + 0.75 * progress)
+        },
+    );
+    let sidebar = div()
+        .w(px(204.))
+        .h_full()
+        .flex_none()
+        .p(px(12.))
+        .rounded_xl()
+        .bg(theme.surface_bg())
+        .overflow_hidden()
+        .child(sidebar_inner);
+    let content_area = div()
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(content);
+    let shell = div()
+        .flex()
+        .flex_row()
+        .gap(px(12.))
+        .w_full()
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .overflow_hidden()
+        .child(sidebar)
+        .child(content_area);
+    let shell_animation = Animation::new(Duration::from_millis(SETTINGS_SHELL_ANIMATION_MS))
+        .with_easing(gpui::ease_out_quint());
+    shell
+        .with_animation(
+            ("settings-shell", generation),
+            shell_animation,
+            move |el, delta| {
+                let progress = (if closing { 1.0 - delta } else { delta }).clamp(0.0, 1.0);
+                el.opacity(progress)
+                    .px(px(10.0 * (1.0 - progress)))
+                    .py(px(6.0 * (1.0 - progress)))
+            },
+        )
+        .into_any_element()
 }
 
 impl ClevisUi {
@@ -766,7 +1176,7 @@ impl ClevisUi {
             .w(px(48.))
             .h(px(48.))
             .rounded_full()
-            .bg(if self.settings_open {
+            .bg(if self.settings.is_open() {
                 theme.accent().opacity(0.24)
             } else {
                 theme.field_bg()
@@ -781,7 +1191,13 @@ impl ClevisUi {
             .hover(|style| style.opacity(0.86))
             .child("⚙")
             .on_click(cx.listener(|this, _event, _window, cx| {
-                this.on_local_action("admin.settings.toggle", None);
+                this.on_node_action(
+                    ActionOrigin::Local,
+                    "shell.settings.orb".into(),
+                    "admin.settings.toggle".into(),
+                    None,
+                    cx,
+                );
                 cx.notify();
             }))
             .into_any_element()
@@ -856,67 +1272,14 @@ impl Render for ClevisUi {
             pan_x: self.graph_pan.0,
             pan_y: self.graph_pan.1,
         };
-        let local = {
+        let theme = self.theme;
+        let settings_visible = self.settings.is_visible();
+        let local: Vec<UiSurface> = if settings_visible {
             let view = self.admin_view();
             admin::local_surfaces(&view)
-        };
-        let remote: Vec<UiSurface> = if self.settings_open {
-            self.remote_surfaces
-                .iter()
-                .filter(|surface| surface.contribution.window == "settings")
-                .cloned()
-                .collect()
         } else {
-            self.remote_surfaces
-                .iter()
-                .filter(|surface| {
-                    surface.contribution.window == "home" || surface.contribution.window == "main"
-                })
-                .cloned()
-                .collect()
+            Vec::new()
         };
-        let mut all: Vec<(UiSurface, ActionOrigin)> = local
-            .into_iter()
-            .map(|surface| (surface, ActionOrigin::Local))
-            .collect();
-        for surface in remote {
-            let origin = ActionOrigin::Remote {
-                owner: surface.owner.clone(),
-                surface_id: surface.contribution.surface_id.clone(),
-                seq: surface.seq,
-            };
-            all.push((surface, origin));
-        }
-        let mut by_slot: BTreeMap<u8, Vec<(UiSurface, ActionOrigin)>> = BTreeMap::new();
-        for (surface, origin) in all {
-            by_slot
-                .entry(surface.contribution.slot.rank())
-                .or_default()
-                .push((surface, origin));
-        }
-        for entries in by_slot.values_mut() {
-            entries.sort_by(|(left, _), (right, _)| {
-                left.contribution
-                    .order
-                    .cmp(&right.contribution.order)
-                    .then_with(|| left.owner.cmp(&right.owner))
-                    .then_with(|| {
-                        left.contribution
-                            .surface_id
-                            .cmp(&right.contribution.surface_id)
-                    })
-            });
-        }
-        let mut take = |slot: UiSlot| -> Vec<(UiSurface, ActionOrigin)> {
-            by_slot.remove(&slot.rank()).unwrap_or_default()
-        };
-        let top = take(UiSlot::Top);
-        let left = take(UiSlot::Left);
-        let center = take(UiSlot::Center);
-        let right = take(UiSlot::Right);
-        let bottom = take(UiSlot::Bottom);
-
-        let theme = self.theme;
         let mut root = div()
             .relative()
             .size_full()
@@ -970,52 +1333,66 @@ impl Render for ClevisUi {
                     }
                 }),
             );
-        if !top.is_empty() {
-            content = content.child(render_slot_full_width(&top, theme, graph_view, cx));
-        }
-        let mut middle = div()
-            .flex()
-            .flex_row()
-            .gap(px(12.))
-            .flex_1()
-            .min_h(px(0.))
-            .min_w(px(0.))
-            .overflow_hidden();
-        if !left.is_empty() {
-            middle = middle.child(render_slot_column(
-                "clevis-ui-slot-left",
-                Some(px(272.)),
-                &left,
+        if settings_visible {
+            let categories = self.settings_categories_with(&local);
+            let active =
+                effective_settings_category(self.settings.category(), &categories).to_string();
+            let mut entries: Vec<(UiSurface, ActionOrigin)> = local
+                .into_iter()
+                .filter(|surface| surface.contribution.category_or_default() == active.as_str())
+                .map(|surface| (surface, ActionOrigin::Local))
+                .collect();
+            let remote: Vec<UiSurface> = self
+                .remote_surfaces
+                .iter()
+                .filter(|surface| {
+                    surface.contribution.window == "settings"
+                        && surface.contribution.category_or_default() == active.as_str()
+                })
+                .cloned()
+                .collect();
+            for surface in remote {
+                let origin = ActionOrigin::Remote {
+                    owner: surface.owner.clone(),
+                    surface_id: surface.contribution.surface_id.clone(),
+                    seq: surface.seq,
+                };
+                entries.push((surface, origin));
+            }
+            let category_content = if entries.is_empty() {
+                render_settings_empty(theme)
+            } else {
+                render_slot_layout(entries, theme, graph_view, true, cx)
+            };
+            let shell = render_settings_shell(
+                &categories,
+                &active,
+                category_content,
                 theme,
-                graph_view,
+                self.settings.is_closing(),
+                self.settings.generation(),
                 cx,
-            ));
-        }
-        if !center.is_empty() {
-            middle = middle.child(render_slot_column(
-                "clevis-ui-slot-center",
-                None,
-                &center,
-                theme,
-                graph_view,
-                cx,
-            ));
-        } else if !left.is_empty() && !right.is_empty() {
-            middle = middle.child(div().flex_1().min_w(px(0.)));
-        }
-        if !right.is_empty() {
-            middle = middle.child(render_slot_column(
-                "clevis-ui-slot-right",
-                Some(px(340.)),
-                &right,
-                theme,
-                graph_view,
-                cx,
-            ));
-        }
-        content = content.child(middle);
-        if !bottom.is_empty() {
-            content = content.child(render_slot_full_width(&bottom, theme, graph_view, cx));
+            );
+            content = content.child(shell);
+        } else {
+            let remote: Vec<UiSurface> = self
+                .remote_surfaces
+                .iter()
+                .filter(|surface| {
+                    surface.contribution.window == "home" || surface.contribution.window == "main"
+                })
+                .cloned()
+                .collect();
+            let mut entries: Vec<(UiSurface, ActionOrigin)> = Vec::new();
+            for surface in remote {
+                let origin = ActionOrigin::Remote {
+                    owner: surface.owner.clone(),
+                    surface_id: surface.contribution.surface_id.clone(),
+                    seq: surface.seq,
+                };
+                entries.push((surface, origin));
+            }
+            content = content.child(render_slot_layout(entries, theme, graph_view, false, cx));
         }
         if let Ok(mut state) = self.interaction.lock() {
             state.render_generation = state.render_generation.wrapping_add(1);
