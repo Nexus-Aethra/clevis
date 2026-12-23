@@ -1,18 +1,20 @@
 mod admin;
 mod app;
 mod control;
+mod general;
 mod graph;
 mod i18n;
 mod input;
 mod interaction;
 mod launch;
 mod model;
+mod overlay;
 mod render;
 mod screenshot;
 mod worker;
 
 pub use interaction::{InteractiveElement, TextInputError};
-pub use render::Theme;
+pub use render::{AccentColor, AppearanceRuntime, AppearanceSettings, Theme, ThemeBase, ThemeMode};
 pub use screenshot::{capture_window, window_geometry, Capture};
 
 use app::ClevisUi;
@@ -31,6 +33,7 @@ pub struct UiHandle {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     interaction: SharedInteraction,
+    appearance: Arc<Mutex<AppearanceRuntime>>,
 }
 
 impl UiHandle {
@@ -52,6 +55,13 @@ impl UiHandle {
         self.interaction
             .lock()
             .map(|state| state.elements.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn appearance(&self) -> AppearanceRuntime {
+        self.appearance
+            .lock()
+            .map(|state| *state)
             .unwrap_or_default()
     }
 
@@ -183,16 +193,32 @@ impl Drop for UiHandle {
     }
 }
 
-pub fn spawn_ui(socket: PathBuf, token: Option<String>, theme: Theme) -> Result<UiHandle, String> {
+pub fn spawn_ui(
+    socket: PathBuf,
+    token: Option<String>,
+    appearance: AppearanceSettings,
+) -> Result<UiHandle, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let interaction = Arc::new(Mutex::new(InteractionState::default()));
+    let appearance_state = Arc::new(Mutex::new(AppearanceRuntime {
+        settings: appearance,
+        effective: Theme::from_appearance(appearance, true),
+    }));
     let thread_stop = stop.clone();
     let thread_interaction = interaction.clone();
+    let thread_appearance = appearance_state.clone();
     let thread = std::thread::Builder::new()
         .name("clevis-ui-gpui".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(move || {
-                run_ui(socket, token, theme, thread_stop, thread_interaction)
+                run_ui(
+                    socket,
+                    token,
+                    appearance,
+                    thread_appearance,
+                    thread_stop,
+                    thread_interaction,
+                )
             }));
             match result {
                 Ok(Ok(())) => {}
@@ -205,6 +231,7 @@ pub fn spawn_ui(socket: PathBuf, token: Option<String>, theme: Theme) -> Result<
         stop,
         thread: Some(thread),
         interaction,
+        appearance: appearance_state,
     })
 }
 
@@ -224,7 +251,8 @@ fn reduce_motion_requested() -> bool {
 fn run_ui(
     socket: PathBuf,
     token: Option<String>,
-    theme: Theme,
+    appearance: AppearanceSettings,
+    appearance_state: Arc<Mutex<AppearanceRuntime>>,
     stop: Arc<AtomicBool>,
     interaction: SharedInteraction,
 ) -> Result<(), String> {
@@ -244,7 +272,16 @@ fn run_ui(
                     window_decorations: Some(gpui::WindowDecorations::Client),
                     ..Default::default()
                 },
-                move |_window, cx| cx.new(|cx| ClevisUi::new(cx, client, theme, stop, interaction)),
+                move |window, cx| {
+                    let shared_appearance = appearance_state.clone();
+                    let entity = cx.new(|cx| {
+                        ClevisUi::new(cx, client, appearance, shared_appearance, stop, interaction)
+                    });
+                    let _ = entity.update(cx, |this, cx| {
+                        this.observe_appearance(window, cx);
+                    });
+                    entity
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);
@@ -254,7 +291,9 @@ fn run_ui(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_reduce_motion, InteractionState, SharedInteraction, UiHandle};
+    use super::{
+        parse_reduce_motion, AppearanceRuntime, InteractionState, SharedInteraction, UiHandle,
+    };
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
 
@@ -263,6 +302,7 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
             interaction: Arc::new(Mutex::new(InteractionState::default())) as SharedInteraction,
+            appearance: Arc::new(Mutex::new(AppearanceRuntime::default())),
         }
     }
 

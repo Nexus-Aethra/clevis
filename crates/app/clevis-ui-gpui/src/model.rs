@@ -208,6 +208,7 @@ pub fn effective_settings_category<'a>(selected: &str, categories: &'a [String])
 pub fn category_label(category: &str) -> String {
     match category {
         DEFAULT_SETTINGS_CATEGORY => crate::i18n::localize("Core"),
+        crate::general::GENERAL_SETTINGS_CATEGORY => crate::i18n::localize("General"),
         crate::launch::LAUNCH_SETTINGS_CATEGORY => crate::i18n::localize("Launch Guides"),
         other => crate::i18n::localize(other),
     }
@@ -228,6 +229,7 @@ mod tests {
                 title: None,
                 window: window.into(),
                 category: category.map(str::to_string),
+                chrome: None,
                 slot: UiSlot::Center,
                 order: 0,
                 root: UiNode::Text {

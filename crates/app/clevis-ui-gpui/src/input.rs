@@ -29,6 +29,7 @@ pub(crate) struct FocusedInput {
     pub action: String,
     pub change_action: Option<String>,
     pub payload: Option<Value>,
+    pub escape_action: Option<String>,
 }
 
 pub(crate) fn utf16_len(text: &str) -> usize {
@@ -443,6 +444,23 @@ impl ClevisUi {
             }
             "escape" => {
                 self.commit_focused_change(cx);
+                if let Some(focused) = self.focused_input.clone() {
+                    if let Some(escape_action) = focused.escape_action.clone() {
+                        let text = self
+                            .input_states
+                            .get(&focused.key)
+                            .map(|state| state.text.clone())
+                            .unwrap_or_default();
+                        self.on_node_action_with_value(
+                            focused.origin,
+                            focused.node_id,
+                            escape_action,
+                            focused.payload,
+                            Some(Value::String(text)),
+                            cx,
+                        );
+                    }
+                }
                 self.focused_input = None;
                 window.blur(cx);
                 cx.stop_propagation();

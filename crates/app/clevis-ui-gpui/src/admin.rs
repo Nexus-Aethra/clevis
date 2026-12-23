@@ -1,6 +1,8 @@
+use crate::general;
 use crate::i18n;
 use crate::launch::{LaunchEntryView, LAUNCH_SETTINGS_CATEGORY};
 use crate::model::{DetailPage, Notice, PendingAction};
+use crate::render::AppearanceSettings;
 use clevis_rpc::{AuditEvent, ControlSnapshot, PluginSnapshot};
 use clevis_ui::{
     UiContribution, UiGraphEdge, UiGraphNode, UiIcon, UiNode, UiSlot, UiSurface, UiTextStyle,
@@ -28,6 +30,8 @@ pub struct AdminView<'a> {
     pub launch_error: Option<&'a str>,
     pub launch_feedback: Option<&'a Notice>,
     pub launch_page: usize,
+    pub appearance: AppearanceSettings,
+    pub system_dark: bool,
 }
 
 fn id_part(value: &str) -> String {
@@ -245,6 +249,10 @@ fn panel(id: &str, tone: Option<UiTone>, children: Vec<UiNode>) -> UiNode {
         title: None,
         tone,
         grow: false,
+        padding: None,
+        max_width: None,
+        align: None,
+        elevated: false,
         children,
     }
 }
@@ -255,6 +263,10 @@ fn panel_grow(id: &str, tone: Option<UiTone>, children: Vec<UiNode>) -> UiNode {
         title: None,
         tone,
         grow: true,
+        padding: None,
+        max_width: None,
+        align: None,
+        elevated: false,
         children,
     }
 }
@@ -295,6 +307,7 @@ fn local_surface_in_category(
                 "main".into()
             },
             category: category.map(str::to_string),
+            chrome: None,
             slot,
             order,
             root,
@@ -2066,6 +2079,7 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
         surfaces.push(audit_surface(view));
     }
     surfaces.push(launch_surface(view));
+    surfaces.push(general::general_surface(view.appearance, view.system_dark));
     surfaces
 }
 
@@ -2139,6 +2153,7 @@ mod launch_tests {
     use crate::launch::{
         AutostartRecordView, LaunchAutostartStatus, LaunchLocalizedText, LaunchPackageMetadata,
     };
+    use crate::AppearanceSettings;
     use serde_json::json;
 
     fn sample_entry() -> LaunchEntryView {
@@ -2236,6 +2251,8 @@ mod launch_tests {
             launch_error: error,
             launch_feedback: feedback,
             launch_page: 0,
+            appearance: AppearanceSettings::default(),
+            system_dark: false,
         }
     }
 
@@ -2275,10 +2292,26 @@ mod launch_tests {
             Ok(())
         );
 
+        let general = surfaces
+            .iter()
+            .find(|surface| surface.contribution.surface_id == "clevis.general")
+            .expect("general surface");
+        assert_eq!(general.contribution.category.as_deref(), Some("general"));
+        assert_eq!(general.contribution.window, "settings");
+        assert_eq!(
+            clevis_ui::validate_contribution(&general.contribution),
+            Ok(())
+        );
+
         // Existing Core surfaces keep their category and are unaffected.
         let core: Vec<_> = surfaces
             .iter()
-            .filter(|surface| surface.contribution.surface_id != "clevis.launch")
+            .filter(|surface| {
+                !matches!(
+                    surface.contribution.surface_id.as_str(),
+                    "clevis.launch" | "clevis.general"
+                )
+            })
             .collect();
         assert!(!core.is_empty());
         assert!(core

@@ -29,6 +29,11 @@ pub enum WorkerCommand {
         action: String,
         value: Option<Value>,
     },
+    SaveAppearance {
+        mode: String,
+        accent: String,
+        theme: String,
+    },
 }
 
 #[derive(Debug)]
@@ -68,6 +73,44 @@ pub fn spawn_worker(
         .spawn(move || run_worker(client, command_rx, event_tx, stop))
         .expect("spawn ui worker");
     (command_tx, event_rx, handle)
+}
+
+fn save_appearance(
+    client: &ControlClient,
+    mode: &str,
+    accent: &str,
+    theme: &str,
+) -> Result<(), String> {
+    let mut config = client
+        .control_json("config.get", &json!({"plugin_id": "ui-renderer"}))
+        .ok()
+        .filter(|value| value.get("found").and_then(Value::as_bool) == Some(true))
+        .and_then(|value| {
+            value
+                .get("config")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(map) = config.as_object_mut() {
+        map.insert("theme_mode".into(), json!(mode));
+        map.insert("accent".into(), json!(accent));
+        map.insert("theme".into(), json!(theme));
+    }
+    let config_text = serde_json::to_string(&config).map_err(|error| error.to_string())?;
+    client
+        .control_json(
+            "config.set",
+            &json!({
+                "plugin_id": "ui-renderer",
+                "config": config_text,
+                "reload": false,
+            }),
+        )
+        .map(|_| ())
+        .map_err(|error| shorten(error, 240))
 }
 
 fn send(event_tx: &Sender<WorkerEvent>, event: WorkerEvent) -> bool {
@@ -127,6 +170,21 @@ fn run_worker(
                     }
                     next_admin_poll = Instant::now();
                 }
+                WorkerCommand::SaveAppearance {
+                    mode,
+                    accent,
+                    theme,
+                } => {
+                    if let Err(error) = save_appearance(&client, &mode, &accent, &theme) {
+                        if !notice(
+                            &event_tx,
+                            format!("Appearance save failed: {error}"),
+                            UiTone::Danger,
+                        ) {
+                            return;
+                        }
+                    }
+                }
                 WorkerCommand::PackageLaunch { id, format } => {
                     let payload = json!({"id": id, "formats": [format]});
                     let (message, tone) = match client.control_json_timeout(
@@ -183,24 +241,27 @@ fn run_worker(
                     if let Some(value) = value {
                         payload["value"] = value;
                     }
-                    let (text, tone) = match client.ui_json("action", &payload) {
-                        Ok(value) => match serde_json::from_value::<ActionResponse>(value) {
-                            Ok(response) => (
-                                format!("{owner} / {action}: ok (seq {})", response.seq),
-                                UiTone::Success,
-                            ),
-                            Err(error) => (
-                                format!("action response decode failed: {error}"),
+                    match client.ui_json("action", &payload) {
+                        Ok(value) => {
+                            if let Err(error) = serde_json::from_value::<ActionResponse>(value) {
+                                if !notice(
+                                    &event_tx,
+                                    format!("action response decode failed: {error}"),
+                                    UiTone::Danger,
+                                ) {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if !notice(
+                                &event_tx,
+                                shorten(format!("{owner} / {action}: {error}"), 240),
                                 UiTone::Danger,
-                            ),
-                        },
-                        Err(error) => (
-                            shorten(format!("{owner} / {action}: {error}"), 240),
-                            UiTone::Danger,
-                        ),
-                    };
-                    if !notice(&event_tx, text, tone) {
-                        return;
+                            ) {
+                                return;
+                            }
+                        }
                     }
                     next_remote_poll = Instant::now();
                 }

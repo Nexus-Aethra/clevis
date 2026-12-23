@@ -4,7 +4,10 @@ mod rpc;
 
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
-use clevis_ui_gpui::{capture_window, spawn_ui, window_geometry, Theme, UiHandle};
+use clevis_ui_gpui::{
+    capture_window, spawn_ui, window_geometry, AccentColor, AppearanceRuntime, AppearanceSettings,
+    Theme, ThemeMode, UiHandle,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
@@ -14,6 +17,10 @@ use std::path::PathBuf;
 struct Config {
     #[serde(default)]
     theme: Option<String>,
+    #[serde(default)]
+    theme_mode: Option<String>,
+    #[serde(default)]
+    accent: Option<String>,
     #[serde(default)]
     control_socket: Option<String>,
 }
@@ -40,7 +47,7 @@ struct TypeTextRequest {
 struct UiRenderer {
     _host: HostContext,
     runtime: Option<UiHandle>,
-    theme: Theme,
+    appearance: AppearanceSettings,
     control_socket: Option<PathBuf>,
     start_error: Option<String>,
 }
@@ -54,11 +61,27 @@ impl UiRenderer {
                 RpcError::new("CONFIG", format!("invalid ui-renderer config: {error}"))
             })?
         };
-        let theme_name = config
+        let legacy_theme = config
             .theme
-            .or_else(|| std::env::var("CLEVIS_UI_THEME").ok())
-            .unwrap_or_else(|| "black".into());
-        let theme = Theme::parse(&theme_name).map_err(|error| RpcError::new("CONFIG", error))?;
+            .or_else(|| std::env::var("CLEVIS_UI_THEME").ok());
+        let mode = match config.theme_mode.as_deref() {
+            Some(value) => {
+                ThemeMode::parse(value).map_err(|error| RpcError::new("CONFIG", error))?
+            }
+            None => match legacy_theme.as_deref() {
+                Some(value) => {
+                    ThemeMode::parse(value).map_err(|error| RpcError::new("CONFIG", error))?
+                }
+                None => ThemeMode::Dark,
+            },
+        };
+        let accent = match config.accent.as_deref() {
+            Some(value) => {
+                AccentColor::parse(value).map_err(|error| RpcError::new("CONFIG", error))?
+            }
+            None => AccentColor::Blue,
+        };
+        let appearance = AppearanceSettings { mode, accent };
         let control_socket = config
             .control_socket
             .map(PathBuf::from)
@@ -74,7 +97,7 @@ impl UiRenderer {
                         "embedded UI not started: no DISPLAY or WAYLAND_DISPLAY available".into(),
                     );
                 } else {
-                    match spawn_ui(socket.clone(), None, theme) {
+                    match spawn_ui(socket.clone(), None, appearance) {
                         Ok(handle) => runtime = Some(handle),
                         Err(error) => start_error = Some(error),
                     }
@@ -91,7 +114,7 @@ impl UiRenderer {
         Ok(Self {
             _host: host,
             runtime,
-            theme,
+            appearance,
             control_socket,
             start_error,
         })
@@ -215,10 +238,21 @@ impl UiRenderer {
             .as_ref()
             .map(|handle| handle.is_running())
             .unwrap_or(false);
+        let appearance = self
+            .runtime
+            .as_ref()
+            .filter(|handle| handle.is_running())
+            .map(|handle| handle.appearance())
+            .unwrap_or(AppearanceRuntime {
+                settings: self.appearance,
+                effective: Theme::from_appearance(self.appearance, true),
+            });
         let mut response = json!({
             "ok": true,
             "pid": std::process::id(),
-            "theme": self.theme.name(),
+            "theme": appearance.effective.name(),
+            "theme_mode": appearance.settings.mode.name(),
+            "accent": appearance.settings.accent.name(),
             "ui_running": running,
             "control_socket": self
                 .control_socket
