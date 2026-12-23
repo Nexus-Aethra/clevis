@@ -49,7 +49,8 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 安全退役 | ✅ | 活跃调用归零前不卸载；排空/dlclose 未完成显式 `resident_retired` |
 | 在线生命周期 | ✅ | `plugin unload/disable/enable`、在线 reload/rollback、drain 超时与 force；`close` 块在退役前发送优雅关闭信号并有限等待 |
 | 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
-| 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化 |
+| 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化；registry v2 schema 保持不变，自动启动登记使用独立版本化存储 |
+| 启动引导与自动启动 | ✅ | GPUI 设置中心新增非 Core 的本地“启动引导”（Launch Guides）分类，列出所有 owner 的 `kind=launch` 入口（含禁用、本地化标题/描述、目标、包名/版本、自动启动状态）并提供空态；可从 UI 生成 portable/DEB/RPM/Windows 安装包（经宿主 `launch.package` 复用 `clevis-package`，显示格式/输出路径或明确错误）并开关自动启动；安装包（DEB/RPM/NSIS/portable）内嵌 `autostart.json` 并在安装/卸载时登记/清理记录；`host serve` 每次启动以与 `clevis launch` 等价的受控 `cli` 链路幂等拉起启用入口，禁用跳过、缺失/失败记日志与审计且不阻塞后续；`clevis autostart list|enable|disable` 提供持久化控制接口 |
 | 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v9 |
 | 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`（外部可调用的插件自定义初始化逻辑），`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
@@ -457,6 +458,9 @@ spec:
 | `clevis migrate status` | 查看 SQL schema 版本与插件 state schema |
 | `clevis backend list|info|capabilities` | 查看构建后端与插件后端/capability token 矩阵 |
 | `clevis call <service> <method>` | 通过认证宿主控制面发起路由 RPC |
+| `clevis registry list|show|register|package|desktop` | 管理本地化 launch 入口并构建 DEB/RPM/Windows/portable 安装包（含自动启动登记脚本） |
+| `clevis launch <entry-id> --socket PATH` | 解析 registry launch 入口并通过受控宿主链路调用目标 |
+| `clevis autostart list|enable <id>|disable <id>` | 查看或切换持久化的宿主启动自动拉起登记 |
 | `clevis tui attach --socket PATH` | 打开可操作控制台 |
 | `clevis-host serve --config clevis.conf` | 启动宿主、token 保护的 Unix socket 与带审计的控制面 |
 | `clevis-host bench` | 运行同步/并行/async/stream/event/共享内存检查 |
@@ -502,12 +506,16 @@ cargo build --release --workspace
 ./scripts/verify-permissions.sh
 ./scripts/verify-storage.sh    # /common/storage、path 映射、initial/close 生命周期验收
 ./scripts/verify-registry.sh   # /common/registry 命名空间隔离、高权限代管与持久化验收
+./scripts/verify-package.sh    # launch、DEB/RPM/NSIS/portable 打包、自动启动登记/清理与重启触发验收
+./scripts/verify-autostart.sh  # 自动启动持久化、host 重启触发、禁用/失败隔离与移除验收
 ./scripts/verify-gateway.sh    # /common/clevis-gateway 受控网关、权限边界、JSON↔bincode/schema 与审计验收
 ./scripts/verify-ui.sh     # UI bridge 协议、回调与组合验收
 ./scripts/demo-ui.sh       # 启动宿主 + 授权 + GPUI 渲染窗口
+# 真实 GPUI 启动引导页 e2e（Xvfb/X11）:
+xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；协议与渲染规则见 `doc/ui-bridge.md`：
+演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；`scripts/e2e-ui-launch.sh`（Xvfb/X11）验证启动引导分类、空态、入口元数据、UI 生成便携包（宿主 `launch.package`/输出路径/错误反馈）、自动启动开关与 Core 回归；`verify-autostart.sh` 覆盖自动启动控制面与持久化、host 启动/重启触发、禁用与失败隔离、移除后停止触发；`verify-package.sh` 断言 DEB/RPM/NSIS/portable 自动启动内容并验证 portable 安装/卸载登记及重启后宿主触发；协议、打包与渲染规则见 `doc/desktop-packaging.md` 和 `doc/ui-bridge.md`：
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -522,7 +530,9 @@ clevis-host serve --config .clevis/clevis.conf
 | 生成绑定 | `clevis rpc check` 覆盖全部插件通过（含 `initial`/`close` 生命周期常量与 storage 插件） |
 | 默认系统挂载 | 启动后服务包含 `/system/nexusdb/*`；加载 `plugins/common/storage` 后包含 `/common/storage` |
 | 共享存储与生命周期 | `./scripts/verify-storage.sh` 通过：path→namespace 映射透明、跨 path 访问被拒绝、`/common/initial/storage-demo` 可外部调用、reload/disable 前 close 钩子落盘 |
-| 共享注册表 | `./scripts/verify-registry.sh` 通过：普通插件只能写自己的 owner 命名空间，`cli`/`host` 可代管；launch id 冲突与 resolve 正确；条目重启持久化 |
+| 共享注册表 | `./scripts/verify-registry.sh` 通过：普通插件只能写自己的 owner 命名空间，`cli`/`host` 可代管；launch id 冲突与 resolve 正确；条目重启持久化；registry v2 旧条目与 v1 迁移保持兼容 |
+| 启动引导与自动启动 | `./scripts/verify-autostart.sh` 通过：控制面/持久化、每个 host 周期触发一次、重启再次触发、禁用跳过、失败/缺失目标不阻塞后续入口、移除后停止；`xvfb-run ... ./scripts/e2e-ui-launch.sh` 通过真实 GPUI 设置中心分类与 UI 打包 e2e；`./scripts/verify-package.sh` 通过安装包内自动启动内容/登记/卸载与 host 重启触发验收 |
+| 自动启动存储兼容 | registry v2 结构与旧条目不变；自动启动记录为 `autostart_dir` 下的版本化 JSON 文件（`--autostart-dir` > 配置 `autostart_dir` > `CLEVIS_AUTOSTART_DIR` > `<data_dir>/autostart`），损坏/未知版本记录被跳过并记录日志/审计，不破坏 registry 状态 |
 | 受控网关 | `./scripts/verify-gateway.sh` 本轮已运行通过：`/common/clevis-gateway` 信任分类、grant/import 与系统边界拒绝、`discover/describe`（含 `input_schema`）、typed/optional/bytes 调用、真实调用方与 mount 传播、错误路径、大 payload 审计脱敏与 scope 继承 grant 均符合预期 |
 | 配置与环境变量 | 字面量 / `$VAR` / `${VAR}` 均可解析；缺失变量启动报错 |
 | Shard 锁 | 同一数据目录改 shard 数报 `shard count mismatch` |
@@ -538,7 +548,7 @@ clevis-host serve --config .clevis/clevis.conf
 | 状态迁移 | 插件 state schema 1→2 reload 通过 `migrate_state` 保留数据 |
 | 安装 | `clevis build` + `plugin install` 写入不可变包；重启从 `.clevis-packages` 加载 |
 | 基准 | `clevis-host bench` 通过并行实例池、async/stream/event/shm 检查 |
-| UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）提供 Core 默认分类的设置中心边栏/内容区、按 `category` 分组的多 surface 布局与统一打开/关闭壳层动画，并在同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click|type_text` 支持自截屏、Agent 交互与 `text_input` 单行文本注入（Enter 提交与可选失焦 `change_action`）；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome 为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
+| UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）提供 Core 默认分类的设置中心边栏/内容区、按 `category` 分组的多 surface 布局与统一打开/关闭壳层动画，其中内置本地“启动引导”分类（`shell.settings.category.launch`）列出所有 launch 入口并以稳定 ID 暴露打包/自动启动按钮，`./scripts/e2e-ui-launch.sh` 在真实 GPUI 窗口验证；同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click|type_text` 支持自截屏、Agent 交互与 `text_input` 单行文本注入（Enter 提交与可选失焦 `change_action`）；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome（含启动引导）为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
 
 ---
 
@@ -556,7 +566,7 @@ clevis-host serve --config .clevis/clevis.conf
 | [plugins/common/registry](plugins/common/registry) | `/common/registry` 共享注册表（owner 命名空间、launch intent resolve、storage 持久化） |
 | [plugins/common/clevis-gateway](plugins/common/clevis-gateway) | `/common/clevis-gateway` 受控网关（discover/describe/invoke、真实调用方 grant/import/系统边界、审计、JSON↔bincode/schema） |
 | [plugins/ui/ui-bridge](plugins/ui/ui-bridge)、[plugins/ui/ui-demo](plugins/ui/ui-demo)、[plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI 组合中继、示例贡献者与可选内嵌渲染插件 |
-| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-registry.sh](scripts/verify-registry.sh)、[scripts/verify-gateway.sh](scripts/verify-gateway.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/e2e-ui-input.sh](scripts/e2e-ui-input.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储、受控网关与 UI 端到端验收/演示 |
+| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-registry.sh](scripts/verify-registry.sh)、[scripts/verify-package.sh](scripts/verify-package.sh)、[scripts/verify-autostart.sh](scripts/verify-autostart.sh)、[scripts/verify-gateway.sh](scripts/verify-gateway.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/e2e-ui-input.sh](scripts/e2e-ui-input.sh)、[scripts/e2e-ui-launch.sh](scripts/e2e-ui-launch.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储、注册表/打包/自动启动、受控网关与 UI 端到端验收/演示 |
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` 共享命名空间、storage path 映射、`initial`/`close` 生命周期接口 |
 | [doc/clevis-gateway.md](doc/clevis-gateway.md) | `/common/clevis-gateway` 受控网关契约、权限模型、JSON↔bincode/schema、审计与限制 |

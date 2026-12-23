@@ -91,8 +91,14 @@ Section "Install"
     File "clevis-launch.exe"
     File "icon.ico"
     File "entry.json"
+    File "autostart.json"
     File "README.txt"
     __OPTIONAL_CLEVIS_EXE__
+    CreateDirectory "$APPDATA\Clevis\autostart"
+    SetOutPath "$APPDATA\Clevis\autostart"
+    File /oname=@ENTRY_ID@.json "autostart.json"
+    SetOutPath "$INSTDIR"
+    WriteRegStr HKCU "Software\Clevis\Autostart" "@ENTRY_ID@" "$INSTDIR\clevis-launch.exe"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateDirectory "$SMPROGRAMS\Clevis Entries"
     CreateShortCut "$SMPROGRAMS\Clevis Entries\$APP_NAME.lnk" "$INSTDIR\clevis-launch.exe" "" "$INSTDIR\icon.ico" 0
@@ -110,8 +116,12 @@ Section "Uninstall"
     Delete "$INSTDIR\clevis.exe"
     Delete "$INSTDIR\icon.ico"
     Delete "$INSTDIR\entry.json"
+    Delete "$INSTDIR\autostart.json"
     Delete "$INSTDIR\README.txt"
     Delete "$INSTDIR\uninstall.exe"
+    Delete "$APPDATA\Clevis\autostart\@ENTRY_ID@.json"
+    RMDir "$APPDATA\Clevis\autostart"
+    DeleteRegValue HKCU "Software\Clevis\Autostart" "@ENTRY_ID@"
     RMDir "$INSTDIR"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\@PACKAGE_NAME@"
 SectionEnd
@@ -162,6 +172,11 @@ pub(crate) fn build(
             false,
         )?;
         write_file(
+            stage.join("autostart.json"),
+            &autostart_json(prepared, "windows-installer")?,
+            false,
+        )?;
+        write_file(
             stage.join("README.txt"),
             windows_readme(prepared).as_bytes(),
             false,
@@ -179,20 +194,11 @@ pub(crate) fn build(
         } else {
             "; No Windows-compatible clevis.exe supplied; launcher explains the requirement at runtime."
         };
-        let title_zh = prepared.entry.text_for_locale("zh-CN").0.to_string();
         let output = options.out_dir.join(format!(
             "{}-{}-setup.exe",
             prepared.package_name, prepared.version
         ));
-        let nsis = NSIS_TEMPLATE
-            .replace("@OUT_FILE@", &nsis_string(&output.to_string_lossy()))
-            .replace("@SLUG@", &nsis_string(&prepared.slug))
-            .replace("@TITLE_EN@", &nsis_string(&prepared.entry.title))
-            .replace("@TITLE_ZH@", &nsis_string(&title_zh))
-            .replace("@PACKAGE_NAME@", &nsis_string(&prepared.package_name))
-            .replace("@VERSION@", &nsis_string(&prepared.version))
-            .replace("@VENDOR@", &nsis_string(&prepared.vendor))
-            .replace("__OPTIONAL_CLEVIS_EXE__", optional_clevis);
+        let nsis = nsis_script(prepared, &output, optional_clevis);
         let script = stage.join("installer.nsi");
         write_file(&script, nsis.as_bytes(), false)?;
         run_command(
@@ -211,6 +217,24 @@ pub(crate) fn build(
     })();
     let _ = fs::remove_dir_all(&stage);
     result
+}
+
+pub(crate) fn nsis_script(
+    prepared: &PreparedEntry,
+    output: &Path,
+    optional_clevis: &str,
+) -> String {
+    let title_zh = prepared.entry.text_for_locale("zh-CN").0.to_string();
+    NSIS_TEMPLATE
+        .replace("@OUT_FILE@", &nsis_string(&output.to_string_lossy()))
+        .replace("@SLUG@", &nsis_string(&prepared.slug))
+        .replace("@TITLE_EN@", &nsis_string(&prepared.entry.title))
+        .replace("@TITLE_ZH@", &nsis_string(&title_zh))
+        .replace("@PACKAGE_NAME@", &nsis_string(&prepared.package_name))
+        .replace("@VERSION@", &nsis_string(&prepared.version))
+        .replace("@VENDOR@", &nsis_string(&prepared.vendor))
+        .replace("@ENTRY_ID@", &nsis_string(&prepared.entry.id))
+        .replace("__OPTIONAL_CLEVIS_EXE__", optional_clevis)
 }
 
 fn c_string(value: &str) -> String {
@@ -246,9 +270,11 @@ fn nsis_string(value: &str) -> String {
 
 fn windows_readme(prepared: &PreparedEntry) -> String {
     format!(
-        "{}\n{}\n\nThis NSIS installer lets you choose the install folder and creates Desktop and Start Menu shortcuts.\n\nRegistry entry: {}\nControl socket: {}\n\nWindows scope: this artifact contains the entry launcher, localized shortcut metadata and icon.\nThe current Clevis host control transport is Unix-socket based. To run the shortcut on Windows,\nsupply a Windows-compatible clevis.exe next to clevis-launch.exe (or rebuild with --windows-clevis).\n",
+        "{}\n{}\n\nThis NSIS installer lets you choose the install folder and creates Desktop and Start Menu shortcuts.\nIt also writes autostart.json into the install folder, copies it to\n%APPDATA%\\Clevis\\autostart\\{}.json and records HKCU\\Software\\Clevis\\Autostart\\{}.\nThe uninstaller removes the autostart record and registry value.\n\nRegistry entry: {}\nControl socket: {}\n\nWindows scope: this artifact contains the entry launcher, localized shortcut metadata and icon.\nThe current Clevis host control transport is Unix-socket based. The Windows host autostart reader\nis not implemented yet; the bundled autostart.json and registration are packaging placeholders.\nTo run the shortcut on Windows, supply a Windows-compatible clevis.exe next to clevis-launch.exe\n(or rebuild with --windows-clevis).\n",
         prepared.entry.title,
         prepared.entry.description,
+        prepared.entry.id,
+        prepared.entry.id,
         prepared.entry.id,
         prepared.socket
     )

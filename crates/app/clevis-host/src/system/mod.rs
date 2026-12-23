@@ -1,3 +1,4 @@
+mod autostart;
 mod discovery;
 mod snapshot;
 
@@ -22,6 +23,7 @@ use clevis_trust::{artifact_hash_hex, verify_library, TrustStore};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +40,7 @@ pub struct HostSystem {
     pub trust_store: TrustStore,
     pub pending_plugins: Vec<String>,
     pub scope_policies: HashMap<String, ScopePolicyInfo>,
+    pub autostart_cycle_ran: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -373,6 +376,7 @@ impl HostSystem {
             trust_store,
             pending_plugins: pending.into_iter().collect(),
             scope_policies,
+            autostart_cycle_ran: AtomicBool::new(false),
         };
         system.recompute_inherited_permissions();
         system.sync_plugin_mounts();

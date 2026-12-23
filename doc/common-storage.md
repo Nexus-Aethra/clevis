@@ -99,14 +99,16 @@ close {
 - **持久化**：registry 通过 manifest 导入 `/common/storage`，bootstrap 授权 `registry -> /common/storage`；v2 以 `entry-v2/<owner>/<id>` 为 key 存入路径 `/common/registry` 对应的表，宿主重启后条目保留。
 - **宿主引导授权**：bootstrap 额外授予 `cli` / `host` 访问 `/common/registry` 与 `/common/storage`（用于桌面/CLI 读取、迁移和高权限运维）；普通插件调用前仍需显式 grant 或 scope 默认授权。
 - `scripts/verify-registry.sh` 覆盖 owner 隔离、高权限代管、launch id 冲突与解析、跨 owner 删除拒绝以及重启持久化。
-- **registry v2 与迁移**：接口版本为 2、插件状态 schema 为 2；entry 新增显式 `localized` 标题/描述、`icon_png`、`package` 元数据与可选 `socket`。v1 记录仍保存在 `entry/<owner>/<id>`，首次读取时迁移到 `entry-v2/<owner>/<id>` 并补齐默认包元数据，旧 key 随后删除。
-- **桌面打包**：`clevis registry package` 从 registry 读取入口并构建 DEB、RPM、Windows NSIS 或 portable 包；`clevis launch` 通过宿主控制方法解析并调用入口。格式、目录选择、Windows 边界与语言方案见 `doc/desktop-packaging.md`。
+- **registry v2 与迁移**：接口版本为 2、插件状态 schema 为 2；entry 新增显式 `localized` 标题/描述、`icon_png`、`package` 元数据与可选 `socket`。v1 记录仍保存在 `entry/<owner>/<id>`，首次读取时迁移到 `entry-v2/<owner>/<id>` 并补齐默认包元数据，旧 key 随后删除。自动启动状态不修改 registry v2 schema/存储 key，因此已有 v1/v2 条目（含迁移后的记录）保持完全兼容，读取/列表/解析/打包行为不变。
+- **自动启动注册表（独立持久化存储）**：宿主维护 `<autostart_dir>/<entry-id>.json`（schema version 1，`AutostartRecord { version, entry_id, owner, title, package, package_version, source, registered_at_ms }`）。`autostart_dir` 优先级为 `--autostart-dir` > `clevis.conf` 的 `autostart_dir` > `CLEVIS_AUTOSTART_DIR` > `<data_dir>/autostart`，运行期不可变；目录 0700/文件 0600，临时文件 + rename 原子写。损坏、版本不支持或文件名与 `entry_id` 不一致的记录在列表/启动时被跳过并记录日志，不会变成 `CORRUPT` 或阻塞其他入口。宿主控制方法提供 `autostart.list`、`autostart.enable`、`autostart.disable` 与 `launch.entries`（合并 registry launch 入口和自动启动状态）、`launch.package`（复用 `clevis-package` 构建安装包）；CLI 对应 `clevis autostart list|enable|disable`，安装包的安装/卸载脚本登记/清理同一记录格式。host `serve` 每次启动在 runtime 就绪后、控制 socket 绑定前按与 `clevis launch` 相同的受控 `cli` 身份链路执行一次自动启动周期（禁用跳过、失败/缺失记录审计但不阻塞后续），详见 `doc/desktop-packaging.md`。
+- **桌面打包**：`clevis registry package` 从 registry 读取入口并构建 DEB、RPM、Windows NSIS 或 portable 包（包内嵌入 `autostart.json`，安装/卸载脚本登记/清理自动启动）；设置中心“启动引导”分类页通过宿主控制方法 `launch.entries`/`launch.package`/`autostart.*` 列出入口并从 UI 生成安装包；`clevis launch` 通过宿主控制方法解析并调用入口。格式、目录选择、自动启动机制、Windows 边界与语言方案见 `doc/desktop-packaging.md`。
 
 ## 6. 验收
 
 `./scripts/verify-storage.sh` 覆盖：
 
-- `./scripts/verify-registry.sh` 验证 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析、跨 owner 删除拒绝和重启持久化；
+- `./scripts/verify-registry.sh` 验证 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析、跨 owner 删除拒绝和重启持久化（registry v2 结构与 v1 迁移保持兼容）；
+- `./scripts/verify-package.sh` 验证安装包内自动启动登记的生成、portable 安装登记/卸载清理及 host 重启触发；`./scripts/verify-autostart.sh` 验证 `clevis autostart` 控制面、host 每次启动自动触发、重启再次触发、禁用/失败不阻塞后续入口以及移除后停止触发；
 
 1. snapshot 中 storage 为 `trust_class=system`、路径 `/common/storage`；storage-demo 为 `ordinary` 且服务含 `/demo/storage-demo`、`/common/initial/storage-demo`、`/common/close/storage-demo`；
 2. storage-demo 通过 storage 完成 `store/load`；直接按同一 path 调用 `/common/storage get` 读到同一份数据，证明 path 映射透明；

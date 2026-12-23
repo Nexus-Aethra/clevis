@@ -1,4 +1,5 @@
 use crate::control::ControlClient;
+use crate::launch::{LaunchEntriesResponse, LaunchEntryView};
 use clevis_rpc::{AuditEvent, AuditListResponse, ControlSnapshot};
 use clevis_ui::{ActionResponse, SyncResponse, UiSurface, UiTone};
 use serde_json::{json, Value};
@@ -16,6 +17,10 @@ pub enum WorkerCommand {
         method: String,
         payload: Value,
     },
+    PackageLaunch {
+        id: String,
+        format: String,
+    },
     RemoteAction {
         owner: String,
         surface_id: String,
@@ -31,6 +36,8 @@ pub enum WorkerEvent {
     Admin {
         snapshot: Option<ControlSnapshot>,
         audit: Vec<AuditEvent>,
+        launch: Option<Vec<LaunchEntryView>>,
+        launch_error: Option<String>,
         error: Option<String>,
     },
     Remote {
@@ -40,6 +47,12 @@ pub enum WorkerEvent {
     },
     Notice {
         text: String,
+        tone: UiTone,
+    },
+    PackageResult {
+        id: String,
+        format: String,
+        message: String,
         tone: UiTone,
     },
 }
@@ -86,6 +99,8 @@ fn run_worker(
     let mut since_seq: Option<u64> = None;
     let mut last_admin: Option<(ControlSnapshot, Vec<AuditEvent>)> = None;
     let mut last_admin_error: Option<String> = None;
+    let mut last_launch: Option<Vec<LaunchEntryView>> = None;
+    let mut last_launch_error: Option<String> = None;
     let mut last_remote: Vec<UiSurface> = Vec::new();
     let mut last_remote_error: Option<String> = None;
 
@@ -108,6 +123,32 @@ fn run_worker(
                         Err(error) => (shorten(format!("{label}: {error}"), 240), UiTone::Danger),
                     };
                     if !notice(&event_tx, text, tone) {
+                        return;
+                    }
+                    next_admin_poll = Instant::now();
+                }
+                WorkerCommand::PackageLaunch { id, format } => {
+                    let payload = json!({"id": id, "formats": [format]});
+                    let (message, tone) = match client.control_json_timeout(
+                        "launch.package",
+                        &payload,
+                        Duration::from_secs(180),
+                    ) {
+                        Ok(value) => (package_success_message(&value, &format), UiTone::Success),
+                        Err(error) => (
+                            format!("Package build failed: {}", shorten(error, 500)),
+                            UiTone::Danger,
+                        ),
+                    };
+                    if !send(
+                        &event_tx,
+                        WorkerEvent::PackageResult {
+                            id,
+                            format,
+                            message,
+                            tone,
+                        },
+                    ) {
                         return;
                     }
                     next_admin_poll = Instant::now();
@@ -221,7 +262,29 @@ fn run_worker(
 
         let now = Instant::now();
         if now >= next_admin_poll {
-            match fetch_admin(&client) {
+            let admin_result = fetch_admin(&client);
+            let launch_result = fetch_launch(&client);
+            let launch_error = launch_result
+                .as_ref()
+                .err()
+                .map(|error| shorten(error.clone(), 300));
+            let launch = launch_result.ok();
+            let launch_changed = match &launch {
+                Some(entries) => last_launch.as_ref() != Some(entries),
+                None => false,
+            };
+            let launch_error_changed = last_launch_error != launch_error;
+            let launch_for_event = match &launch {
+                Some(entries) => {
+                    if launch_changed {
+                        last_launch = Some(entries.clone());
+                    }
+                    last_launch.clone()
+                }
+                None => last_launch.clone(),
+            };
+            last_launch_error = launch_error.clone();
+            match admin_result {
                 Ok((snapshot, audit)) => {
                     let changed = match &last_admin {
                         Some((previous_snapshot, previous_audit)) => {
@@ -232,12 +295,14 @@ fn run_worker(
                     let error_changed = last_admin_error.is_some();
                     last_admin = Some((snapshot.clone(), audit.clone()));
                     last_admin_error = None;
-                    if changed || error_changed {
+                    if changed || error_changed || launch_changed || launch_error_changed {
                         if !send(
                             &event_tx,
                             WorkerEvent::Admin {
                                 snapshot: Some(snapshot),
                                 audit,
+                                launch: launch_for_event,
+                                launch_error,
                                 error: None,
                             },
                         ) {
@@ -248,13 +313,18 @@ fn run_worker(
                 }
                 Err(error) => {
                     let error = shorten(error, 300);
-                    if last_admin_error.as_deref() != Some(error.as_str()) {
+                    if last_admin_error.as_deref() != Some(error.as_str())
+                        || launch_changed
+                        || launch_error_changed
+                    {
                         last_admin_error = Some(error.clone());
                         if !send(
                             &event_tx,
                             WorkerEvent::Admin {
                                 snapshot: None,
                                 audit: Vec::new(),
+                                launch: launch_for_event,
+                                launch_error,
                                 error: Some(error),
                             },
                         ) {
@@ -278,4 +348,102 @@ fn fetch_admin(client: &ControlClient) -> Result<(ControlSnapshot, Vec<AuditEven
     let audit: AuditListResponse =
         serde_json::from_value(audit).map_err(|error| format!("decode audit: {error}"))?;
     Ok((snapshot, audit.events))
+}
+
+fn fetch_launch(client: &ControlClient) -> Result<Vec<LaunchEntryView>, String> {
+    let value = client.control_json("launch.entries", &json!({}))?;
+    let response: LaunchEntriesResponse =
+        serde_json::from_value(value).map_err(|error| format!("decode launch.entries: {error}"))?;
+    Ok(response.entries)
+}
+
+fn package_success_message(value: &Value, fallback_format: &str) -> String {
+    let mut parts = Vec::new();
+    if let Some(packages) = value.get("packages").and_then(Value::as_array) {
+        for package in packages {
+            let format = package
+                .get("format")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|format| !format.is_empty())
+                .unwrap_or(fallback_format);
+            let path = package
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if path.is_empty() {
+                parts.push(format.to_string());
+            } else {
+                parts.push(format!("{format}: {path}"));
+            }
+        }
+    }
+    if !parts.is_empty() {
+        return format!("Built {}", parts.join("; "));
+    }
+    let formats = value
+        .get("formats")
+        .and_then(Value::as_array)
+        .map(|formats| {
+            formats
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|format| !format.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|formats| !formats.is_empty())
+        .unwrap_or_else(|| fallback_format.to_string());
+    let out_dir = value
+        .get("out_dir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if out_dir.is_empty() {
+        format!("Built {formats}")
+    } else {
+        format!("Built {formats} in {out_dir}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::package_success_message;
+    use serde_json::json;
+
+    #[test]
+    fn package_message_includes_format_and_full_path() {
+        let value = json!({
+            "ok": true,
+            "id": "package.demo",
+            "owner": "cli",
+            "formats": ["portable"],
+            "out_dir": "/abs/out",
+            "packages": [{
+                "format": "portable",
+                "path": "/abs/out/clevis-entry-package-demo-0.1.0-portable.tar.gz",
+                "sha256": "abc"
+            }]
+        });
+        let message = package_success_message(&value, "portable");
+        assert!(message.contains("portable"));
+        assert!(message.contains("/abs/out/clevis-entry-package-demo-0.1.0-portable.tar.gz"));
+    }
+
+    #[test]
+    fn package_message_falls_back_to_formats_and_out_dir() {
+        let value = json!({
+            "ok": true,
+            "formats": ["deb"],
+            "out_dir": "/abs/out",
+            "packages": []
+        });
+        let message = package_success_message(&value, "deb");
+        assert_eq!(message, "Built deb in /abs/out");
+
+        let value = json!({"ok": true});
+        assert_eq!(package_success_message(&value, "rpm"), "Built rpm");
+    }
 }

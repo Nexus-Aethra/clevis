@@ -48,3 +48,6 @@ permissions.json
 artifacts/
 *.sock
 *.sock.token
+
+# Launch autostart verification staging
+.clevis-autostart/

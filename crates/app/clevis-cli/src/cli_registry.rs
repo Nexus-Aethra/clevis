@@ -43,6 +43,82 @@ pub(crate) fn launch(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn autostart(args: &[String]) -> Result<(), String> {
+    let usage = "clevis autostart list|enable <entry-id>|disable <entry-id> [--socket PATH]";
+    let Some(action) = args.first().map(String::as_str) else {
+        return Err("autostart requires list, enable or disable".into());
+    };
+    if matches!(action, "--help" | "-h") {
+        println!("{usage}");
+        return Ok(());
+    }
+    let action = match action {
+        "list" => "list",
+        "enable" => "enable",
+        "disable" | "remove" => "disable",
+        other => return Err(format!("unknown autostart action: {other}")),
+    };
+    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut id: Option<String> = None;
+    let mut source: Option<String> = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--socket" => {
+                index += 1;
+                socket = PathBuf::from(args.get(index).ok_or("--socket requires a path")?);
+            }
+            "--source" => {
+                index += 1;
+                source = Some(args.get(index).ok_or("--source requires a value")?.clone());
+            }
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unknown autostart option: {other}"));
+            }
+            value => {
+                if id.is_some() {
+                    return Err("only one entry id may be supplied".into());
+                }
+                id = Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    let response = match action {
+        "list" => {
+            if id.is_some() {
+                return Err("autostart list does not take an entry id".into());
+            }
+            control_raw(&socket, "autostart.list", &json!({}))?
+        }
+        "enable" => {
+            let id = id.ok_or("autostart enable requires <entry-id>")?;
+            let mut payload = json!({ "id": id });
+            if let Some(source) = source {
+                payload["source"] = json!(source);
+            }
+            control_raw(&socket, "autostart.enable", &payload)?
+        }
+        "disable" => {
+            let id = id.ok_or("autostart disable requires <entry-id>")?;
+            control_raw(&socket, "autostart.disable", &json!({ "id": id }))?
+        }
+        _ => return Err("autostart requires list, enable or disable".into()),
+    };
+    match serde_json::from_str::<Value>(&response) {
+        Ok(value) => println!(
+            "{}",
+            serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?
+        ),
+        Err(_) => println!("{response}"),
+    }
+    Ok(())
+}
+
 fn registry_list(args: &[String]) -> Result<(), String> {
     let mut socket = PathBuf::from(".clevis-control.sock");
     let mut owner = String::new();
@@ -175,6 +251,7 @@ fn registry_package(args: &[String]) -> Result<(), String> {
     let mut clevis_binary = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut windows_clevis_binary = None;
     let mut launch_socket: Option<String> = None;
+    let mut autostart_dir: Option<PathBuf> = None;
     let mut name = None;
     let mut version = None;
     let mut release = "1".to_string();
@@ -200,6 +277,12 @@ fn registry_package(args: &[String]) -> Result<(), String> {
             "--out" => {
                 index += 1;
                 out = PathBuf::from(args.get(index).ok_or("--out requires a path")?);
+            }
+            "--autostart-dir" => {
+                index += 1;
+                autostart_dir = Some(PathBuf::from(
+                    args.get(index).ok_or("--autostart-dir requires a path")?,
+                ));
             }
             "--format" => {
                 index += 1;
@@ -259,6 +342,20 @@ fn registry_package(args: &[String]) -> Result<(), String> {
     if !resolved.found {
         return Err("registry entry not found".into());
     }
+    let autostart_dir = match autostart_dir {
+        Some(path) => path,
+        None => {
+            let raw = control_raw(&socket, "autostart.list", &json!({}))?;
+            let value: Value = serde_json::from_str(&raw)
+                .map_err(|error| format!("parse autostart.list response: {error}"))?;
+            let directory = value
+                .get("directory")
+                .and_then(Value::as_str)
+                .filter(|directory| !directory.is_empty())
+                .ok_or("autostart.list response missing directory")?;
+            PathBuf::from(directory)
+        }
+    };
     let options = PackageBuildOptions {
         out_dir: out,
         clevis_binary,
@@ -271,6 +368,7 @@ fn registry_package(args: &[String]) -> Result<(), String> {
         license,
         icon_png,
         windows_clevis_binary,
+        autostart_dir,
     };
     let built = build_packages(&resolved.entry, &formats, &options)?;
     println!(

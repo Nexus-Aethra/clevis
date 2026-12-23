@@ -923,6 +923,7 @@ version = "0.1.0"
 dependencies = [
  "clevis-core",
  "clevis-manifest",
+ "clevis-package",
  "clevis-registry",
  "clevis-rpc",
  "clevis-trust",
@@ -997,6 +998,7 @@ name = "clevis-registry"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

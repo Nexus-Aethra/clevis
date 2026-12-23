@@ -5,6 +5,7 @@ mod graph;
 mod i18n;
 mod input;
 mod interaction;
+mod launch;
 mod model;
 mod render;
 mod screenshot;

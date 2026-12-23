@@ -1,5 +1,5 @@
 use super::*;
-use rpm::{Dependency, FileOptions, Package, PackageBuilder};
+use rpm::{Dependency, FileOptions, Package, PackageBuilder, Scriptlet};
 
 pub(crate) fn build(
     prepared: &PreparedEntry,
@@ -55,10 +55,20 @@ pub(crate) fn build(
         .map_err(|error| format!("rpm add entry: {error}"))?;
     builder
         .with_file_contents(
+            autostart_json(prepared, "rpm-installer")?,
+            FileOptions::new(format!("{}/autostart.json", prepared.install_root))
+                .permissions(0o644),
+        )
+        .map_err(|error| format!("rpm add autostart: {error}"))?;
+    builder
+        .with_file_contents(
             desktop_entry(&prepared.install_root, prepared).into_bytes(),
             FileOptions::new(&prepared.desktop_path).permissions(0o644),
         )
         .map_err(|error| format!("rpm add desktop entry: {error}"))?;
+    builder
+        .post_install_script(Scriptlet::new(post_install_script(prepared)).prog(vec!["/bin/sh"]))
+        .pre_uninstall_script(Scriptlet::new(pre_uninstall_script(prepared)).prog(vec!["/bin/sh"]));
     let package = builder
         .build()
         .map_err(|error| format!("rpm build: {error}"))?;
@@ -79,4 +89,24 @@ pub(crate) fn build(
         return Err("rpm metadata verification failed".to_string());
     }
     finish_package(PackageFormat::Rpm, output, prepared)
+}
+
+pub(crate) fn post_install_script(prepared: &PreparedEntry) -> String {
+    let autostart_dir = desktop::shell_quote(&prepared.autostart_dir);
+    let autostart_file = desktop::shell_quote(&autostart_record_path(prepared));
+    let packaged = desktop::shell_quote(&format!(
+        "{}/autostart.json",
+        prepared.install_root.trim_end_matches('/')
+    ));
+    format!(
+        "#!/bin/sh\nAUTOSTART_DIR={autostart_dir}\nAUTOSTART_FILE={autostart_file}\nif mkdir -p \"$AUTOSTART_DIR\" && chmod 700 \"$AUTOSTART_DIR\" 2>/dev/null; then\n  :\nelse\n  echo \"warning: failed to prepare autostart directory $AUTOSTART_DIR\" >&2\nfi\nif cp -f {packaged} \"$AUTOSTART_FILE\" && chmod 600 \"$AUTOSTART_FILE\"; then\n  :\nelse\n  echo \"warning: failed to register autostart entry $AUTOSTART_FILE\" >&2\nfi\nexit 0\n"
+    )
+}
+
+pub(crate) fn pre_uninstall_script(prepared: &PreparedEntry) -> String {
+    let autostart_dir = desktop::shell_quote(&prepared.autostart_dir);
+    let autostart_file = desktop::shell_quote(&autostart_record_path(prepared));
+    format!(
+        "#!/bin/sh\nAUTOSTART_DIR={autostart_dir}\nAUTOSTART_FILE={autostart_file}\nif [ \"$1\" = \"0\" ]; then\n  rm -f \"$AUTOSTART_FILE\" || true\n  rmdir \"$AUTOSTART_DIR\" 2>/dev/null || true\nfi\nexit 0\n"
+    )
 }

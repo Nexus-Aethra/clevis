@@ -1,4 +1,5 @@
 mod admit;
+mod autostart;
 mod config;
 mod history;
 mod install;
@@ -26,7 +27,7 @@ const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb"];
 
 pub(crate) use admit::*;
 pub(crate) use config::*;
-pub(crate) use launch::launch;
+pub(crate) use launch::{invoke_launch_entry, launch};
 pub(crate) use lifecycle::reload_plugin_record;
 pub(crate) use lifecycle::*;
 pub(crate) use permissions::*;
@@ -70,6 +71,11 @@ pub fn handle(
         "audit.list" => audit_list(system, payload),
         "call" => call(system, payload),
         "launch" => launch(system, actor, payload),
+        "launch.entries" => autostart::launch_entries(system, payload),
+        "launch.package" => autostart::launch_package(system, actor, payload),
+        "autostart.list" => autostart::autostart_list(system, payload),
+        "autostart.enable" => autostart::autostart_enable(system, actor, payload),
+        "autostart.disable" => autostart::autostart_disable(system, actor, payload),
         "migrate.status" => migrate_status(system),
         "trust.verify" => trust_verify(system, payload),
         "backend.list" => to_json(&json!({

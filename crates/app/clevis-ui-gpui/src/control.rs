@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
 pub struct ControlClient {
@@ -50,6 +51,7 @@ impl ControlClient {
         service: &str,
         method: &str,
         payload: Vec<u8>,
+        timeout: Duration,
     ) -> Result<RpcResponse, String> {
         let request = RpcRequest {
             version: RPC_VERSION,
@@ -67,7 +69,7 @@ impl ControlClient {
         let mut stream = UnixStream::connect(&self.socket)
             .map_err(|error| format!("connect {}: {error}", self.socket.display()))?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(timeout))
             .map_err(|error| error.to_string())?;
         stream
             .set_write_timeout(Some(Duration::from_secs(5)))
@@ -100,9 +102,15 @@ impl ControlClient {
         Ok(response)
     }
 
-    fn json_call(&self, service: &str, method: &str, payload: &Value) -> Result<Value, String> {
+    fn json_call(
+        &self,
+        service: &str,
+        method: &str,
+        payload: &Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let bytes = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
-        let response = self.request(service, method, bytes)?;
+        let response = self.request(service, method, bytes, timeout)?;
         if !response.ok {
             return Err(response
                 .error
@@ -114,10 +122,19 @@ impl ControlClient {
     }
 
     pub fn control_json(&self, method: &str, payload: &Value) -> Result<Value, String> {
-        self.json_call("/system/host/control", method, payload)
+        self.control_json_timeout(method, payload, DEFAULT_READ_TIMEOUT)
+    }
+
+    pub fn control_json_timeout(
+        &self,
+        method: &str,
+        payload: &Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.json_call("/system/host/control", method, payload, timeout)
     }
 
     pub fn ui_json(&self, method: &str, payload: &Value) -> Result<Value, String> {
-        self.json_call("/ui/bridge", method, payload)
+        self.json_call("/ui/bridge", method, payload, DEFAULT_READ_TIMEOUT)
     }
 }

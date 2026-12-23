@@ -28,6 +28,7 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     // host's authenticated control socket without a second IPC channel.
     std::env::set_var("CLEVIS_HOST_CONTROL_SOCKET", socket.as_os_str());
     let mut system = HostSystem::start(config)?;
+    system.run_startup_autostart();
 
     if socket.exists() {
         std::fs::remove_file(&socket).map_err(|e| e.to_string())?;
