@@ -11,6 +11,9 @@ pub const SYSTEM_ROOT: &str = "/system";
 pub const COMMON_ROOT: &str = "/common";
 pub const INITIAL_ROOT: &str = "/initial";
 pub const CLOSE_ROOT: &str = "/close";
+pub const GATEWAY_PLUGIN_ID: &str = "clevis-gateway";
+pub const GATEWAY_SERVICE_PATH: &str = "/common/clevis-gateway";
+pub const GATEWAY_INTERFACE_VERSION: u32 = 1;
 
 pub type TaskHandle = u64;
 pub type StreamHandle = u64;
@@ -228,6 +231,110 @@ pub struct InterfaceDescriptor {
     pub methods: BTreeMap<String, u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterfaceTypeField {
+    pub name: String,
+    pub ty: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterfaceTypeDef {
+    pub name: String,
+    pub fields: Vec<InterfaceTypeField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterfaceMethodSpec {
+    pub name: String,
+    pub kind: String,
+    pub input: String,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterfaceCatalogEntry {
+    pub path: String,
+    #[serde(default)]
+    pub logical_path: String,
+    pub version: u32,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub provider: String,
+    pub methods: Vec<InterfaceMethodSpec>,
+    #[serde(default)]
+    pub types: Vec<InterfaceTypeDef>,
+}
+
+/// Builds the interface catalog for a plugin manifest using its effective
+/// mount mapping. Entries stay in the same order as `effective_services`.
+pub fn interface_catalog(
+    manifest: &clevis_manifest::Manifest,
+    mount_override: Option<&str>,
+) -> Vec<InterfaceCatalogEntry> {
+    manifest
+        .effective_services(mount_override)
+        .into_iter()
+        .map(|service| {
+            let description = manifest
+                .provides
+                .iter()
+                .find(|provide| provide.path == service.logical_path)
+                .map(|provide| provide.description.clone())
+                .unwrap_or_default();
+            InterfaceCatalogEntry {
+                path: service.effective_path,
+                logical_path: service.logical_path,
+                version: service.version,
+                description,
+                provider: manifest.plugin.id.clone(),
+                methods: service
+                    .methods
+                    .iter()
+                    .map(|method| InterfaceMethodSpec {
+                        name: method.name.clone(),
+                        kind: method.kind.as_str().to_string(),
+                        input: method.input.clone(),
+                        output: method.output.clone(),
+                    })
+                    .collect(),
+                types: manifest
+                    .types
+                    .iter()
+                    .map(|ty| InterfaceTypeDef {
+                        name: ty.name.clone(),
+                        fields: ty
+                            .fields
+                            .iter()
+                            .map(|field| InterfaceTypeField {
+                                name: field.name.clone(),
+                                ty: field.ty.clone(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayInvokeRequest {
+    pub service: String,
+    pub method: String,
+    pub payload: Vec<u8>,
+    pub timeout_ms: u64,
+    pub version: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayAuditRequest {
+    pub action: String,
+    pub target: String,
+    pub outcome: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReloadRequest {
     pub plugin_id: String,
@@ -259,6 +366,8 @@ pub struct ReloadRequest {
     pub system: bool,
     #[serde(default)]
     pub backend: String,
+    #[serde(default)]
+    pub interfaces: Vec<InterfaceCatalogEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -639,6 +748,49 @@ mod tests {
         assert!(is_lifecycle_namespace("/common/close/plugin-a"));
         assert!(!is_lifecycle_namespace("/initialized"));
         assert!(!is_lifecycle_namespace("/common/storage"));
+    }
+
+    #[test]
+    fn interface_catalog_maps_effective_paths_and_metadata() {
+        let manifest = clevis_manifest::Manifest::parse(
+            "plugin demo 0.2.0\ndescription Demo plugin\nmount /demo\n\nstruct Echo {\n  message: string\n  count: u32\n}\n\nprovide /demo/echo 1 {\n  description Echo interface\n  rpc ping(Echo) -> Echo\n  stream watch(bytes) -> bytes\n}\n",
+        )
+        .unwrap();
+        let catalog = interface_catalog(&manifest, None);
+        assert_eq!(catalog.len(), 1);
+        let entry = &catalog[0];
+        assert_eq!(entry.path, "/demo/echo");
+        assert_eq!(entry.logical_path, "/demo/echo");
+        assert_eq!(entry.version, 1);
+        assert_eq!(entry.description, "Echo interface");
+        assert_eq!(entry.provider, "demo");
+        assert_eq!(entry.methods.len(), 2);
+        assert_eq!(entry.methods[0].name, "ping");
+        assert_eq!(entry.methods[0].kind, "rpc");
+        assert_eq!(entry.methods[0].input, "Echo");
+        assert_eq!(entry.methods[0].output, "Echo");
+        assert_eq!(entry.methods[1].kind, "stream");
+        assert_eq!(entry.types.len(), 1);
+        assert_eq!(entry.types[0].name, "Echo");
+        assert_eq!(entry.types[0].fields.len(), 2);
+        assert_eq!(entry.types[0].fields[0].name, "message");
+        assert_eq!(entry.types[0].fields[0].ty, "string");
+        assert_eq!(entry.types[0].fields[1].name, "count");
+        assert_eq!(entry.types[0].fields[1].ty, "u32");
+
+        let remounted = interface_catalog(&manifest, Some("/mnt/demo"));
+        assert_eq!(remounted[0].path, "/mnt/demo/echo");
+        assert_eq!(remounted[0].logical_path, "/demo/echo");
+        assert_eq!(remounted[0].provider, "demo");
+    }
+
+    #[test]
+    fn reload_request_defaults_interfaces_to_empty() {
+        let legacy = r#"{"plugin_id":"demo","services":["/demo"],"library_path":"/tmp/libdemo.so","config":[]}"#;
+        let request: ReloadRequest = serde_json::from_str(legacy).unwrap();
+        assert!(request.interfaces.is_empty());
+        assert_eq!(request.plugin_id, "demo");
+        assert_eq!(request.services, vec!["/demo"]);
     }
 
     #[test]

@@ -6,14 +6,15 @@ crates 按依赖方向分为三层，避免一维平铺：
 crates/
   foundation/             # 稳定契约、协议与纯工具，不依赖运行时
     clevis-abi/           # C ABI v6、PluginDescriptor、HostApi/PluginApi、错误码
-    clevis-rpc/           # RPC 帧、控制信封、控制面请求/响应、快照与权限类型
+    clevis-rpc/           # RPC 帧、控制信封、控制面请求/响应、快照与权限类型、InterfaceCatalogEntry/Gateway* 类型与 interface_catalog
     clevis-manifest/      # .clevis DSL（plugin.clevis / bundle.clevis）解析、结构校验、bundle 解析校验、effective 路由计算、interface hash
     clevis-codegen/       # IDL IR JSON、Rust/C/TypeScript/Python/Go 生成器与 SDK 校验
     clevis-trust/         # SHA-256、Ed25519 密钥/签名、permissive/strict 信任策略
     clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 settings surface 可选 category、list_item.depth/icon、graph 依赖图）、校验、快照排序、桥 API 消息
   runtime/                # 运行时实现、插件 SDK 与构建后端
     clevis-core/          # lib.rs（公共类型/错误）、runtime.rs（generation/路由/热重载/async/stream/事件/共享内存）
-                          # loader.rs（dlopen/descriptor 校验/实例池）、host_api/（HostApi v8 回调，含 caller_id/caller_mount）
+                          # loader.rs（dlopen/descriptor 校验/实例池）、host_api/（HostApi v9 回调，含 caller_id/caller_mount 与 gateway 回调）
+                          # runtime/gateway.rs（受控网关目标授权与超时调用）、host_api/gateway.rs（interfaces_list/gateway_invoke/gateway_audit）
                           # events.rs、regions.rs、tasks.rs、backend.rs（能力 token 与后端矩阵）
     clevis-plugin-sdk/    # Plugin trait、HostContext、export_plugin! 宏
     clevis-build/         # BuildBackend trait、Cargo/npm/Git/Local 后端、provenance、不可变发布
@@ -31,12 +32,14 @@ plugins/
     plugin-a/             # /demo/a 业务插件
     plugin-b/             # /demo/b 依赖插件
     storage-demo/         # /demo/storage-demo 使用 /common/storage + initial/close 生命周期示例
+    gateway-client/       # /demo/gateway-client 网关 e2e 普通调用方与 typed/echo/slow/cancelled 目标
   sys/                    # 系统插件（/system/* 命名空间，plugin_dir/sys 为可信系统源目录）
     cli-control/          # /system/cli/* 控制面兼容插件
     nexusdb/              # /system/nexusdb SQL + KV 存储插件，store/{control,kv,records,schema,audit,applied,tests}.rs
   common/                 # 共享服务（/common/* 命名空间，plugin_dir/common 同样为可信系统源目录）
     storage/              # /common/storage 路径映射存储抽象，bootstrap 授权调用 /system/nexusdb/record
     registry/             # /common/registry 命名空间隔离注册表（owner 写入隔离、launch intent resolve、经 storage 持久化）
+    clevis-gateway/       # /common/clevis-gateway 受控网关（discover/describe/invoke、真实调用方权限与审计、JSON↔bincode/schema）
   ui/                     # UI 插件（/ui/* 命名空间）
     ui-bridge/            # /ui/bridge UI 组合中继：发布、订阅游标、动作回调、所有权/角色校验
     ui-demo/              # /ui/ui-demo UI 贡献者示例与 ui_action 回调
@@ -58,3 +61,5 @@ plugins/
 - `clevis-core/src/host_api/caller.rs`：HostApi v7/v8 `caller_id` 调用方身份作用域（同步/异步/流式与嵌套调用栈）与 `caller_mount` 调用方生效挂载路径。
 - `clevis-core/src/runtime/retire.rs`：卸载/重载/回滚退役流程；活跃调用排空后在独立线程向 `/common/close/<plugin_id>::close` 发送优雅关闭信号并受 `drain_timeout_ms` 限制，超时保留 `resident_retired`。
 - `plugins/common/storage` 与 `doc/common-storage.md`：`/common` 共享命名空间、path→namespace 无碰撞映射、`initial`/`close` 生命周期接口与 storage-demo 示例。
+- `clevis-core/src/runtime/gateway.rs` 与 `host_api/gateway.rs`：受控网关 `/common/clevis-gateway` 的宿主侧实现——真实调用方 grant 与 manifest import 校验、目标 `runtime.allows`（含 `/system/**` 系统边界）、禁止调用自身、独立线程超时调用与真实 caller 身份作用域；HostApi v9 的 `interfaces_list` / `gateway_invoke` / `gateway_audit` 回调及强制 actor 审计。
+- `plugins/common/clevis-gateway` 与 `plugins/example/gateway-client`：受控网关插件（`discover`/`describe`/`invoke`、JSON↔bincode/schema、审计）与普通 e2e 调用方/echo 目标，契约见 `doc/clevis-gateway.md`。

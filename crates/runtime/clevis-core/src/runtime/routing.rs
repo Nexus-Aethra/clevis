@@ -17,7 +17,66 @@ pub(super) fn normalize_spec(mut spec: PluginSpec) -> PluginSpec {
     if spec.logical_services.is_empty() {
         spec.logical_services = spec.services.clone();
     }
+    spec.interfaces = map_interface_paths(spec.interfaces, &spec.services, &spec.logical_services);
     spec
+}
+
+/// Rebinds interface catalog entries to the current effective service paths.
+/// An entry whose logical path matches `logical_services[i]` takes
+/// `services[i]`; unmatched entries keep their existing path.
+pub(super) fn map_interface_paths(
+    interfaces: Vec<InterfaceCatalogEntry>,
+    services: &[String],
+    logical_services: &[String],
+) -> Vec<InterfaceCatalogEntry> {
+    interfaces
+        .into_iter()
+        .map(|mut entry| {
+            let logical = if entry.logical_path.is_empty() {
+                entry.path.as_str()
+            } else {
+                entry.logical_path.as_str()
+            };
+            if let Some(index) = logical_services.iter().position(|path| path == logical) {
+                if let Some(effective) = services.get(index) {
+                    entry.path = effective.clone();
+                }
+            }
+            entry
+        })
+        .collect()
+}
+
+/// Effective routes with an accepting provider, joined with the provider's
+/// interface catalog entry. Logical-only alias routes are deliberately skipped.
+pub(super) fn active_interface_entries(snapshot: &RegistrySnapshot) -> Vec<InterfaceCatalogEntry> {
+    let mut entries = Vec::new();
+    for (path, targets) in &snapshot.routes {
+        let Some(target) = targets
+            .iter()
+            .find(|target| target.generation.state() == GenerationState::Accepting)
+        else {
+            continue;
+        };
+        let interfaces = target.generation.interfaces();
+        let Some(entry) = interfaces.iter().find(|entry| {
+            entry.logical_path == target.logical_path
+                || (entry.logical_path.is_empty() && entry.path == *path)
+        }) else {
+            continue;
+        };
+        let mut entry = entry.clone();
+        entry.path = path.clone();
+        entry.logical_path = target.logical_path.clone();
+        entry.provider = target.generation.plugin_id.clone();
+        entries.push(entry);
+    }
+    entries.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.provider.cmp(&right.provider))
+    });
+    entries
 }
 
 pub(super) fn normalized_logical_services(spec: &PluginSpec) -> Vec<String> {
@@ -348,6 +407,101 @@ pub(super) fn state_full_key(plugin_id: &str, key: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_spec_remaps_interface_paths_for_current_services() {
+        let mut spec = PluginSpec::new("demo", vec!["/mnt/demo/echo".into()]);
+        spec.logical_services = vec!["/demo/echo".into()];
+        spec.interfaces = vec![InterfaceCatalogEntry {
+            path: "/demo/echo".into(),
+            logical_path: "/demo/echo".into(),
+            version: 1,
+            description: "Echo".into(),
+            provider: "demo".into(),
+            methods: Vec::new(),
+            types: Vec::new(),
+        }];
+        let spec = normalize_spec(spec);
+        assert_eq!(spec.interfaces[0].path, "/mnt/demo/echo");
+        assert_eq!(spec.interfaces[0].logical_path, "/demo/echo");
+
+        let unknown = map_interface_paths(
+            vec![InterfaceCatalogEntry {
+                path: "/keep/me".into(),
+                logical_path: "/missing".into(),
+                version: 1,
+                description: String::new(),
+                provider: "demo".into(),
+                methods: Vec::new(),
+                types: Vec::new(),
+            }],
+            &["/mnt/demo/echo".into()],
+            &["/demo/echo".into()],
+        );
+        assert_eq!(unknown[0].path, "/keep/me");
+    }
+
+    #[test]
+    fn active_interfaces_use_effective_routes_and_selected_provider() {
+        let mut snapshot = RegistrySnapshot::default();
+        let generation = Arc::new(Generation::test_stub(
+            1,
+            "plugin-a",
+            vec!["/mnt/a".into(), "/mnt/a/extra".into()],
+            vec!["/demo/a".into(), "/demo/a/extra".into()],
+            vec![
+                InterfaceCatalogEntry {
+                    path: "/mnt/a".into(),
+                    logical_path: "/demo/a".into(),
+                    version: 2,
+                    description: "A".into(),
+                    provider: "plugin-a".into(),
+                    methods: vec![clevis_rpc::InterfaceMethodSpec {
+                        name: "ping".into(),
+                        kind: "rpc".into(),
+                        input: "bytes".into(),
+                        output: "bytes".into(),
+                    }],
+                    types: Vec::new(),
+                },
+                InterfaceCatalogEntry {
+                    path: "/mnt/a/extra".into(),
+                    logical_path: "/demo/a/extra".into(),
+                    version: 1,
+                    description: "Extra".into(),
+                    provider: "plugin-a".into(),
+                    methods: Vec::new(),
+                    types: Vec::new(),
+                },
+            ],
+        ));
+        insert_route(
+            &mut snapshot.routes,
+            "/mnt/a",
+            RouteTarget {
+                generation: generation.clone(),
+                logical_path: "/demo/a".into(),
+            },
+        )
+        .unwrap();
+        insert_route(
+            &mut snapshot.logical_routes,
+            "/demo/a",
+            RouteTarget {
+                generation,
+                logical_path: "/demo/a".into(),
+            },
+        )
+        .unwrap();
+        let entries = active_interface_entries(&snapshot);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "/mnt/a");
+        assert_eq!(entries[0].logical_path, "/demo/a");
+        assert_eq!(entries[0].provider, "plugin-a");
+        assert_eq!(entries[0].version, 2);
+        assert_eq!(entries[0].description, "A");
+        assert_eq!(entries[0].methods.len(), 1);
+    }
 
     #[test]
     fn common_namespace_is_reserved_for_system_plugins_except_own_lifecycle() {

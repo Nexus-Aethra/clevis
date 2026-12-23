@@ -1,4 +1,4 @@
-use clevis_rpc::{decode_typed, encode_typed, ReloadRequest};
+use clevis_rpc::{decode_typed, encode_typed, interface_catalog, ReloadRequest};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -122,6 +122,7 @@ pub fn state_demo(args: &[String]) -> Result<(), String> {
                 services,
                 logical_services,
                 imports: Some(imports),
+                interfaces: interface_catalog(&manifest, record.mount.as_deref()),
                 library_path: a_v2.to_string_lossy().into_owned(),
                 config: Vec::new(),
                 version: manifest.plugin.version.clone(),

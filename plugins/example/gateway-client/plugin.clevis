@@ -1,0 +1,37 @@
+plugin gateway-client 0.1.0
+description Ordinary gateway e2e client and JSON/typed echo target
+mount /demo/gateway-client
+state 1
+concurrency 2
+backend native
+build cargo
+artifact libclevis_plugin_gateway_client.so
+
+struct EchoRequest {
+  name: string
+  count: u32
+  tags: list<string>
+  note: option<string>
+}
+
+struct EchoResponse {
+  name: string
+  count: u32
+  tags: list<string>
+  note: option<string>
+}
+
+import /common/clevis-gateway 1 optional {
+  description Optional controlled Clevis gateway imported by the gateway e2e caller
+  rpc discover(bytes) -> bytes
+  rpc describe(bytes) -> bytes
+  rpc invoke(bytes) -> bytes
+}
+
+provide /demo/gateway-client 1 {
+  description Ordinary gateway e2e echo target with typed and slow/cancel methods
+  rpc echo(bytes) -> bytes
+  rpc typed_echo(EchoRequest) -> EchoResponse
+  rpc slow(bytes) -> bytes
+  rpc cancelled(bytes) -> bytes
+}

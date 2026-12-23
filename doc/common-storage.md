@@ -2,7 +2,7 @@
 
 - 状态：已实现
 - 日期：2026-12-22
-- 关联：`doc/rpc-v1.md`、`doc/storage-plugin.md`、`doc/ui-bridge.md`
+- 关联：`doc/rpc-v1.md`、`doc/storage-plugin.md`、`doc/ui-bridge.md`、`doc/clevis-gateway.md`
 
 ## 1. /common 路径组
 
@@ -14,6 +14,8 @@
 - 受信任插件（例如 `storage`）仍通过显式 bootstrap 授权访问 `/system/nexusdb/record`，调用方不直接接触 DB 与表名。
 
 `plugins/common/storage`（crate `clevis-common-storage`，产物 `libclevis_common_storage.so`）挂载并提供 `/common/storage`；`plugins/example/storage-demo` 演示普通插件如何通过它持久化数据。
+
+`plugins/common/clevis-gateway`（crate `clevis-common-gateway`，产物 `libclevis_common_gateway.so`）挂载并提供 `/common/clevis-gateway` v1，作为受信任系统插件提供 `discover / describe / invoke` 三个一元 `rpc(bytes) -> bytes` JSON 方法（受控接口发现与真实调用方 grant/import/系统边界校验的一元转发，附带 `gateway.*` 审计与 JSON↔bincode/schema 转换）。它同样属于 `plugins/common/**` 宿主受管系统来源，普通插件需显式/scope 继承 grant 且在 manifest 中 `import /common/clevis-gateway` 后才能调用。契约、权限模型与验收见 `doc/clevis-gateway.md`。
 
 ## 2. /common/storage
 

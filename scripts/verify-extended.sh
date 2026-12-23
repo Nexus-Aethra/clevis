@@ -20,13 +20,15 @@ fi
 
 EXT="$ROOT/.clevis-ext"
 rm -rf "$EXT"
-mkdir -p "$EXT/plugins/sys/nexusdb" "$EXT/plugins/sys/cli-control" "$EXT/plugins/example/plugin-a" "$EXT/plugins/example/plugin-b" "$EXT/data" "$EXT/keys"
+mkdir -p "$EXT/plugins/sys/nexusdb" "$EXT/plugins/sys/cli-control" "$EXT/plugins/common/clevis-gateway" "$EXT/plugins/example/plugin-a" "$EXT/plugins/example/plugin-b" "$EXT/data" "$EXT/keys"
 
 # Reuse demo packaging of system + user plugins.
 cp plugins/sys/nexusdb/plugin.clevis "$EXT/plugins/sys/nexusdb/"
 ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/sys/nexusdb/"
 cp plugins/sys/cli-control/plugin.clevis "$EXT/plugins/sys/cli-control/"
 ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/sys/cli-control/"
+cp plugins/common/clevis-gateway/plugin.clevis "$EXT/plugins/common/clevis-gateway/"
+ln -sf "$ROOT/target/release/libclevis_common_gateway.so" "$EXT/plugins/common/clevis-gateway/"
 cp plugins/example/plugin-a/plugin.clevis "$EXT/plugins/example/plugin-a/"
 cp plugins/example/plugin-b/plugin.clevis "$EXT/plugins/example/plugin-b/"
 

@@ -1,4 +1,4 @@
-use clevis_rpc::RpcError;
+use clevis_rpc::{InterfaceCatalogEntry, RpcError};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use thiserror::Error;
@@ -107,6 +107,8 @@ pub struct PluginSpec {
     /// Manifest-declared `import` paths this plugin may call. Calls outside
     /// this set are rejected by the runtime.
     pub imports: Vec<String>,
+    /// Interface catalog entries provided by this plugin, with effective paths.
+    pub interfaces: Vec<InterfaceCatalogEntry>,
     pub declared_mount: Option<String>,
     pub mount: Option<String>,
     pub interface_hash: u64,
@@ -134,6 +136,7 @@ impl PluginSpec {
             services,
             logical_services,
             imports: Vec::new(),
+            interfaces: Vec::new(),
             declared_mount: None,
             mount: None,
             interface_hash: 0,

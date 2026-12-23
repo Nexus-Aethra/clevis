@@ -27,6 +27,7 @@ pub(super) fn finalize_artifact(
             .iter()
             .map(|import| import.path.clone())
             .collect(),
+        interfaces: Vec::new(),
         declared_mount: manifest.plugin.mount.clone(),
         mount: manifest.plugin.mount.clone(),
         interface_hash: manifest.interface_hash(),
