@@ -1,8 +1,9 @@
 use arc_swap::ArcSwap;
 use clevis_manifest::{is_path_within, normalize_path};
 use clevis_rpc::{
-    GenerationInfo, PermissionStore, ReloadReport, ReloadRequest, RpcRequest, RpcResponse,
-    RuntimeStatus, StreamHandle, StreamInfo, TaskHandle, UnloadReport, RPC_VERSION,
+    GenerationInfo, InterfaceCatalogEntry, PermissionStore, ReloadReport, ReloadRequest, RpcError,
+    RpcRequest, RpcResponse, RuntimeStatus, StreamHandle, StreamInfo, TaskHandle, UnloadReport,
+    RPC_VERSION,
 };
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -112,6 +113,7 @@ pub struct Generation {
     pub capability_token: CapabilityToken,
     pub logical_services: Vec<String>,
     pub imports: Vec<String>,
+    interfaces: RwLock<Vec<InterfaceCatalogEntry>>,
     config: Vec<u8>,
     services: RwLock<Vec<String>>,
     mount: RwLock<Option<String>>,
@@ -160,6 +162,7 @@ impl Generation {
             capability_token,
             logical_services: normalized_logical_services(spec),
             imports: spec.imports.clone(),
+            interfaces: RwLock::new(spec.interfaces.clone()),
             config,
             services: RwLock::new(spec.services.clone()),
             mount: RwLock::new(spec.mount.clone()),
@@ -195,6 +198,25 @@ impl Generation {
             .read()
             .map(|guard| guard.clone())
             .unwrap_or_default()
+    }
+
+    pub fn interfaces(&self) -> Vec<InterfaceCatalogEntry> {
+        self.interfaces
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_interfaces(
+        &self,
+        interfaces: Vec<InterfaceCatalogEntry>,
+    ) -> Result<(), CoreError> {
+        *self
+            .interfaces
+            .write()
+            .map_err(|_| CoreError::Poisoned("generation interfaces lock poisoned".into()))? =
+            interfaces;
+        Ok(())
     }
 
     pub fn mount(&self) -> Option<String> {
@@ -375,6 +397,50 @@ impl Generation {
     }
 }
 
+#[cfg(test)]
+impl Generation {
+    pub(super) fn test_stub(
+        id: u64,
+        plugin_id: &str,
+        services: Vec<String>,
+        logical_services: Vec<String>,
+        interfaces: Vec<InterfaceCatalogEntry>,
+    ) -> Self {
+        let authority = CapabilityAuthority::new();
+        let capability_token =
+            authority.issue(plugin_id, id, BackendKind::Native, 0, DEFAULT_TOKEN_TTL_MS);
+        Self {
+            id,
+            plugin_id: plugin_id.to_string(),
+            version: "test".into(),
+            artifact_path: PathBuf::new(),
+            artifact_hash: String::new(),
+            interface_hash: 0,
+            state_schema: 1,
+            priority: 0,
+            declared_mount: None,
+            system: false,
+            backend: BackendKind::Native,
+            capabilities: 0,
+            capability_token,
+            logical_services,
+            imports: Vec::new(),
+            interfaces: RwLock::new(interfaces),
+            config: Vec::new(),
+            services: RwLock::new(services),
+            mount: RwLock::new(None),
+            state: AtomicU8::new(GenerationState::Accepting as u8),
+            active_calls: AtomicUsize::new(0),
+            close_notified: AtomicBool::new(false),
+            pool: GenerationPool {
+                idle: Mutex::new(Vec::new()),
+                available: Condvar::new(),
+            },
+            library: Mutex::new(None),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct RouteTarget {
     generation: Arc<Generation>,
@@ -442,6 +508,7 @@ pub struct Runtime {
 }
 
 mod events;
+mod gateway;
 mod invoke;
 mod lifecycle;
 

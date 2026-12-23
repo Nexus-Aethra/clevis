@@ -66,6 +66,7 @@ pub struct HostContext {
 mod caller;
 mod context;
 mod events;
+mod gateway;
 mod invoke;
 mod macros;
 mod permissions;

@@ -58,7 +58,10 @@ pub(crate) fn call(system: &HostSystem, payload: &[u8]) -> Result<Vec<u8>, Strin
                 payload: bytes,
             },
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| {
+            let rpc_error = clevis_core::rpc_error_from_core(&error);
+            format!("{}: {}", rpc_error.code, rpc_error.message)
+        })?;
     if !response.ok {
         let error = response
             .error

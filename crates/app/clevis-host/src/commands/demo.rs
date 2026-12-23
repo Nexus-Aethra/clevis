@@ -91,6 +91,7 @@ fn plugin_spec(manifest: &Manifest) -> PluginSpec {
             .iter()
             .map(|import| import.path.clone())
             .collect(),
+        interfaces: clevis_rpc::interface_catalog(manifest, None),
         declared_mount: manifest.plugin.mount.clone(),
         mount: manifest.plugin.mount.clone(),
         interface_hash: manifest.interface_hash(),
@@ -112,6 +113,7 @@ fn reload_request(manifest: &Manifest, library_path: String, config: Vec<u8>) ->
         services: spec.services,
         logical_services: spec.logical_services,
         imports: Some(spec.imports),
+        interfaces: spec.interfaces,
         library_path,
         config,
         version: spec.version,

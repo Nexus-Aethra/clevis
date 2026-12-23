@@ -34,6 +34,7 @@ pub(crate) fn build_plugin_spec(
             .iter()
             .map(|import| import.path.clone())
             .collect(),
+        interfaces: clevis_rpc::interface_catalog(manifest, mount_override),
         declared_mount: manifest.plugin.mount.clone(),
         mount,
         interface_hash: manifest.interface_hash(),

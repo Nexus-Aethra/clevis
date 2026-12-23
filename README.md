@@ -41,7 +41,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Kernel capability | Status | Notes |
 | --- | --- | --- |
 | NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL / RTLD_NOW`; descriptor + ABI validation; multi-instance generation pool |
-| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v8 with `caller_id` identity and `caller_mount` effective mount |
+| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v9 with `caller_id` identity, `caller_mount` effective mount and gateway callbacks `interfaces_list` / `gateway_invoke` / `gateway_audit` |
 | Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
 | Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
 | Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
@@ -51,6 +51,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags; optional `close` block receives a graceful shutdown signal with a bounded wait before retirement |
 | Shared services & storage abstraction | ✅ | Protected `/common/**` namespace and host-managed `plugins/common`; `/common/storage` maps request path to a collision-free DB namespace, hiding DB/tables from callers while storage uses bootstrap permission on `/system/nexusdb/record` |
 | Shared registry | ✅ | `/common/registry` enforces owner-namespace writes, resolves launch intents by stable id, persists via `/common/storage`, migrates v1 entries, and stores explicit localized text, PNG icons and desktop package metadata |
+| Controlled gateway | ✅ | Trusted provider `/common/clevis-gateway` v1 exposes `discover/describe/invoke` (JSON↔bincode/schema); checks real-caller grants + manifest import + `/system/**` system boundary, executes targets as the real caller, audits `gateway.*` actions, HostApi v9 |
 | Desktop entry packaging | ✅ | `clevis registry package` builds DEB, pure-Rust RPM, Windows NSIS and portable packages; portable/NSIS installers let users choose a folder and create localized desktop shortcuts, while `clevis launch` resolves and invokes the registered target |
 | Lifecycle interfaces | ✅ | Top-level `initial { ... }` exposes plugin-defined initialization at `/common/initial/<plugin_id>` for external calls; `close { ... }` exposes `/common/close/<plugin_id>` called gracefully before unload/reload/rollback retirement |
 | Permission storage | ✅ | SQL `grants` explicit grants + `scope_policies` defaults; effective = direct + inherited; Runtime uses `ArcSwap` explicit/inherited stores |
@@ -104,12 +105,14 @@ plugins/
     plugin-a/                        /demo/a (v1 / v2 feature core demo plugin)
     plugin-b/                        /demo/b (dependency demo plugin)
     storage-demo/                    /demo/storage-demo (persists via /common/storage, exercises initial/close hooks)
+    gateway-client/                  /demo/gateway-client (ordinary gateway e2e caller and typed/echo/slow/cancelled target)
   sys/
     cli-control/                     /system/cli/* legacy control-plane plugin
     nexusdb/                         /system/nexusdb (SQL + KV hybrid store)
   common/
     storage/                         /common/storage (path-mapped shared storage using /system/nexusdb/record)
     registry/                        /common/registry (owner-namespaced shared registry)
+    clevis-gateway/                  /common/clevis-gateway (controlled interface discovery and real-caller checked invoke gateway)
   ui/
     ui-bridge/                       /ui/bridge (UI composition relay)
     ui-demo/                         /ui/ui-demo (demo UI contributor)
@@ -132,10 +135,10 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          lock-free hot path reads
   ├─ Lease.active_calls                  protects in-flight calls
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor validation + HostApi v8
+  └─ NativeLoader                        dlopen + descriptor validation + HostApi v9
         │
         ▼
-Plugin .so ── /demo/a · /demo/b · /common/storage · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
+Plugin .so ── /demo/a · /demo/b · /common/storage · /common/clevis-gateway · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
 ~~~
 
 ---
@@ -252,8 +255,10 @@ export_plugin!(PluginA, "plugin-a", "0.1.0");
 | `plugin_mounts` | Read apply-managed mount overrides for control snapshots |
 | `event_publish / event_subscribe / event_poll / event_unsubscribe` | Host event bus with topic-pattern permissions |
 | `shm_create / shm_map / shm_unmap` | Host-owned mmap shared regions bound to generation lifetime |
+| `caller_id / caller_mount` | HostApi v7/v8 caller identity and effective mount path |
+| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v9 controlled-gateway callbacks: active interface catalog, real-caller-authorized unary forwarding and forced-actor audit |
 
-Protocol validation rejects requests whose version does not match `RPC_VERSION`; `RpcRequest`, control envelopes and descriptor fields carry explicit versions.
+Protocol validation rejects requests whose version does not match `RPC_VERSION`; `RpcRequest`, control envelopes and descriptor fields carry explicit versions. `export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. HostApi v9 appends three gateway callbacks at the tail while `ABI_VERSION` stays 6; older plugins with `api_max = 8` are rejected by the loader and must be rebuilt with the new SDK (see `doc/clevis-gateway.md`).
 
 ---
 
@@ -379,6 +384,7 @@ db_shards 1
 - `trust_class` is explicit (`ordinary`/`system`) and persisted in `plugins`; it is never inferred from a declaration or mount path. Host-managed packages under `<plugin_dir>/system/**` are system sources; other system plugins must be admitted with a verified signature;
 - `clevis plugin admit <id> --mount /system/<path>` is an authenticated admin operation: it revalidates manifest/hash/signature, reloads with `system=true`, persists `trust_class`, writes snapshot/audit; plugins have no host callback for admission or remount;
 - Ordinary plugins can never mount under `/system`, never receive `/system/**` grants, and the runtime rejects any `/system/**` call by an ordinary identity even if a malformed grant exists; `/` grants and wildcards are rejected;
+- Controlled gateway `/common/clevis-gateway` (`plugins/common/clevis-gateway`, v1) exposes `discover/describe/invoke`: the real caller needs an explicit or scope-inherited grant on the gateway and, for plugin identities, a manifest `import` covering it; `invoke` checks targets with `runtime.allows` for the real caller (including the `/system/**` system boundary, so ordinary plugins still cannot call system services even with a malformed grant), forbids self-invocation, and runs targets with the real caller's `caller_id`/`caller_mount`; `gateway.discover/describe/invoke` audit events are written with a host-forced actor, see `doc/clevis-gateway.md`;
 - Online `clevis grant / revoke` normalizes paths, updates runtime explicit grants (`ArcSwap`) immediately, reports `effective` after ancestor inheritance, and persists explicit grants (system explicit grants are only kept for system callers);
 - Snapshot output includes `trust_class`, direct `grants`, `inherited_grants`, `effective_grants`, and `scope_policies`; snapshot restore never rewinds system plugins/trust and rejects tampered system artifacts on restart. TUI reads effective authorization through the authenticated control socket.
 
@@ -503,13 +509,14 @@ cargo build --release --workspace
 ./scripts/verify-permissions.sh
 ./scripts/verify-storage.sh    # /common/storage path mapping, initial/close lifecycle
 ./scripts/verify-registry.sh   # /common/registry v2, localization, v1 migration and persistence
+./scripts/verify-gateway.sh    # /common/clevis-gateway trust/permissions, JSON↔bincode/schema and audit
 ./scripts/verify-package.sh    # launch, desktop entries, DEB/RPM/NSIS/portable packaging
 ./scripts/verify-ui.sh     # UI bridge protocol, callbacks and composition
 ./scripts/verify-ui-conflicts.sh # bridge mount preflight and MOUNT_CONFLICT rejection
 ./scripts/demo-ui.sh       # host + grants + GPUI renderer window
 ~~~
 
-The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed. `verify-registry.sh` covers `/common/registry` owner-namespace write isolation, privileged overrides, launch id conflicts/resolution and restart persistence. `verify-storage.sh` covers the protected `/common` shared namespace, storage system trust and DB grant, path-to-namespace mapping with caller isolation, external `initial` calls and `close` persistence before reload/unload. `verify-ui.sh` covers `ui-bridge` contributor ownership, role separation, action callbacks (including `text_input` submit/change/error validation), multi-contributor composition, validation and unload cleanup; `scripts/e2e-ui-input.sh` (Xvfb/X11) verifies text-input rendering, keyboard/backspace/CJK input, Enter submit and `type_text` in a real GPUI window; see `doc/ui-bridge.md`:
+The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed. `verify-registry.sh` covers `/common/registry` owner-namespace write isolation, privileged overrides, launch id conflicts/resolution and restart persistence. `verify-storage.sh` covers the protected `/common` shared namespace, storage system trust and DB grant, path-to-namespace mapping with caller isolation, external `initial` calls and `close` persistence before reload/unload. `verify-gateway.sh` covers `/common/clevis-gateway` trust classification, denial without grant/import, `discover/describe` with `input_schema`/query filtering, ungranted target and system-boundary denial, typed/optional/bytes calls, real caller/mount propagation, non-leaking argument errors, `NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`, large-payload audit redaction, scope-inherited grants and `gateway.*` audit queries. `verify-ui.sh` covers `ui-bridge` contributor ownership, role separation, action callbacks (including `text_input` submit/change/error validation), multi-contributor composition, validation and unload cleanup; `scripts/e2e-ui-input.sh` (Xvfb/X11) verifies text-input rendering, keyboard/backspace/CJK input, Enter submit and `type_text` in a real GPUI window; see `doc/ui-bridge.md`:
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -525,6 +532,7 @@ clevis-host serve --config .clevis/clevis.conf
 | Default system mount | Services include `/system/nexusdb/*` after startup; staging `plugins/common/storage` adds `/common/storage` |
 | Shared storage & lifecycle | `./scripts/verify-storage.sh` passes: transparent path→namespace mapping, cross-path rejection, external `/common/initial/storage-demo` call, and close hook persistence before reload/disable |
 | Shared registry | `./scripts/verify-registry.sh` passes: owner isolation, privileged overrides, localized metadata, automatic v1→v2 migration, launch conflict/resolution and restart persistence |
+| Controlled gateway | `./scripts/verify-gateway.sh` ran and passed this round: `/common/clevis-gateway` trust classification, grant/import and system-boundary denials, `discover/describe` (including `input_schema`), typed/optional/bytes calls, real caller and mount propagation, error paths, large-payload audit redaction and scope-inherited grants all behave as documented |
 | Desktop packaging | `./scripts/verify-package.sh` passes: registry launch, localized `.desktop`, DEB/RPM/NSIS/portable builds, self-selected install folder, desktop icon creation and installed launcher execution |
 | Config & env vars | literal / `$VAR` / `${VAR}` all resolve; missing env var fails startup |
 | Shard lock | Reopening a data dir with another shard count reports `shard count mismatch` |
@@ -553,13 +561,15 @@ clevis-host serve --config .clevis/clevis.conf
 | [crates/app](crates/app) | `clevis-host`, `clevis-cli` (including TUI), `clevis-ui-gpui` (GPUI renderer library) |
 | [plugins/sys/nexusdb](plugins/sys/nexusdb) | SQL + KV system storage plugin |
 | [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` control-plane plugin |
-| [plugins/example/plugin-a](plugins/example/plugin-a), [plugins/example/plugin-b](plugins/example/plugin-b), [plugins/example/storage-demo](plugins/example/storage-demo) | Demo and test plugins |
+| [plugins/example/plugin-a](plugins/example/plugin-a), [plugins/example/plugin-b](plugins/example/plugin-b), [plugins/example/storage-demo](plugins/example/storage-demo), [plugins/example/gateway-client](plugins/example/gateway-client) | Demo and test plugins (including the ordinary gateway e2e caller and echo target) |
 | [plugins/common/storage](plugins/common/storage) | `/common/storage` shared storage abstraction (path mapping, bootstrap NexusDB record access) |
 | [plugins/common/registry](plugins/common/registry) | `/common/registry` shared registry (owner namespaces, launch intent resolution, storage persistence) |
+| [plugins/common/clevis-gateway](plugins/common/clevis-gateway) | `/common/clevis-gateway` controlled gateway (discover/describe/invoke, real-caller grant/import/system boundary, audit, JSON↔bincode/schema) |
 | [plugins/ui/ui-bridge](plugins/ui/ui-bridge), [plugins/ui/ui-demo](plugins/ui/ui-demo), [plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI composition bridge, demo contributor and optional embedded renderer plugin |
-| [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh), [scripts/verify-storage.sh](scripts/verify-storage.sh), [scripts/verify-registry.sh](scripts/verify-registry.sh), [scripts/verify-package.sh](scripts/verify-package.sh), [scripts/verify-ui.sh](scripts/verify-ui.sh), [scripts/e2e-ui-input.sh](scripts/e2e-ui-input.sh), [scripts/verify-ui-conflicts.sh](scripts/verify-ui-conflicts.sh), [scripts/demo-ui.sh](scripts/demo-ui.sh) | Core, extended, permission, shared-storage and UI end-to-end verification/demo |
+| [scripts/demo.sh](scripts/demo.sh), [scripts/verify-extended.sh](scripts/verify-extended.sh), [scripts/verify-permissions.sh](scripts/verify-permissions.sh), [scripts/verify-storage.sh](scripts/verify-storage.sh), [scripts/verify-registry.sh](scripts/verify-registry.sh), [scripts/verify-package.sh](scripts/verify-package.sh), [scripts/verify-gateway.sh](scripts/verify-gateway.sh), [scripts/verify-ui.sh](scripts/verify-ui.sh), [scripts/e2e-ui-input.sh](scripts/e2e-ui-input.sh), [scripts/verify-ui-conflicts.sh](scripts/verify-ui-conflicts.sh), [scripts/demo-ui.sh](scripts/demo-ui.sh) | Core, extended, permission, shared-storage, gateway and UI end-to-end verification/demo |
 | [doc/clevis-design.md](doc/clevis-design.md) | Overall design document |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` shared namespace, registry v2/migration, storage path mapping and `initial`/`close` lifecycle interfaces |
+| [doc/clevis-gateway.md](doc/clevis-gateway.md) | `/common/clevis-gateway` contract, permission model, JSON↔bincode/schema, audit and limits |
 | [doc/desktop-packaging.md](doc/desktop-packaging.md) | Registry-driven launch, DEB/RPM/Windows/portable packaging, install-folder behavior and localization |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC protocol, encoding and permissions |
 | [doc/storage-plugin.md](doc/storage-plugin.md) | NexusDB plugin, SQL/KV, config, apply |
@@ -582,6 +592,7 @@ clevis-host serve --config .clevis/clevis.conf
 - NexusDB system plugin + SQL v3 migrations (`trust_class`, `scope_policies`) / KV persistence / shard marker lock / audit / applied resources / snapshot history;
 - Signed artifacts (Ed25519 + SHA-256), permissive/strict trust policy, immutable installed package store, Cargo/npm/Git/Local BuildBackends;
 - SQL control plane with token-authenticated 0600 Unix socket, audit trail, snapshot list/show/diff/replay/restore, scope policy management, system admission, config hot reload and plugin config editing;
+- `/common/clevis-gateway` controlled gateway (discover/describe/invoke, real-caller grant/import/system boundary, real identity propagation, `gateway.*` audit, JSON↔bincode/schema) and HostApi v9;
 - YAML apply with dry-run, prune, Delete, multi-namespace tracking and real mount/route enforcement;
 - Actionable TUI with command palette, confirmations, generation history/audit/config overlays;
 - Plugin state schema migration hook; capability token authority/policy for Native/Process/Wasm.

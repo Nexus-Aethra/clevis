@@ -1,6 +1,6 @@
 # Clevis RPC 与控制协议
 
-当前协议：ABI v6、`HOST_API_VERSION = 8`、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
+当前协议：ABI v6、`HOST_API_VERSION = 9`、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
 
 ## 1. 插件自描述文件
 
@@ -130,7 +130,9 @@ state_schema_version: u32,
 
 加载前校验 size、ABI 版本、API 范围、id/version、interface hash、state schema、artifact hash 与能力位；artifact hash 为全零表示未嵌入，非零必须与库文件的 SHA-256 一致。
 
-`PluginApi` 提供 create/destroy/invoke/health/status/deactivate/stream/migrate_state；`HostApi` v8 提供宿主路由、async task、stream、reload/status、state、grant/revoke/permissions、plugin_mounts、事件总线、共享内存等回调。v7 新增 `caller_id`：返回当前同步/异步/流式调用的调用方身份（嵌套调用按栈恢复；插件构造期间回退为自身 ID），SDK 通过 `HostContext::caller_id()` 暴露。v8 新增 `caller_mount`：返回当前调用方作为挂载插件的生效 mount 路径，内部身份（`host`/`cli`/`cli-control`）返回 `NOT_FOUND`，SDK 通过 `HostContext::caller_mount() -> Result<Option<String>, RpcError>` 暴露；`/common/storage` 用 `caller_id + caller_mount` 校验请求 path 是否位于调用方 mount 内。由于 HostApi 末尾追加了函数指针，`HOST_API_VERSION` 升为 8，旧 `api_max = 7` 的插件会被 loader 明确拒绝，需重新编译。
+`PluginApi` 提供 create/destroy/invoke/health/status/deactivate/stream/migrate_state；`HostApi` v9 提供宿主路由、async task、stream、reload/status、state、grant/revoke/permissions、plugin_mounts、事件总线、共享内存等回调。v7 新增 `caller_id`：返回当前同步/异步/流式调用的调用方身份（嵌套调用按栈恢复；插件构造期间回退为自身 ID），SDK 通过 `HostContext::caller_id()` 暴露。v8 新增 `caller_mount`：返回当前调用方作为挂载插件的生效 mount 路径，内部身份（`host`/`cli`/`cli-control`）返回 `NOT_FOUND`，SDK 通过 `HostContext::caller_mount() -> Result<Option<String>, RpcError>` 暴露；`/common/storage` 用 `caller_id + caller_mount` 校验请求 path 是否位于调用方 mount 内。v9 在 `HostApi` 末尾 append-only 追加 `interfaces_list`、`gateway_invoke`、`gateway_audit` 三个回调，只服务于宿主控制的受信任 provider `/common/clevis-gateway`（契约、权限与审计详见 `doc/clevis-gateway.md`）：`interfaces_list` 返回 bincode `Vec<InterfaceCatalogEntry>`；`gateway_invoke` 接收 bincode `GatewayInvokeRequest`、按真实调用方授权转发并返回 bincode `RpcResponse`；`gateway_audit` 接收 bincode `GatewayAuditRequest`，由宿主强制 actor 后写入审计。由于 `HostApi` 末尾追加了函数指针，`HOST_API_VERSION` 升为 9（`ABI_VERSION` 保持 6），旧 `api_max = 8` 的插件会被 loader 明确拒绝，需用新 SDK 重新编译。
+
+`clevis-rpc` 同步新增 `InterfaceCatalogEntry / InterfaceMethodSpec / InterfaceTypeDef / InterfaceTypeField`、`GatewayInvokeRequest`、`GatewayAuditRequest` 与 `GATEWAY_PLUGIN_ID / GATEWAY_SERVICE_PATH / GATEWAY_INTERFACE_VERSION` 常量，并提供 `interface_catalog(manifest, mount_override)` 按 `effective_services` 生成接口目录（含 logical/effective 路径、provider、描述、方法与类型定义）。`ReloadRequest` 末尾新增可选字段 `#[serde(default)] interfaces: Vec<InterfaceCatalogEntry>`：旧控制面 JSON 缺少该字段时缺省为空并沿用旧 generation 的接口目录；`PluginSpec` 同步增加 `interfaces`，reload/remount 时按 logical→effective 映射重新生成并更新接口目录。
 
 ## 5. 调用流程
 
@@ -155,6 +157,7 @@ state_schema_version: u32,
 - **显式授权**：SQL `grants` 表（`plugin_id, service`）保存调用方的直接授权；路径经规范化，`/**` 统一落为子树根；`/` 与任意其他通配符被拒绝。授权按段边界覆盖节点自身及后代（`/team/alpha` 覆盖 `/team/alpha/a`，不覆盖 `/team/alpha2`）。
 - **聚合节点策略**：SQL `scope_policies` 表保存 `scope / required_trust / default_grants / updated_at`；挂载在 `scope` 子树内的插件继承全部祖先策略的 `default_grants`。有效权限 = 显式授权 + 继承授权 + 内部 bootstrap；快照分别给出 `grants / inherited_grants / effective_grants`。
 - **信任分类**：`plugins.trust_class` 显式保存 `ordinary` 或 `system`。宿主受管目录 `<plugin_dir>/sys/**` 与 `<plugin_dir>/common/**` 是系统来源（无需外部签名）；其他插件只能经认证控制面 `plugin.admit` 校验签名、artifact hash 后提升为系统插件。`/common/**` 仅允许系统/宿主受管插件挂载与 provide，普通插件只能经显式或 scope 继承授权调用其中的共享服务（如 `/common/storage`）。
+- **受控网关**：受信任 provider `/common/clevis-gateway`（`plugins/common/clevis-gateway`，v1）提供 `discover` / `describe` / `invoke` 三个一元 `rpc(bytes) -> bytes` JSON 方法。真实调用方必须对 `/common/clevis-gateway` 有显式或 scope 继承 grant，且插件身份的 manifest `import` 必须覆盖该路径（缺失返回 `POLICY_DENIED`）；HostApi v9 回调会再次校验网关 system identity、当前真实调用方及其 grant/import。`invoke` 目标用 `runtime.allows` 检查真实调用方（显式+继承，并保留 `/system/**` 系统边界：普通插件即使有误写 grant 也不可调用系统服务），网关不得调用自身；目标以真实调用方的 `caller_id`/`caller_mount` 执行，不要求调用方声明目标接口 `import`。网关审计以 `gateway.discover` / `gateway.describe` / `gateway.invoke` 动作记入 SQL 审计，详见 `doc/clevis-gateway.md`。
 - **系统边界**：`/system` 是固定受信根；普通插件不能挂载到 `/system/**` 或 `/common/**`、不能获得覆盖 `/system` 的授权；运行时在 `allows` 中再次检查 `/system/**` 调用方是否为内部身份或系统插件，即使权限表被错误写入也不会放行。系统 scope 的默认模板禁止覆盖 `/system/cli/grant` 与 `/system/cli/revoke` 等控制面写操作。
 - **生命周期接口与优雅关闭**：运行时在 generation 退役前（活跃调用排空后）向插件发送 `/common/close/<plugin_id>::close`，负载为 JSON `{plugin_id,reason,timeout_ms}`，在独立线程中最多等待 `drain_timeout_ms`；超时标记 `resident_retired` 而不强行 `dlclose`，`unload --force` 跳过该步骤。调用矩阵、path 编码与 storage 见 `doc/common-storage.md`。
 - **在线管理**：`clevis grant/revoke`、`clevis scope list|get|set|remove`、`clevis plugin admit` 均经认证控制 socket 执行；插件没有准入或 remount 的 HostApi 回调。`revoke` 只移除该路径的直接授权，响应返回祖先继承后的 `effective` 结果。

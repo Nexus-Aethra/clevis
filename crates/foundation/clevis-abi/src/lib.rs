@@ -4,7 +4,12 @@ use std::os::raw::c_int;
 /// Exact ABI layout version. The host only loads plugins built for this value.
 pub const ABI_VERSION: u32 = 6;
 /// Host API capability version negotiated through PluginDescriptor::api_min/api_max.
-pub const HOST_API_VERSION: u32 = 8;
+///
+/// v9 appends `interfaces_list`, `gateway_invoke` and `gateway_audit` at the end
+/// of `HostApi` for the host-controlled `/common/clevis-gateway` plugin. Because
+/// the layout grows, plugins must be rebuilt with an `api_max` of at least 9;
+/// older plugins (`api_max = 8`) are rejected by the loader as incompatible.
+pub const HOST_API_VERSION: u32 = 9;
 pub const PLUGIN_ENTRY_SYMBOL: &[u8] = b"clevis_plugin_entry\0";
 pub const PLUGIN_DESCRIPTOR_SYMBOL: &[u8] = b"clevis_plugin_descriptor\0";
 
@@ -220,6 +225,36 @@ pub struct HostApi {
     /// (internal host/CLI identities). HostApi v8.
     pub caller_mount: unsafe extern "C" fn(
         host_ctx: *mut c_void,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Lists active provider interfaces as bincode `Vec<InterfaceCatalogEntry>`.
+    /// Only the `/common/clevis-gateway` plugin may call this while serving a
+    /// real invocation. HostApi v9.
+    pub interfaces_list: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Invokes a routed interface through the host gateway. Request is bincode
+    /// `GatewayInvokeRequest`; response is `clevis_rpc::encode_response` encoded
+    /// `RpcResponse`. HostApi v9.
+    pub gateway_invoke: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        request_ptr: *const u8,
+        request_len: usize,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Appends a gateway audit event. Request is bincode `GatewayAuditRequest`;
+    /// the response payload is empty. HostApi v9.
+    pub gateway_audit: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        request_ptr: *const u8,
+        request_len: usize,
         response_ptr: *mut u8,
         response_cap: usize,
         response_len: *mut usize,

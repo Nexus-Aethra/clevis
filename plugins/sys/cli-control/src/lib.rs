@@ -112,6 +112,8 @@ impl Plugin for CliControl {
                 let mounts = self.host.plugin_mounts().unwrap_or_default();
                 let override_mount = mounts.get(&request.plugin_id).cloned();
                 let effective = manifest.effective_services(override_mount.as_deref());
+                let interfaces =
+                    clevis_rpc::interface_catalog(&manifest, override_mount.as_deref());
                 let services: Vec<String> = effective
                     .iter()
                     .map(|item| item.effective_path.clone())
@@ -138,6 +140,7 @@ impl Plugin for CliControl {
                                 .map(|item| item.path.clone())
                                 .collect(),
                         ),
+                        interfaces,
                         library_path: request.library_path,
                         config: Vec::new(),
                         version: manifest.plugin.version.clone(),

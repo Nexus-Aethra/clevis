@@ -871,6 +871,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-common-gateway"
+version = "0.1.0"
+dependencies = [
+ "clevis-manifest",
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clevis-common-registry"
 version = "0.2.0"
 dependencies = [
@@ -957,6 +968,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-plugin-gateway-client"
+version = "0.1.0"
+dependencies = [
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+]
+
+[[package]]
 name = "clevis-plugin-sdk"
 version = "0.1.0"
 dependencies = [
@@ -987,6 +1006,7 @@ dependencies = [
  "bincode",
  "clevis-manifest",
  "serde",
+ "serde_json",
  "thiserror 1.0.69",
 ]
 

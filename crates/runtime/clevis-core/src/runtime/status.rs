@@ -19,6 +19,11 @@ impl Runtime {
         services
     }
 
+    pub fn active_interfaces(&self) -> Vec<InterfaceCatalogEntry> {
+        let snapshot = self.current.load();
+        active_interface_entries(&snapshot)
+    }
+
     pub fn status(&self) -> Result<RuntimeStatus, CoreError> {
         let current: Vec<Arc<Generation>> = {
             let plugins = self.plugins.lock().map_err(lock_error)?;

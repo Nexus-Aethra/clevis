@@ -165,6 +165,11 @@ impl Runtime {
                 .imports
                 .clone()
                 .unwrap_or_else(|| old_generation.imports.clone()),
+            interfaces: if request.interfaces.is_empty() {
+                old_generation.interfaces()
+            } else {
+                request.interfaces.clone()
+            },
             declared_mount: request.declared_mount.clone(),
             mount: request.mount.clone(),
             interface_hash: request.interface_hash,
@@ -298,6 +303,7 @@ impl Runtime {
             services: new_services.clone(),
             logical_services,
             imports: generation.imports.clone(),
+            interfaces: generation.interfaces(),
             declared_mount,
             mount: new_mount.clone(),
             interface_hash: generation.interface_hash,
@@ -332,6 +338,7 @@ impl Runtime {
             .write()
             .map_err(|_| CoreError::Poisoned("generation mount lock poisoned".into()))? =
             spec.mount.clone();
+        generation.set_interfaces(spec.interfaces.clone())?;
         self.current.store(Arc::new(snapshot));
         if let Some(meta) = self.plugins.lock().map_err(lock_error)?.get_mut(plugin_id) {
             meta.services = spec.services;
