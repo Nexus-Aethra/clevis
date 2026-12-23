@@ -370,4 +370,18 @@ assert_contains "$RESOLVE_RESP" '"id": "system.status"' "persisted id after rest
 LIST_RESP=$(call_registry list "$LIST_HEX" cli | python3 "$EXT/codec.py" list-resp)
 assert_contains "$LIST_RESP" '"id": "storage-demo.launch"' "persisted demo entry after restart"
 
+echo "== registry 5: legacy/v2 entries stay compatible with autostart control =="
+./target/release/clevis autostart list --socket "$SOCK" >/dev/null
+ENABLE_OUT=$(./target/release/clevis autostart enable legacy.status --socket "$SOCK")
+assert_contains "$ENABLE_OUT" '"id": "legacy.status"' "autostart enable migrated legacy entry"
+[ -f "$EXT/data/autostart/legacy.status.json" ]
+AUTOSTART_LIST=$(./target/release/clevis autostart list --socket "$SOCK")
+assert_contains "$AUTOSTART_LIST" '"entry_id": "legacy.status"' "autostart list migrated legacy entry"
+RESOLVE_RESP=$(call_registry resolve "$LEGACY_RESOLVE_HEX" cli | python3 "$EXT/codec.py" resolve-resp)
+assert_contains "$RESOLVE_RESP" '"found": true' "legacy entry still resolvable after autostart registration"
+assert_contains "$RESOLVE_RESP" '"id": "legacy.status"' "legacy entry id preserved with autostart"
+DISABLE_OUT=$(./target/release/clevis autostart disable legacy.status --socket "$SOCK")
+assert_contains "$DISABLE_OUT" '"removed": true' "autostart disable legacy entry"
+[ ! -f "$EXT/data/autostart/legacy.status.json" ]
+
 echo "registry verification passed"

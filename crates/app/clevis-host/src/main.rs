@@ -1,5 +1,6 @@
 mod adapter;
 mod apply;
+mod autostart_store;
 mod commands;
 mod config;
 mod control;
@@ -17,7 +18,7 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         println!("usage:");
-        println!("  clevis-host serve [--config FILE] [--plugin-dir DIR] [--data-dir DIR] [--control-socket PATH]");
+        println!("  clevis-host serve [--config FILE] [--plugin-dir DIR] [--data-dir DIR] [--autostart-dir DIR] [--control-socket PATH]");
         println!("  clevis-host state-demo [--config FILE] [--plugin-dir DIR] [--data-dir DIR] [--a-v2 LIB_A_V2]");
         println!("  clevis-host demo --a LIB_A --b LIB_B [--a-manifest FILE] [--b-manifest FILE]");
         println!("  clevis-host reload-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");

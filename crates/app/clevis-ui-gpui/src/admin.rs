@@ -1,4 +1,5 @@
 use crate::i18n;
+use crate::launch::{LaunchEntryView, LAUNCH_SETTINGS_CATEGORY};
 use crate::model::{DetailPage, Notice, PendingAction};
 use clevis_rpc::{AuditEvent, ControlSnapshot, PluginSnapshot};
 use clevis_ui::{
@@ -23,6 +24,10 @@ pub struct AdminView<'a> {
     pub settings_open: bool,
     pub pending: Option<&'a PendingAction>,
     pub notice: Option<&'a Notice>,
+    pub launch_entries: &'a [LaunchEntryView],
+    pub launch_error: Option<&'a str>,
+    pub launch_feedback: Option<&'a Notice>,
+    pub launch_page: usize,
 }
 
 fn id_part(value: &str) -> String {
@@ -53,6 +58,16 @@ fn text(id: &str, value: impl Into<String>, style: UiTextStyle) -> UiNode {
     UiNode::Text {
         id: id.into(),
         text: i18n::localize(&value.into()),
+        style,
+    }
+}
+
+/// Registry/control-plane data text: never passed through the UI dictionary.
+fn raw_text(id: &str, value: impl Into<String>, style: UiTextStyle) -> UiNode {
+    let value = value.into();
+    UiNode::Text {
+        id: id.into(),
+        text: clip(&value, 2000),
         style,
     }
 }
@@ -169,6 +184,37 @@ fn list_item(
     }
 }
 
+/// List item whose title is registry data (kept verbatim) while the badge
+/// remains localized chrome.
+#[allow(clippy::too_many_arguments)]
+fn data_list_item(
+    id: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    badge_text: Option<&str>,
+    badge_tone: UiTone,
+    action: &str,
+    payload: Option<serde_json::Value>,
+    selected: bool,
+    depth: Option<u8>,
+    icon: Option<UiIcon>,
+) -> UiNode {
+    let badge_text = badge_text.map(i18n::localize);
+    UiNode::ListItem {
+        id: id.into(),
+        title: clip(title, 120),
+        subtitle: subtitle.map(|value| clip(value, 150)),
+        badge: badge_text.as_deref().map(|value| clip(value, 30)),
+        badge_tone,
+        icon,
+        action: action.into(),
+        payload,
+        selected,
+        disabled: false,
+        depth,
+    }
+}
+
 fn row(id: &str, gap: u8, children: Vec<UiNode>) -> UiNode {
     UiNode::Row {
         id: id.into(),
@@ -229,7 +275,13 @@ fn label(id: &str, value: &str) -> UiNode {
     text(id, value, UiTextStyle::Label)
 }
 
-fn local_surface(surface_id: &str, slot: UiSlot, order: i32, root: UiNode) -> UiSurface {
+fn local_surface_in_category(
+    surface_id: &str,
+    category: Option<&str>,
+    slot: UiSlot,
+    order: i32,
+    root: UiNode,
+) -> UiSurface {
     UiSurface {
         owner: "renderer".into(),
         seq: 0,
@@ -237,13 +289,21 @@ fn local_surface(surface_id: &str, slot: UiSlot, order: i32, root: UiNode) -> Ui
             protocol: UI_PROTOCOL_VERSION,
             surface_id: surface_id.into(),
             title: Some("Clevis Control".into()),
-            window: "main".into(),
-            category: None,
+            window: if category.is_some() {
+                "settings".into()
+            } else {
+                "main".into()
+            },
+            category: category.map(str::to_string),
             slot,
             order,
             root,
         },
     }
+}
+
+fn local_surface(surface_id: &str, slot: UiSlot, order: i32, root: UiNode) -> UiSurface {
+    local_surface_in_category(surface_id, None, slot, order, root)
 }
 
 fn sorted_plugins(snapshot: &ControlSnapshot) -> Vec<&PluginSnapshot> {
@@ -1627,6 +1687,283 @@ fn audit_surface(view: &AdminView) -> UiSurface {
     )
 }
 
+pub(crate) const LAUNCH_PAGE_SIZE: usize = 48;
+
+fn launch_locale() -> &'static str {
+    match i18n::current() {
+        i18n::Language::Zh => "zh-CN",
+        i18n::Language::En => "en-US",
+    }
+}
+
+fn launch_entry_panel(entry: &LaunchEntryView, locale: &str) -> UiNode {
+    let slug = clip(&id_part(&entry.id), 64);
+    let prefix = format!("launch.entry.{slug}");
+    let (display_title, display_description) = entry.display_text(locale);
+    let title = if !display_title.trim().is_empty() {
+        display_title
+    } else if !entry.id.trim().is_empty() {
+        entry.id.clone()
+    } else if !entry.owner_id().is_empty() {
+        entry.owner_id()
+    } else {
+        "Launch entry".to_string()
+    };
+    let enabled_label = entry.enabled_label();
+    let subtitle = format!(
+        "{} · {} · {} · {} · {}",
+        entry.owner_id(),
+        entry.target(),
+        entry.package_label(),
+        i18n::localize(enabled_label),
+        i18n::localize(entry.autostart_summary()),
+    );
+    let summary = data_list_item(
+        &format!("{prefix}.summary"),
+        &title,
+        Some(&subtitle),
+        Some(enabled_label),
+        if entry.enabled {
+            UiTone::Success
+        } else {
+            UiTone::Neutral
+        },
+        "admin.refresh",
+        None,
+        false,
+        None,
+        None,
+    );
+    let mut children = vec![summary];
+    if !display_description.trim().is_empty() {
+        children.push(raw_text(
+            &format!("{prefix}.description"),
+            clip(&display_description, 500),
+            UiTextStyle::Small,
+        ));
+    }
+    let enabled_value = if entry.enabled { "enabled" } else { "disabled" };
+    children.push(grid(
+        &format!("{prefix}.meta"),
+        2,
+        vec![
+            kv(
+                &format!("{prefix}.kv.owner"),
+                "Owner/id",
+                entry.owner_id(),
+                UiTone::Neutral,
+            ),
+            kv(
+                &format!("{prefix}.kv.target"),
+                "Target",
+                entry.target(),
+                UiTone::Neutral,
+            ),
+            kv(
+                &format!("{prefix}.kv.package"),
+                "Package",
+                entry.package_label(),
+                UiTone::Neutral,
+            ),
+            kv(
+                &format!("{prefix}.kv.enabled"),
+                "Enabled",
+                enabled_value,
+                if entry.enabled {
+                    UiTone::Success
+                } else {
+                    UiTone::Neutral
+                },
+            ),
+            kv(
+                &format!("{prefix}.kv.autostart"),
+                "Autostart",
+                entry.autostart_value(),
+                if entry.autostart.registered {
+                    UiTone::Success
+                } else {
+                    UiTone::Neutral
+                },
+            ),
+        ],
+    ));
+    let autostart_button = if entry.autostart.registered {
+        compact_button(
+            &format!("{prefix}.autostart.disable"),
+            "Disable autostart",
+            "launch.autostart.disable",
+            Some(json!({"id": entry.id})),
+            UiTone::Warning,
+            false,
+            false,
+        )
+    } else {
+        compact_button(
+            &format!("{prefix}.autostart.enable"),
+            "Enable autostart",
+            "launch.autostart.enable",
+            Some(json!({"id": entry.id})),
+            UiTone::Info,
+            false,
+            false,
+        )
+    };
+    let mut action_children = vec![autostart_button];
+    if entry.autostart.registered && !entry.autostart.active {
+        action_children.push(badge(
+            &format!("{prefix}.autostart.inactive"),
+            "inactive",
+            UiTone::Warning,
+        ));
+    }
+    children.push(row(&format!("{prefix}.actions"), 2, action_children));
+    let package_button = |format: &str, label: &str| {
+        compact_button(
+            &format!("{prefix}.package.{format}"),
+            label,
+            "launch.package",
+            Some(json!({"id": entry.id, "format": format})),
+            UiTone::Info,
+            false,
+            false,
+        )
+    };
+    children.push(row(
+        &format!("{prefix}.package"),
+        2,
+        vec![
+            package_button("portable", "Package portable"),
+            package_button("deb", "Package DEB"),
+            package_button("rpm", "Package RPM"),
+            package_button("windows", "Package Windows"),
+        ],
+    ));
+    panel(
+        &prefix,
+        None,
+        vec![column(&format!("{prefix}.body"), 2, children)],
+    )
+}
+
+fn launch_surface(view: &AdminView) -> UiSurface {
+    let locale = launch_locale();
+    let total = view.launch_entries.len();
+    let total_pages = if total == 0 {
+        1
+    } else {
+        total.div_ceil(LAUNCH_PAGE_SIZE)
+    };
+    let page = view.launch_page.min(total_pages - 1);
+    let mut header = vec![
+        text("launch.title", "Launch Guides", UiTextStyle::Heading),
+        spacer_grow("launch.header.spacer"),
+    ];
+    if total_pages > 1 {
+        header.push(compact_button(
+            "launch.page.prev",
+            "Previous",
+            "launch.page.prev",
+            None,
+            UiTone::Neutral,
+            false,
+            page == 0,
+        ));
+        header.push(text(
+            "launch.page.label",
+            format!("Page {}/{}", page + 1, total_pages),
+            UiTextStyle::Small,
+        ));
+        header.push(compact_button(
+            "launch.page.next",
+            "Next",
+            "launch.page.next",
+            None,
+            UiTone::Neutral,
+            false,
+            page + 1 >= total_pages,
+        ));
+    }
+    header.push(compact_button(
+        "launch.refresh",
+        "Refresh",
+        "admin.refresh",
+        None,
+        UiTone::Neutral,
+        false,
+        false,
+    ));
+    let mut children = vec![
+        row("launch.header", 2, header),
+        text(
+            "launch.description",
+            "Startup entries from /common/registry with package generation and host autostart control.",
+            UiTextStyle::Muted,
+        ),
+    ];
+    if let Some(error) = view.launch_error {
+        children.push(row(
+            "launch.error.row",
+            2,
+            vec![
+                badge("launch.error.badge", "ERROR", UiTone::Danger),
+                raw_text("launch.error.text", clip(error, 700), UiTextStyle::Small),
+            ],
+        ));
+    }
+    if let Some(feedback) = view.launch_feedback {
+        let (badge_label, tone) = match feedback.tone {
+            UiTone::Danger => ("ERROR", UiTone::Danger),
+            UiTone::Warning => ("NOTICE", UiTone::Warning),
+            UiTone::Success => ("OK", UiTone::Success),
+            UiTone::Info => ("INFO", UiTone::Info),
+            UiTone::Neutral => ("INFO", UiTone::Neutral),
+        };
+        let summary = clip(&feedback.text, 150);
+        children.push(list_item(
+            "launch.feedback",
+            "Last package result",
+            Some(&summary),
+            Some(badge_label),
+            tone,
+            "admin.refresh",
+            None,
+            false,
+            None,
+            None,
+        ));
+        children.push(raw_text(
+            "launch.feedback.detail",
+            clip(&feedback.text, 1000),
+            UiTextStyle::Small,
+        ));
+    }
+    if view.launch_entries.is_empty() {
+        children.push(text(
+            "launch.empty.title",
+            "No launch entries registered.",
+            UiTextStyle::Muted,
+        ));
+        children.push(text(
+            "launch.empty.hint",
+            "Register a kind=launch entry in /common/registry to manage startup guides and packages.",
+            UiTextStyle::Small,
+        ));
+    } else {
+        let start = page * LAUNCH_PAGE_SIZE;
+        let end = (start + LAUNCH_PAGE_SIZE).min(total);
+        for entry in view.launch_entries.iter().take(end).skip(start) {
+            children.push(launch_entry_panel(entry, locale));
+        }
+    }
+    local_surface_in_category(
+        "clevis.launch",
+        Some(LAUNCH_SETTINGS_CATEGORY),
+        UiSlot::Center,
+        0,
+        column("launch.page", 3, children),
+    )
+}
+
 fn inspector_surface(view: &AdminView, plugin: &PluginSnapshot) -> UiSurface {
     let description = plugin
         .manifest
@@ -1728,6 +2065,7 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     if view.show_activity {
         surfaces.push(audit_surface(view));
     }
+    surfaces.push(launch_surface(view));
     surfaces
 }
 
@@ -1789,5 +2127,543 @@ mod tests {
         assert_eq!(resolve_folder(&snapshot, "/a/b/c/deep"), "/a/b/c");
         assert_eq!(resolve_folder(&snapshot, "/a/b/c/missing"), "/a/b/c");
         assert_eq!(resolve_folder(&snapshot, "/missing/x"), "");
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::{
+        launch_locale, local_surfaces, AdminView, DetailPage, LaunchEntryView, Notice, UiNode,
+        UiSlot, UiTextStyle, UiTone,
+    };
+    use crate::launch::{
+        AutostartRecordView, LaunchAutostartStatus, LaunchLocalizedText, LaunchPackageMetadata,
+    };
+    use serde_json::json;
+
+    fn sample_entry() -> LaunchEntryView {
+        LaunchEntryView {
+            owner: "cli".into(),
+            id: "package.demo".into(),
+            kind: "launch".into(),
+            title: "Package Demo".into(),
+            description: "Launch the storage demo keys view".into(),
+            localized: vec![
+                LaunchLocalizedText {
+                    locale: "zh-CN".into(),
+                    title: "打包演示".into(),
+                    description: "打开存储演示键列表".into(),
+                },
+                LaunchLocalizedText {
+                    locale: "en-US".into(),
+                    title: "Package Demo".into(),
+                    description: "Launch the storage demo keys view".into(),
+                },
+            ],
+            enabled: true,
+            target_service: "/demo/storage-demo".into(),
+            target_method: "keys".into(),
+            order: 10,
+            package: LaunchPackageMetadata {
+                name: "clevis-entry-package-demo".into(),
+                version: "0.1.0".into(),
+                vendor: "Clevis".into(),
+                homepage: String::new(),
+                license: "LicenseRef-Proprietary".into(),
+                categories: "Utility;".into(),
+            },
+            socket: String::new(),
+            autostart: LaunchAutostartStatus {
+                registered: true,
+                active: true,
+                record: Some(AutostartRecordView {
+                    version: 1,
+                    entry_id: "package.demo".into(),
+                    owner: "cli".into(),
+                    title: "Package Demo".into(),
+                    package: "clevis-entry-package-demo".into(),
+                    package_version: "0.1.0".into(),
+                    source: "portable-installer".into(),
+                    registered_at_ms: 0,
+                }),
+            },
+        }
+    }
+
+    fn disabled_entry() -> LaunchEntryView {
+        LaunchEntryView {
+            owner: "storage-demo".into(),
+            id: "storage.demo".into(),
+            kind: "launch".into(),
+            title: "Storage Demo".into(),
+            description: "Open storage demo".into(),
+            localized: Vec::new(),
+            enabled: false,
+            target_service: "/demo/storage-demo".into(),
+            target_method: "load".into(),
+            order: 20,
+            package: LaunchPackageMetadata {
+                name: "clevis-entry-storage-demo".into(),
+                version: "0.2.0".into(),
+                ..Default::default()
+            },
+            socket: String::new(),
+            autostart: LaunchAutostartStatus::default(),
+        }
+    }
+
+    fn admin_view<'a>(
+        entries: &'a [LaunchEntryView],
+        error: Option<&'a str>,
+        feedback: Option<&'a Notice>,
+    ) -> AdminView<'a> {
+        AdminView {
+            snapshot: None,
+            audit: &[],
+            admin_error: None,
+            remote_error: None,
+            selected: None,
+            detail_page: DetailPage::default(),
+            interface_path: None,
+            folder: "",
+            focused: None,
+            graph_zoom: 1.0,
+            show_activity: false,
+            settings_open: true,
+            pending: None,
+            notice: None,
+            launch_entries: entries,
+            launch_error: error,
+            launch_feedback: feedback,
+            launch_page: 0,
+        }
+    }
+
+    fn find_node<'a>(node: &'a UiNode, id: &str) -> Option<&'a UiNode> {
+        if node.id() == id {
+            return Some(node);
+        }
+        for child in node.children() {
+            if let Some(found) = find_node(child, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn node_count(node: &UiNode) -> usize {
+        1 + node.children().iter().map(node_count).sum::<usize>()
+    }
+
+    #[test]
+    fn launch_surface_lists_entries_and_controls() {
+        let entries = vec![sample_entry(), disabled_entry()];
+        let view = admin_view(&entries, None, None);
+        let surfaces = local_surfaces(&view);
+
+        let launch = surfaces
+            .iter()
+            .find(|surface| surface.contribution.surface_id == "clevis.launch")
+            .expect("launch surface");
+        assert_eq!(launch.contribution.category.as_deref(), Some("launch"));
+        assert_eq!(launch.contribution.category_or_default(), "launch");
+        assert_eq!(launch.contribution.window, "settings");
+        assert_eq!(launch.contribution.slot, UiSlot::Center);
+        assert_eq!(launch.contribution.order, 0);
+        assert_eq!(
+            clevis_ui::validate_contribution(&launch.contribution),
+            Ok(())
+        );
+
+        // Existing Core surfaces keep their category and are unaffected.
+        let core: Vec<_> = surfaces
+            .iter()
+            .filter(|surface| surface.contribution.surface_id != "clevis.launch")
+            .collect();
+        assert!(!core.is_empty());
+        assert!(core
+            .iter()
+            .all(|surface| surface.contribution.category_or_default() == "core"));
+        assert!(core
+            .iter()
+            .any(|surface| surface.contribution.surface_id == "clevis.status"));
+
+        let root = &launch.contribution.root;
+        let entry = &entries[0];
+        let (expected_title, expected_description) = entry.display_text(launch_locale());
+
+        let summary = find_node(root, "launch.entry.package.demo.summary").expect("summary");
+        match summary {
+            UiNode::ListItem {
+                title,
+                subtitle,
+                badge,
+                badge_tone,
+                action,
+                payload,
+                selected,
+                disabled,
+                ..
+            } => {
+                assert_eq!(title, &expected_title);
+                let subtitle = subtitle.as_deref().expect("subtitle");
+                assert!(subtitle.contains("cli/package.demo"), "{subtitle}");
+                assert!(subtitle.contains("/demo/storage-demo keys"), "{subtitle}");
+                assert!(
+                    subtitle.contains("clevis-entry-package-demo 0.1.0"),
+                    "{subtitle}"
+                );
+                assert!(
+                    subtitle.contains(&crate::i18n::localize("Enabled")),
+                    "{subtitle}"
+                );
+                assert!(
+                    subtitle.contains(&crate::i18n::localize("Autostart on")),
+                    "{subtitle}"
+                );
+                assert_eq!(
+                    badge.as_deref(),
+                    Some(crate::i18n::localize("Enabled").as_str())
+                );
+                assert_eq!(*badge_tone, UiTone::Success);
+                assert_eq!(action, "admin.refresh");
+                assert!(payload.is_none());
+                assert!(!*selected);
+                assert!(!*disabled);
+            }
+            other => panic!("unexpected summary node: {other:?}"),
+        }
+
+        let description = find_node(root, "launch.entry.package.demo.description").expect("desc");
+        match description {
+            UiNode::Text { text, .. } => assert_eq!(text, &expected_description),
+            other => panic!("unexpected description node: {other:?}"),
+        }
+
+        match find_node(root, "launch.entry.package.demo.kv.owner").expect("owner kv") {
+            UiNode::KeyValue { value, .. } => assert_eq!(value, "cli/package.demo"),
+            other => panic!("unexpected owner kv: {other:?}"),
+        }
+        match find_node(root, "launch.entry.package.demo.kv.target").expect("target kv") {
+            UiNode::KeyValue { value, .. } => assert_eq!(value, "/demo/storage-demo keys"),
+            other => panic!("unexpected target kv: {other:?}"),
+        }
+        match find_node(root, "launch.entry.package.demo.kv.package").expect("package kv") {
+            UiNode::KeyValue { value, .. } => {
+                assert_eq!(value, "clevis-entry-package-demo 0.1.0")
+            }
+            other => panic!("unexpected package kv: {other:?}"),
+        }
+        match find_node(root, "launch.entry.package.demo.kv.enabled").expect("enabled kv") {
+            UiNode::KeyValue { value, .. } => assert_eq!(value, "enabled"),
+            other => panic!("unexpected enabled kv: {other:?}"),
+        }
+        match find_node(root, "launch.entry.package.demo.kv.autostart").expect("autostart kv") {
+            UiNode::KeyValue { value, .. } => assert_eq!(value, "on (portable-installer)"),
+            other => panic!("unexpected autostart kv: {other:?}"),
+        }
+
+        let disable = find_node(root, "launch.entry.package.demo.autostart.disable")
+            .expect("disable autostart button");
+        match disable {
+            UiNode::Button {
+                label,
+                action,
+                payload,
+                disabled,
+                compact,
+                ..
+            } => {
+                assert_eq!(label, &crate::i18n::localize("Disable autostart"));
+                assert_eq!(action, "launch.autostart.disable");
+                assert_eq!(payload.as_ref(), Some(&json!({"id": "package.demo"})));
+                assert!(!*disabled);
+                assert!(*compact);
+            }
+            other => panic!("unexpected autostart button: {other:?}"),
+        }
+        assert!(find_node(root, "launch.entry.package.demo.autostart.enable").is_none());
+
+        for (format, label) in [
+            ("portable", "Package portable"),
+            ("deb", "Package DEB"),
+            ("rpm", "Package RPM"),
+            ("windows", "Package Windows"),
+        ] {
+            let id = format!("launch.entry.package.demo.package.{format}");
+            let node = find_node(root, &id).unwrap_or_else(|| panic!("missing {id}"));
+            match node {
+                UiNode::Button {
+                    label: actual_label,
+                    action,
+                    payload,
+                    disabled,
+                    compact,
+                    ..
+                } => {
+                    assert_eq!(actual_label, &crate::i18n::localize(label));
+                    assert_eq!(action, "launch.package");
+                    assert_eq!(
+                        payload.as_ref(),
+                        Some(&json!({"id": "package.demo", "format": format}))
+                    );
+                    assert!(!*disabled);
+                    assert!(*compact);
+                }
+                other => panic!("unexpected package button: {other:?}"),
+            }
+        }
+
+        // Disabled entry without autostart registration.
+        let disabled_summary =
+            find_node(root, "launch.entry.storage.demo.summary").expect("disabled summary");
+        match disabled_summary {
+            UiNode::ListItem {
+                title,
+                subtitle,
+                badge,
+                badge_tone,
+                ..
+            } => {
+                assert_eq!(title, "Storage Demo");
+                let subtitle = subtitle.as_deref().expect("subtitle");
+                assert!(subtitle.contains("storage-demo/storage.demo"), "{subtitle}");
+                assert!(
+                    subtitle.contains(&crate::i18n::localize("Disabled")),
+                    "{subtitle}"
+                );
+                assert!(
+                    subtitle.contains(&crate::i18n::localize("Autostart off")),
+                    "{subtitle}"
+                );
+                assert_eq!(
+                    badge.as_deref(),
+                    Some(crate::i18n::localize("Disabled").as_str())
+                );
+                assert_eq!(*badge_tone, UiTone::Neutral);
+            }
+            other => panic!("unexpected disabled summary: {other:?}"),
+        }
+        match find_node(root, "launch.entry.storage.demo.kv.autostart").expect("autostart kv") {
+            UiNode::KeyValue { value, .. } => assert_eq!(value, "off"),
+            other => panic!("unexpected autostart kv: {other:?}"),
+        }
+        let enable = find_node(root, "launch.entry.storage.demo.autostart.enable")
+            .expect("enable autostart button");
+        match enable {
+            UiNode::Button {
+                label,
+                action,
+                payload,
+                disabled,
+                ..
+            } => {
+                assert_eq!(label, &crate::i18n::localize("Enable autostart"));
+                assert_eq!(action, "launch.autostart.enable");
+                assert_eq!(payload.as_ref(), Some(&json!({"id": "storage.demo"})));
+                assert!(!*disabled);
+            }
+            other => panic!("unexpected autostart button: {other:?}"),
+        }
+        assert!(find_node(root, "launch.entry.storage.demo.package.portable").is_some());
+        let disabled_portable =
+            find_node(root, "launch.entry.storage.demo.package.portable").unwrap();
+        match disabled_portable {
+            UiNode::Button { disabled, .. } => assert!(!*disabled),
+            other => panic!("unexpected package button: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn launch_surface_shows_empty_state_error_and_feedback() {
+        let long_message = format!(
+            "Built portable: /tmp/clevis/out/{}",
+            "very-long-directory-name/".repeat(12)
+        );
+        let feedback = Notice {
+            text: long_message.clone(),
+            tone: UiTone::Success,
+        };
+        let view = admin_view(&[], Some("launch.entries unavailable"), Some(&feedback));
+        let surfaces = local_surfaces(&view);
+        let launch = surfaces
+            .iter()
+            .find(|surface| surface.contribution.surface_id == "clevis.launch")
+            .expect("launch surface");
+        let root = &launch.contribution.root;
+
+        match find_node(root, "launch.empty.title").expect("empty title") {
+            UiNode::Text { text, .. } => {
+                assert_eq!(
+                    text,
+                    &crate::i18n::localize("No launch entries registered.")
+                );
+            }
+            other => panic!("unexpected empty node: {other:?}"),
+        }
+        match find_node(root, "launch.empty.hint").expect("empty hint") {
+            UiNode::Text { text, .. } => assert_eq!(
+                text,
+                &crate::i18n::localize(
+                    "Register a kind=launch entry in /common/registry to manage startup guides and packages."
+                )
+            ),
+            other => panic!("unexpected empty hint: {other:?}"),
+        }
+        match find_node(root, "launch.error.badge").expect("error badge") {
+            UiNode::Badge { text, tone, .. } => {
+                assert_eq!(text, &crate::i18n::localize("ERROR"));
+                assert_eq!(*tone, UiTone::Danger);
+            }
+            other => panic!("unexpected error badge: {other:?}"),
+        }
+        match find_node(root, "launch.error.text").expect("error text") {
+            UiNode::Text { text, .. } => assert!(text.contains("launch.entries unavailable")),
+            other => panic!("unexpected error text: {other:?}"),
+        }
+        match find_node(root, "launch.feedback").expect("feedback item") {
+            UiNode::ListItem {
+                title,
+                subtitle,
+                badge,
+                action,
+                payload,
+                selected,
+                ..
+            } => {
+                assert_eq!(title, &crate::i18n::localize("Last package result"));
+                let subtitle = subtitle.as_deref().expect("feedback subtitle");
+                assert!(subtitle.ends_with("..."));
+                assert!(subtitle.chars().count() <= 150);
+                assert_eq!(badge.as_deref(), Some(crate::i18n::localize("OK").as_str()));
+                assert_eq!(action, "admin.refresh");
+                assert!(payload.is_none());
+                assert!(!*selected);
+            }
+            other => panic!("unexpected feedback item: {other:?}"),
+        }
+        match find_node(root, "launch.feedback.detail").expect("feedback detail") {
+            UiNode::Text { text, style, .. } => {
+                assert_eq!(text, &long_message);
+                assert_eq!(*style, UiTextStyle::Small);
+            }
+            other => panic!("unexpected feedback detail: {other:?}"),
+        }
+
+        // Without error/feedback the nodes are omitted.
+        let plain_view = admin_view(&[], None, None);
+        let plain = local_surfaces(&plain_view);
+        let plain_launch = plain
+            .iter()
+            .find(|surface| surface.contribution.surface_id == "clevis.launch")
+            .expect("launch surface");
+        assert!(find_node(&plain_launch.contribution.root, "launch.error.badge").is_none());
+        assert!(find_node(&plain_launch.contribution.root, "launch.feedback").is_none());
+
+        // Settings-closed produces no local surfaces at all.
+        let mut closed = admin_view(&[], None, None);
+        closed.settings_open = false;
+        assert!(local_surfaces(&closed).is_empty());
+    }
+
+    #[test]
+    fn launch_surface_keeps_registry_title_verbatim() {
+        let mut entry = sample_entry();
+        entry.title = "Settings".into();
+        entry.localized.clear();
+        let entries = vec![entry];
+        let view = admin_view(&entries, None, None);
+        let surfaces = local_surfaces(&view);
+        let launch = surfaces
+            .iter()
+            .find(|surface| surface.contribution.surface_id == "clevis.launch")
+            .expect("launch surface");
+        match find_node(
+            &launch.contribution.root,
+            "launch.entry.package.demo.summary",
+        )
+        .expect("summary")
+        {
+            UiNode::ListItem { title, .. } => assert_eq!(title, "Settings"),
+            other => panic!("unexpected summary: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn launch_surface_stays_within_node_budget_for_many_entries() {
+        let entries: Vec<LaunchEntryView> = (0..super::LAUNCH_PAGE_SIZE)
+            .map(|index| {
+                let mut entry = sample_entry();
+                entry.id = format!("package.demo{index}");
+                entry
+            })
+            .collect();
+        let view = admin_view(&entries, None, None);
+        let surfaces = local_surfaces(&view);
+        let launch = surfaces
+            .iter()
+            .find(|surface| surface.contribution.surface_id == "clevis.launch")
+            .expect("launch surface");
+        assert!(node_count(&launch.contribution.root) <= 1024);
+        assert_eq!(
+            clevis_ui::validate_contribution(&launch.contribution),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn launch_surface_paginates_so_all_entries_are_reachable() {
+        let entries: Vec<LaunchEntryView> = (0..super::LAUNCH_PAGE_SIZE + 5)
+            .map(|index| {
+                let mut entry = sample_entry();
+                entry.id = format!("package.demo{index}");
+                entry
+            })
+            .collect();
+        let mut view = admin_view(&entries, None, None);
+        view.launch_page = 1;
+        let surfaces = local_surfaces(&view);
+        let launch = surfaces
+            .iter()
+            .find(|surface| surface.contribution.surface_id == "clevis.launch")
+            .expect("launch surface");
+        let root = &launch.contribution.root;
+        assert!(find_node(root, "launch.entry.package.demo0.summary").is_none());
+        let first_on_page = format!(
+            "launch.entry.package.demo{}.summary",
+            super::LAUNCH_PAGE_SIZE
+        );
+        assert!(find_node(root, &first_on_page).is_some());
+        let last_id = format!(
+            "launch.entry.package.demo{}.summary",
+            super::LAUNCH_PAGE_SIZE + 4
+        );
+        assert!(find_node(root, &last_id).is_some());
+        match find_node(root, "launch.page.prev").expect("prev button") {
+            UiNode::Button {
+                action, disabled, ..
+            } => {
+                assert_eq!(action, "launch.page.prev");
+                assert!(!*disabled);
+            }
+            other => panic!("unexpected prev button: {other:?}"),
+        }
+        match find_node(root, "launch.page.next").expect("next button") {
+            UiNode::Button {
+                action, disabled, ..
+            } => {
+                assert_eq!(action, "launch.page.next");
+                assert!(*disabled);
+            }
+            other => panic!("unexpected next button: {other:?}"),
+        }
+        match find_node(root, "launch.page.label").expect("page label") {
+            UiNode::Text { text, .. } => assert_eq!(text, &crate::i18n::localize("Page 2/2")),
+            other => panic!("unexpected page label: {other:?}"),
+        }
+        assert_eq!(
+            clevis_ui::validate_contribution(&launch.contribution),
+            Ok(())
+        );
     }
 }

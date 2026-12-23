@@ -127,7 +127,14 @@ contributor plugins                    renderer (GPUI / web / Go ...)
   - `top` / `bottom`：全宽条带，多个 surface 纵向堆叠；
   - 中间行：`left`（272px 可滚动侧栏）、`center`（自适应主区域）、`right`（340px 可滚动侧栏），三栏之间 12px 间距、窗口外缘 16px padding；
   - 每个 slot 内按 `order` 纵向堆叠；`panel.grow` 在所在列中撑满剩余高度，配合 `spacer.grow` 可把脚注压到底部；
-  - **设置中心（`window: "settings"`）**：左侧为 204px 分类侧栏，右侧为当前分类内容区，两者是同一行内的并列 flex 子项；侧栏固定展示并默认选中 `Core`（`core`），其它分类从当前 settings surface 的 `category` 动态发现并按分类 ID 稳定排序，不硬编码任何插件或具体分类。本地内置管理面板归属 `core`，远端 settings surface 缺省也归入 `core`；切换分类只展示该分类的 surface，分类为空时显示空态。侧栏与内容区各自裁剪，内容区 `min-width: 0` + `overflow: hidden`，任意 surface 无法覆盖侧栏；设置内容区内仍按 slot 组合，但远端 surface 按固有高度参与布局（`panel.grow` 只在其自身 surface 容器内生效），不会独占整个分类列或设置壳。分类切换不重播打开动画；
+  - **设置中心（`window: "settings"`）**：左侧为 204px 分类侧栏，右侧为当前分类内容区，两者是同一行内的并列 flex 子项；侧栏固定展示并默认选中 `Core`（`core`），其它分类从当前 settings surface（包含渲染端本地 surface 与远端 settings surface）的 `category` 动态发现并按分类 ID 稳定排序，不硬编码任何插件或具体分类。本地内置管理面板归属 `core`，远端 settings surface 缺省也归入 `core`；切换分类只展示该分类的 surface，分类为空时显示空态。侧栏与内容区各自裁剪，内容区 `min-width: 0` + `overflow: hidden`，任意 surface 无法覆盖侧栏；设置内容区内仍按 slot 组合，但远端 surface 按固有高度参与布局（`panel.grow` 只在其自身 surface 容器内生效），不会独占整个分类列或设置壳。分类切换不重播打开动画；
+  - **本地内置“启动引导”分类（`launch`）**：渲染端提供 category=`launch`、`window: "settings"`、`surface_id: "clevis.launch"`、slot=`center`、order=`0` 的本地管理 surface；侧栏分类标签由内置字典显示为英文 `Launch Guides` / 简体中文“启动引导”（其他自定义分类 ID 仍按原样展示）。选中该分类后只渲染该本地 surface，Core 本地页面被过滤掉；切回 Core 行为不变。页面通过认证控制 socket 的宿主控制方法 `launch.entries` 获取所有 owner 的 `kind=launch` 入口（含禁用），展示本地化标题/描述、`owner/id`、目标、包名/版本、启用与自动启动状态及空态/错误/最近操作结果；每个入口的行为：
+    - summary 行为 `list_item`（id `launch.entry.<slug>.summary`，title 为当前 UI 语言本地化标题，subtitle 含 `owner/id · target · package name version · Enabled/Disabled · Autostart on/off`，action `admin.refresh`）；
+    - 四个打包按钮 id `launch.entry.<slug>.package.{portable,deb,rpm,windows}`，action `launch.package`，payload `{"id":"<entry-id>","format":"<format>"}`；本地动作只把请求入队到 UI worker，worker 以 180 秒超时调用宿主控制方法 `launch.package`（由宿主复用 `clevis-package` 构建，不接受 UI 拼接 shell 命令），成功后页面显示格式与完整输出路径，失败显示明确错误（如禁用入口）；UI 线程与宿主不崩溃；
+    - 自动启动切换按钮 id `launch.entry.<slug>.autostart.{enable,disable}`，action `launch.autostart.enable` / `launch.autostart.disable`，payload `{"id":"<entry-id>"}`，通过宿主 `autostart.enable/disable` 持久化并刷新状态；
+    - 最近结果行 id `launch.feedback`（`list_item`，title `Last package result` / “最近打包结果”，subtitle 为截断后的结果/错误，badge 显示 OK/ERROR/INFO/NOTICE，action `admin.refresh`），完整结果/错误同时渲染为文本行；
+    - 入口较多时按 48 项/页分页（保持单 surface 符合协议节点预算且所有入口都可访问）：页头出现 `launch.page.prev` / `launch.page.next`（action 同名，禁用状态随页边界变化）与 `Page X/Y` 文本（`launch.page.label`），对应本地动作更新当前页并在条目减少时自动夹紧页码；
+    - 页面所有按钮/列表项都进入 `elements` 并可由稳定 ID `click` 驱动，分类按钮 id 为 `shell.settings.category.launch`。
   - **设置壳层动画**：打开/关闭设置页时由渲染端统一播放 220ms 淡入 + 轻微缩放入场（内容内缩边距恢复到满幅）+ 分类侧栏自左渐入，插件无需实现任何动画；每次打开/关闭转换生成唯一动画 ID，快照刷新、重绘或 `cx.notify()` 不会反复触发；齿轮球位于壳层之外并保持可交互，动画不阻塞关闭/重开或分类切换；动画自动遵守 GPUI `App::reduce_motion`（`AnimationExt::with_animation` 在减少动画时直接呈现终态），减少动画下关闭立即完成；
   - 每个远端 surface 顶端显示归属标记：小圆点 + `REMOTE` + owner、等宽的 `surface_id` 与 `seq` 胶囊；本地管理面板不显示该标记；
   - `list_item.depth` 仅作为缩进层级提示（GPUI 每级缩进 18px），不携带像素坐标或路径连接符；`list_item.icon` 只表达语义图标（`folder` / `folder_open`，GPUI 渲染为文件夹与展开/进入控件）；文件夹层级、当前层级、面包屑与节点集合由界面贡献者或渲染端自行决定；
@@ -226,7 +233,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 
 ### 4.2 语言与字体回退（i18n）
 
-- **UI chrome 本地化**：`clevis-ui-gpui::i18n` 是渲染端唯一的本地化入口。语言优先级为 `CLEVIS_UI_LANG`（`en`、`en-*`、`zh`、`zh-*` 或 `auto`）> `LC_ALL` / `LC_MESSAGES` / `LANG` 的 `zh*` 判定 > 英文默认。简体中文下翻译顶栏、设置中心标题与 `Core`（`核心`）/空分类提示、文件夹导航、依赖图标题/图例、Inspector、详情页签与固定标签、按钮、Activity 与动态计数/模板（如 `3 个插件`、`还有 12 个插件`、`提供 · 2 个方法`、确认提示等）；自定义分类 ID 属于贡献者数据，按原样展示。
+- **UI chrome 本地化**：`clevis-ui-gpui::i18n` 是渲染端唯一的本地化入口。语言优先级为 `CLEVIS_UI_LANG`（`en`、`en-*`、`zh`、`zh-*` 或 `auto`）> `LC_ALL` / `LC_MESSAGES` / `LANG` 的 `zh*` 判定 > 英文默认。简体中文下翻译顶栏、设置中心标题与 `Core`（`核心`）/空分类提示、启动引导分类名 `Launch Guides`（“启动引导”）与页面空态/按钮/反馈标签（`Package portable`→“生成便携包”、`Package DEB`→“生成 DEB”、`Package RPM`→“生成 RPM”、`Package Windows`→“生成 Windows 安装包”、`Enable autostart`→“启用自动启动”、`Disable autostart`→“停用自动启动”、`Enabled/Disabled`→“已启用/已禁用”、`Autostart on/off`→“自动启动：开/关”、`Previous/Next`→“上一页/下一页”、`Page X/Y`→“第 X/Y 页”等）、文件夹导航、依赖图标题/图例、Inspector、详情页签与固定标签、按钮、Activity 与动态计数/模板（如 `3 个插件`、`还有 12 个插件`、`提供 · 2 个方法`、确认提示等）；自定义分类 ID 属于贡献者数据，按原样展示。
 - **稳定契约**：本地化只改变展示文本，不改变节点 `id`、`action`、payload、surface/node 结构与 `/ui/render/r-gpui elements|click` 的 ID 规则；因此已有自动化与 Agent 交互不随语言切换失效。文档中的截图使用 `CLEVIS_UI_LANG=en` 采集，保持英文界面说明一致。
 - **数据与 chrome 分离**：插件清单的 `description`、接口描述、插件 ID、路径、审计 detail 以及远端 contributor surface 的文本属于插件/数据内容，按原样展示、不做隐式机器翻译；只有精确命中的 UI chrome 标签与模板会被本地化。registry v2 为桌面入口提供显式 `localized` 标题/描述，安装包据此生成 `.desktop` 的 `Name[locale]` / `Comment[locale]` 与 Windows 本地化快捷方式；详见 `doc/desktop-packaging.md`。
 - **CJK 字体回退**：GPUI 的 Linux 默认 fallback 栈不包含 CJK 字体。渲染端在 `render.rs` 通过扩展 trait `FontStackExt` 为所有 `UI_FONT` / `DISPLAY_FONT` / `MONO_FONT` 文本设置 `Font.fallbacks`：`Noto Sans CJK SC`、`Noto Sans CJK TC`、`Noto Sans CJK JP`、`Noto Sans SC`、`WenQuanYi Zen Hei`、`Droid Sans Fallback`、`DejaVu Sans`、`Arial Unicode MS`。这样界面翻译文本与中文插件描述都能正常渲染，不出现缺字方框，也不会覆盖拉丁主字体与字重继承。
@@ -254,6 +261,10 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 
 ![GPUI 渲染端设置中心动态分类：tools 分类由表面 category 字段发现并出现在边栏；选中后同一分类的 left/center 两个 settings surface 在内容区并存](assets/ui-gpui-settings-tools.png)
 
+![GPUI 渲染端设置中心“启动引导”（Launch Guides）本地分类：列出所有 registry launch 入口的本地化标题、owner/id、目标、包名/版本、启用与自动启动状态，并提供 Enable autostart 与 Package portable/DEB/RPM/Windows 按钮（真实 GPUI 运行截图）](assets/ui-gpui-settings-launch.png)
+
+![GPUI 渲染端设置中心“启动引导”空态（真实 GPUI 运行截图）](assets/ui-gpui-settings-launch-empty.png)
+
 ![GPUI 渲染端设置中心打开动画中点（220ms 淡入 + 轻微内缩恢复 + 侧栏渐入），真实 GPUI 运行逐帧截取](assets/ui-gpui-settings-open-mid.png)
 
 ![GPUI 渲染端设置中心关闭动画中点（220ms 淡出），真实 GPUI 运行逐帧截取](assets/ui-gpui-settings-close-mid.png)
@@ -280,9 +291,13 @@ CLEVIS_UI_REDUCE_MOTION=1 ./scripts/demo-ui.sh
 # 真实 GPUI 端到端（X11/Xvfb）：渲染、鼠标聚焦、键盘/退格/CJK 输入、Enter 提交、
 # Escape 失焦 change_action、r-gpui type_text 与错误码、设置关闭/重开状态清理
 xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-input.sh
+
+# 真实 GPUI 启动引导页端到端（X11/Xvfb）：分类发现、空态、入口元数据、
+# UI 生成便携包、错误反馈、自动启动开关与 Core 页面回归
+xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 ```
 
-`verify-ui.sh` 的 `ui 6b` 阶段覆盖 `ui-demo.query` 的 `text_input` 声明字段、`query.submit`/`query.change` 回调更新 surface、缺失/非字符串/对象 value、未声明 action 与过期 `seq` 的错误码，以及失败请求不改变桥与 surface 的 `seq`；`e2e-ui-input.sh` 在真实 GPUI 窗口中验证输入节点渲染与焦点样式、键盘输入/退格/CJK、Enter 提交回调、Escape 失焦 change_action、`type_text` 成功/错误码（`ELEMENT_NOT_FOUND`/`ELEMENT_NOT_EDITABLE`/`UNSUPPORTED`/`BAD_REQUEST`）、`click` 拒绝 text_input 以及设置关闭重开后的输入状态清理，截图与宿主日志保存在 `artifacts/ui-input/`；`clevis-ui`、`ui-bridge`、`ui-demo` 与 `clevis-ui-gpui` 的单元测试覆盖节点校验、桥动作校验、元素快照与输入交互辅助逻辑。
+`verify-ui.sh` 的 `ui 6b` 阶段覆盖 `ui-demo.query` 的 `text_input` 声明字段、`query.submit`/`query.change` 回调更新 surface、缺失/非字符串/对象 value、未声明 action 与过期 `seq` 的错误码，以及失败请求不改变桥与 surface 的 `seq`；`e2e-ui-input.sh` 在真实 GPUI 窗口中验证输入节点渲染与焦点样式、键盘输入/退格/CJK、Enter 提交回调、Escape 失焦 change_action、`type_text` 成功/错误码（`ELEMENT_NOT_FOUND`/`ELEMENT_NOT_EDITABLE`/`UNSUPPORTED`/`BAD_REQUEST`）、`click` 拒绝 text_input 以及设置关闭重开后的输入状态清理，截图与宿主日志保存在 `artifacts/ui-input/`；`e2e-ui-launch.sh` 在真实 GPUI 窗口中验证启动引导分类按钮与空态、注册入口元数据显示（owner/id、目标、包名/版本、启用与自动启动状态）、UI 点击生成便携包（宿主 `launch.package` 写盘、审计 `registry.package` ok、页面反馈包含格式与完整路径）、禁用入口打包失败错误反馈且 UI/宿主保持存活、UI 切换自动启动并持久化/删除记录、切回 Core 后原页面元素仍在，截图与宿主日志保存在 `artifacts/ui-launch/`；`clevis-ui`、`ui-bridge`、`ui-demo` 与 `clevis-ui-gpui` 的单元测试覆盖节点校验、桥动作校验、元素快照、输入交互与启动引导页面构造/本地化辅助逻辑。
 
 手工控制面调用示例（宿主已配置 grant）：
 
@@ -311,6 +326,7 @@ clevis call /ui/render/r-gpui type_text --socket .clevis-ui/control.sock \
 - 设置壳层动画遵守 GPUI `App::reduce_motion`；GPUI 0.3 平台层尚未自动读取桌面系统减少动画偏好，内置渲染端额外支持 `CLEVIS_UI_REDUCE_MOTION=1`（或 `true`/`yes`/`on`）设置该标记；
 - 协议 v1 的 `text_input` 仅支持单行文本（不支持多行/textarea）；`elements` 与 `type_text` 不暴露或接受像素坐标/bounds（本次不实现 bounds）；`type_text` 只替换文本、不自动触发提交 `action` 或 `change_action`；`click` 不支持点击 `text_input`（返回明确错误，需改用 `type_text`，或由真实鼠标点击聚焦后用键盘输入）；scroll / drag 仍未实现；协议仍无自定义颜色/像素布局、无覆盖层/isolation 沙箱；渲染端对每个远端 surface 做归属标记与尺寸/滚动限制；`list_item.depth` 只表达层级提示，`list_item.icon` 只表达 `folder` / `folder_open` 语义（GPUI 文件夹行只画文件夹图标，不画展开三角），文件夹层级构建、当前层级、面包屑与聚焦缩放属于渲染端/贡献者行为；`graph` 节点与边只表达有向语义拓扑，根节点选择、布局、箭头/绕线、缩放平移与配色由渲染端/贡献者决定；
 - 渲染端路径命名空间 `/ui/render/*` 目前作为约定与 bootstrap 授权边界存在，桥尚不维护渲染端注册/能力表；多个渲染端可共享桥快照，但显式身份/注册需要后续扩展（见 4.1）；
-- 交互接口面向后续 Agent：`elements` 给出稳定 ID、动作名、payload、选中/禁用状态与来源（包含 `button`、`text_input`、`list_item` 与 `graph_node`；`text_input` 另含当前 `value`、`change_action` 与 `editable`），`click` 通过 ID 触发同一套受权限约束的动作分发，`type_text` 按完整元素 ID 注入单行文本；ID 过期、元素被禁用或界面已变化时会拒绝点击/输入，调用方应重新 `elements` 后再操作；单次 `click` / `type_text` 只作用于一个元素且不保证动作的异步业务完成（例如远端桥回调需随后再 `sync` 或等下一帧）；
+- 交互接口面向后续 Agent：`elements` 给出稳定 ID、动作名、payload、选中/禁用状态与来源（包含 `button`、`text_input`、`list_item` 与 `graph_node`；`text_input` 另含当前 `value`、`change_action` 与 `editable`），`click` 通过 ID 触发同一套受权限约束的动作分发，`type_text` 按完整元素 ID 注入单行文本；ID 过期、元素被禁用或界面已变化时会拒绝点击/输入，调用方应重新 `elements` 后再操作；单次 `click` / `type_text` 只作用于一个元素且不保证动作的异步业务完成（例如远端桥回调需随后再 `sync` 或等下一帧；启动引导页打包动作在 worker 线程中异步完成，需等待 `launch.feedback` 出现/更新后再判断结果）；
+- 启动引导页是渲染端本地设置 surface（不是远端插件 surface），其按钮动作通过认证控制 socket 直接调用宿主控制方法 `launch.entries` / `launch.package` / `autostart.*`，不经过 `/ui/bridge` 的远程回调，也不允许任意插件借此触发宿主特权操作；打包请求在宿主单线程控制循环内同步执行（UI worker 超时 180 秒），长时间打包会短暂延迟其他控制请求但 UI 渲染线程不会阻塞；
 - `ui-renderer`（挂载 `/ui/render/r-gpui`）当前作为 NativeBackend 插件与宿主内嵌同进程运行，属于可信本地组件；后续可迁移到插件隔离环境（Process/Wasm）而不改变 `/ui/render/r-gpui` 接口、交互元素 ID 规则与 `clevis call` 调用方式；原生 Wayland 窗口暂不支持自截屏；
 - NativeBackend 仍将插件视为可信原生代码；UI 文档边界的安全意义在于阻止远程页面脚本注入、跨插件伪造动作和借 UI 触发宿主特权操作，而不是替代插件隔离（Process/Wasm 仍属于 Stage 3）。

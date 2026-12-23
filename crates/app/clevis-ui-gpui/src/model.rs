@@ -208,6 +208,7 @@ pub fn effective_settings_category<'a>(selected: &str, categories: &'a [String])
 pub fn category_label(category: &str) -> String {
     match category {
         DEFAULT_SETTINGS_CATEGORY => crate::i18n::localize("Core"),
+        crate::launch::LAUNCH_SETTINGS_CATEGORY => crate::i18n::localize("Launch Guides"),
         other => crate::i18n::localize(other),
     }
 }
@@ -292,6 +293,7 @@ mod tests {
             surface("legacy", "settings", None),
             surface("tools", "settings", Some("tools")),
             surface("alpha", "settings", Some("alpha")),
+            surface("launch", "settings", Some("launch")),
             surface("explicit-core", "settings", Some("core")),
             surface("home-only", "home", Some("ignored")),
         ];
@@ -300,12 +302,28 @@ mod tests {
                 .iter()
                 .filter(|surface| surface.contribution.window == "settings"),
         );
-        assert_eq!(categories, vec!["core", "alpha", "tools"]);
+        assert_eq!(categories, vec!["core", "alpha", "launch", "tools"]);
         assert_eq!(effective_settings_category("tools", &categories), "tools");
         assert_eq!(effective_settings_category("missing", &categories), "core");
         assert_eq!(
             effective_settings_category("core", &["core".to_string()]),
             "core"
+        );
+    }
+
+    #[test]
+    fn launch_category_label_maps_to_builtin_chrome_label() {
+        assert_eq!(
+            category_label(crate::launch::LAUNCH_SETTINGS_CATEGORY),
+            crate::i18n::localize("Launch Guides")
+        );
+        assert_ne!(
+            category_label(crate::launch::LAUNCH_SETTINGS_CATEGORY),
+            category_label("custom-category")
+        );
+        assert_eq!(
+            category_label("custom-category"),
+            crate::i18n::localize("custom-category")
         );
     }
 }

@@ -8,24 +8,11 @@ struct LaunchPayload {
     id: String,
 }
 
-pub(crate) fn launch(system: &HostSystem, actor: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let request: LaunchPayload = parse_payload(payload)?;
-    let id = request.id.trim().to_string();
-    if id.is_empty() {
-        return Err("launch requires a non-empty registry entry id".to_string());
-    }
-    let resolved: RegistryResolveResponse = invoke_typed(
-        &system.runtime,
-        "cli",
-        REGISTRY_SERVICE,
-        "resolve",
-        &RegistryResolveRequest { id: id.clone() },
-    )?;
-    if !resolved.found {
-        return Err(format!("launch entry not found: {id}"));
-    }
-    let entry = resolved.entry;
-    validate_launch_entry(&entry)?;
+pub(crate) fn invoke_launch_entry(
+    system: &HostSystem,
+    entry: &RegistryEntry,
+) -> Result<Vec<u8>, String> {
+    validate_launch_entry(entry)?;
 
     if entry.target_service == "/ui/render/r-gpui" && entry.target_method == "info" {
         let activation = system
@@ -68,26 +55,53 @@ pub(crate) fn launch(system: &HostSystem, actor: &str, payload: &[u8]) -> Result
             .error
             .map(|error| format!("{}: {}", error.code, error.message))
             .unwrap_or_else(|| "launch target failed".to_string());
-        system.audit(actor, "launch", &entry.id, "denied", &error);
         return Err(error);
     }
-    system.audit(
-        actor,
-        "launch",
-        &entry.id,
-        "ok",
-        &format!("{} {}", entry.target_service, entry.target_method),
-    );
-    to_json(&json!({
-        "ok": true,
-        "id": entry.id,
-        "title": entry.title,
-        "target_service": entry.target_service,
-        "target_method": entry.target_method,
-        "bytes": response.payload.len(),
-        "payload": String::from_utf8_lossy(&response.payload),
-        "payload_hex": hex_encode(&response.payload)
-    }))
+    Ok(response.payload)
+}
+
+pub(crate) fn launch(system: &HostSystem, actor: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: LaunchPayload = parse_payload(payload)?;
+    let id = request.id.trim().to_string();
+    if id.is_empty() {
+        return Err("launch requires a non-empty registry entry id".to_string());
+    }
+    let resolved: RegistryResolveResponse = invoke_typed(
+        &system.runtime,
+        "cli",
+        REGISTRY_SERVICE,
+        "resolve",
+        &RegistryResolveRequest { id: id.clone() },
+    )?;
+    if !resolved.found {
+        return Err(format!("launch entry not found: {id}"));
+    }
+    let entry = resolved.entry;
+    match invoke_launch_entry(system, &entry) {
+        Ok(response_payload) => {
+            system.audit(
+                actor,
+                "launch",
+                &entry.id,
+                "ok",
+                &format!("{} {}", entry.target_service, entry.target_method),
+            );
+            to_json(&json!({
+                "ok": true,
+                "id": entry.id,
+                "title": entry.title,
+                "target_service": entry.target_service,
+                "target_method": entry.target_method,
+                "bytes": response_payload.len(),
+                "payload": String::from_utf8_lossy(&response_payload),
+                "payload_hex": hex_encode(&response_payload)
+            }))
+        }
+        Err(error) => {
+            system.audit(actor, "launch", &entry.id, "denied", &error);
+            Err(error)
+        }
+    }
 }
 
 fn validate_launch_entry(entry: &RegistryEntry) -> Result<(), String> {

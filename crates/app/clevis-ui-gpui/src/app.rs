@@ -50,6 +50,10 @@ pub struct ClevisUi {
     settings_close_task: Option<Task<()>>,
     pending: Option<PendingAction>,
     notice: Option<Notice>,
+    launch_entries: Vec<crate::launch::LaunchEntryView>,
+    launch_error: Option<String>,
+    launch_feedback: Option<Notice>,
+    launch_page: usize,
     pub(crate) input_focus: gpui::FocusHandle,
     pub(crate) input_states: BTreeMap<String, crate::input::TextInputState>,
     pub(crate) focused_input: Option<crate::input::FocusedInput>,
@@ -234,6 +238,10 @@ impl ClevisUi {
             settings_close_task: None,
             pending: None,
             notice: None,
+            launch_entries: Vec::new(),
+            launch_error: None,
+            launch_feedback: None,
+            launch_page: 0,
             input_focus,
             input_states: BTreeMap::new(),
             focused_input: None,
@@ -259,6 +267,10 @@ impl ClevisUi {
             settings_open: self.settings.is_visible(),
             pending: self.pending.as_ref(),
             notice: self.notice.as_ref(),
+            launch_entries: &self.launch_entries,
+            launch_error: self.launch_error.as_deref(),
+            launch_feedback: self.launch_feedback.as_ref(),
+            launch_page: self.launch_page,
         }
     }
 
@@ -561,6 +573,8 @@ impl ClevisUi {
                 WorkerEvent::Admin {
                     snapshot,
                     audit,
+                    launch,
+                    launch_error,
                     error,
                 } => {
                     if let Some(snapshot) = snapshot {
@@ -570,6 +584,20 @@ impl ClevisUi {
                         self.ensure_selection();
                     }
                     self.admin_error = error;
+                    if let Some(launch) = launch {
+                        self.launch_entries = launch;
+                        let total_pages = if self.launch_entries.is_empty() {
+                            1
+                        } else {
+                            self.launch_entries
+                                .len()
+                                .div_ceil(crate::admin::LAUNCH_PAGE_SIZE)
+                        };
+                        if self.launch_page >= total_pages {
+                            self.launch_page = total_pages - 1;
+                        }
+                    }
+                    self.launch_error = launch_error;
                 }
                 WorkerEvent::Remote {
                     changed,
@@ -582,7 +610,24 @@ impl ClevisUi {
                     self.bridge_error = error;
                 }
                 WorkerEvent::Notice { text, tone } => {
-                    self.notice = Some(Notice { text, tone });
+                    let notice = Notice { text, tone };
+                    self.notice = Some(notice.clone());
+                    self.launch_feedback = Some(notice);
+                }
+                WorkerEvent::PackageResult {
+                    id,
+                    format,
+                    message,
+                    tone,
+                } => {
+                    let text = if message.trim().is_empty() {
+                        format!("Package {format} for {id} finished")
+                    } else {
+                        message
+                    };
+                    let notice = Notice { text, tone };
+                    self.notice = Some(notice.clone());
+                    self.launch_feedback = Some(notice);
                 }
             }
         }
@@ -865,6 +910,85 @@ impl ClevisUi {
             }
             "admin.cancel" => {
                 self.pending = None;
+            }
+            "launch.page.prev" => {
+                self.launch_page = self.launch_page.saturating_sub(1);
+            }
+            "launch.page.next" => {
+                self.launch_page = self.launch_page.saturating_add(1);
+            }
+            "launch.package" => {
+                let id = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                let format = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("format"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|format| !format.is_empty());
+                match (id, format) {
+                    (Some(id), Some(format)) => {
+                        let _ = self.cmd_tx.send(WorkerCommand::PackageLaunch {
+                            id: id.to_string(),
+                            format: format.to_string(),
+                        });
+                        let feedback = Notice {
+                            text: format!("Building {format} for {id}..."),
+                            tone: UiTone::Info,
+                        };
+                        self.notice = Some(feedback.clone());
+                        self.launch_feedback = Some(feedback);
+                    }
+                    _ => {
+                        let feedback = Notice {
+                            text: "Package request requires id and format".into(),
+                            tone: UiTone::Warning,
+                        };
+                        self.notice = Some(feedback.clone());
+                        self.launch_feedback = Some(feedback);
+                    }
+                }
+            }
+            "launch.autostart.enable" | "launch.autostart.disable" => {
+                let id = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                match id {
+                    Some(id) => {
+                        let method = if action == "launch.autostart.enable" {
+                            "autostart.enable"
+                        } else {
+                            "autostart.disable"
+                        };
+                        let label = format!("{method} {id}");
+                        let _ = self.cmd_tx.send(WorkerCommand::AdminAction {
+                            label: label.clone(),
+                            method: method.to_string(),
+                            payload: json!({"id": id}),
+                        });
+                        let feedback = Notice {
+                            text: format!("Requested {label}"),
+                            tone: UiTone::Info,
+                        };
+                        self.notice = Some(feedback.clone());
+                        self.launch_feedback = Some(feedback);
+                    }
+                    None => {
+                        let feedback = Notice {
+                            text: "Autostart request requires id".into(),
+                            tone: UiTone::Warning,
+                        };
+                        self.notice = Some(feedback.clone());
+                        self.launch_feedback = Some(feedback);
+                    }
+                }
             }
             "plugin.reload" | "plugin.enable" => {
                 if let Some(plugin_id) = plugin_id {

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub struct HostConfig {
     pub plugin_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub autostart_dir: PathBuf,
     pub control_socket: PathBuf,
     pub db_shards: usize,
     pub trust_policy: TrustMode,
@@ -25,6 +26,7 @@ impl HostConfig {
         let mut config_flag: Option<PathBuf> = None;
         let mut plugin_dir_flag: Option<PathBuf> = None;
         let mut data_dir_flag: Option<PathBuf> = None;
+        let mut autostart_dir_flag: Option<PathBuf> = None;
         let mut control_socket_flag: Option<PathBuf> = None;
         let mut db_shards_flag: Option<usize> = None;
         let mut trust_policy_flag: Option<String> = None;
@@ -53,6 +55,12 @@ impl HostConfig {
                     index += 1;
                     data_dir_flag = Some(PathBuf::from(
                         args.get(index).ok_or("--data-dir requires a path")?,
+                    ));
+                }
+                "--autostart-dir" => {
+                    index += 1;
+                    autostart_dir_flag = Some(PathBuf::from(
+                        args.get(index).ok_or("--autostart-dir requires a path")?,
                     ));
                 }
                 "--control-socket" => {
@@ -152,6 +160,19 @@ impl HostConfig {
             base_dir.join(".clevis-data")
         };
 
+        let autostart_dir = if let Some(path) = autostart_dir_flag {
+            path
+        } else if let Some(value) = file_values.get("autostart_dir") {
+            resolve_config_value(value, &base_dir, "autostart_dir")?
+        } else if let Some(value) = env::var("CLEVIS_AUTOSTART_DIR")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            PathBuf::from(value)
+        } else {
+            data_dir.join("autostart")
+        };
+
         let control_socket = if let Some(path) = control_socket_flag {
             path
         } else if let Some(value) = file_values.get("control_socket") {
@@ -249,6 +270,7 @@ impl HostConfig {
             Self {
                 plugin_dir,
                 data_dir,
+                autostart_dir,
                 control_socket,
                 db_shards,
                 trust_policy,
@@ -277,6 +299,10 @@ impl HostConfig {
             Some(value) => resolve_config_value(value, &base_dir, "data_dir")?,
             None => base_dir.join(".clevis-data"),
         };
+        let autostart_dir = match values.get("autostart_dir") {
+            Some(value) => resolve_config_value(value, &base_dir, "autostart_dir")?,
+            None => data_dir.join("autostart"),
+        };
         let control_socket = match values.get("control_socket") {
             Some(value) => resolve_config_value(value, &base_dir, "control_socket")?,
             None => base_dir.join(".clevis-control.sock"),
@@ -290,11 +316,12 @@ impl HostConfig {
         };
         if plugin_dir != self.plugin_dir
             || data_dir != self.data_dir
+            || autostart_dir != self.autostart_dir
             || control_socket != self.control_socket
             || db_shards != self.db_shards
         {
             return Err(
-                "plugin_dir, data_dir, control_socket and db_shards are immutable at runtime"
+                "plugin_dir, data_dir, autostart_dir, control_socket and db_shards are immutable at runtime"
                     .into(),
             );
         }
@@ -359,6 +386,7 @@ fn parse_config_text(text: &str) -> Result<HashMap<String, String>, String> {
             key,
             "plugin_dir"
                 | "data_dir"
+                | "autostart_dir"
                 | "control_socket"
                 | "db_shards"
                 | "trust_policy"
@@ -545,6 +573,46 @@ mod tests {
         assert_eq!(reloaded.drain_timeout_ms, 1234);
         fs::write(&config_path, "plugin_dir ./other\n").unwrap();
         assert!(config.reload_mutable().unwrap_err().contains("immutable"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_autostart_dir_default_and_overrides() {
+        let dir = temp_dir();
+        let config_path = dir.join("clevis.conf");
+        fs::write(&config_path, "data_dir ./data\n").unwrap();
+        let config_args = vec![
+            "--config".to_string(),
+            config_path.to_string_lossy().into_owned(),
+        ];
+        let (config, _) = HostConfig::resolve(&config_args).unwrap();
+        assert_eq!(config.autostart_dir, dir.join("./data/autostart"));
+
+        fs::write(
+            &config_path,
+            "data_dir ./data\nautostart_dir ./custom-autostart\n",
+        )
+        .unwrap();
+        let (config, _) = HostConfig::resolve(&config_args).unwrap();
+        assert_eq!(config.autostart_dir, dir.join("./custom-autostart"));
+
+        let mut cli_args = config_args.clone();
+        let override_dir = dir.join("cli-autostart");
+        cli_args.push("--autostart-dir".to_string());
+        cli_args.push(override_dir.to_string_lossy().into_owned());
+        let (config, _) = HostConfig::resolve(&cli_args).unwrap();
+        assert_eq!(config.autostart_dir, override_dir);
+
+        fs::write(&config_path, "data_dir ./data\nautostart_dir ./changed\n").unwrap();
+        let (mut reloaded, _) = HostConfig::resolve(&config_args).unwrap();
+        fs::write(
+            &config_path,
+            "data_dir ./data\nautostart_dir ./changed-again\n",
+        )
+        .unwrap();
+        let error = reloaded.reload_mutable().unwrap_err();
+        assert!(error.contains("autostart_dir"));
+        reloaded.trust_policy = TrustMode::Strict;
         let _ = fs::remove_dir_all(&dir);
     }
 }

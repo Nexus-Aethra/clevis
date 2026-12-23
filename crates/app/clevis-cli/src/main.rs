@@ -52,6 +52,7 @@ fn run() -> Result<(), String> {
         "call" => call(&args[1..]),
         "registry" => registry(&args[1..]),
         "launch" => launch(&args[1..]),
+        "autostart" => autostart(&args[1..]),
         "migrate" => migrate(&args[1..]),
         "build" => build_cmd(&args[1..]),
         "install" => install_cmd(&args[1..], false),
@@ -86,6 +87,7 @@ fn print_help() {
     );
     println!("  clevis registry list|show|register|package|desktop ...");
     println!("  clevis launch <entry-id> [--socket PATH]");
+    println!("  clevis autostart list|enable <entry-id>|disable <entry-id> [--socket PATH]");
     println!("  clevis migrate status [--socket PATH]");
     println!("  clevis build <source> [--out DIR] [--backend cargo|npm|git|local] [--rev REV]");
     println!("  clevis install|update <package-dir> [--socket PATH]");

@@ -50,6 +50,17 @@ pub(crate) fn build(
             false,
         )?;
         write_file(
+            root.join(format!("{install_rel}/autostart.json")),
+            &autostart_json(prepared, "deb-installer")?,
+            false,
+        )?;
+        let postinst_path = root.join("DEBIAN/postinst");
+        write_file(&postinst_path, postinst_script(prepared).as_bytes(), true)?;
+        set_mode(&postinst_path, 0o755)?;
+        let prerm_path = root.join("DEBIAN/prerm");
+        write_file(&prerm_path, prerm_script(prepared).as_bytes(), true)?;
+        set_mode(&prerm_path, 0o755)?;
+        write_file(
             root.join(desktop_rel),
             desktop_entry(&prepared.install_root, prepared).as_bytes(),
             false,
@@ -85,5 +96,25 @@ fn control_file(prepared: &PreparedEntry, architecture: &str) -> String {
         prepared.vendor,
         prepared.entry.title.replace(['\r', '\n'], " "),
         description
+    )
+}
+
+pub(crate) fn postinst_script(prepared: &PreparedEntry) -> String {
+    let autostart_dir = desktop::shell_quote(&prepared.autostart_dir);
+    let autostart_file = desktop::shell_quote(&autostart_record_path(prepared));
+    let packaged = desktop::shell_quote(&format!(
+        "{}/autostart.json",
+        prepared.install_root.trim_end_matches('/')
+    ));
+    format!(
+        "#!/bin/sh\nset -e\nAUTOSTART_DIR={autostart_dir}\nAUTOSTART_FILE={autostart_file}\ncase \"$1\" in\n  configure)\n    if mkdir -p \"$AUTOSTART_DIR\" && chmod 700 \"$AUTOSTART_DIR\" 2>/dev/null; then\n      :\n    else\n      echo \"warning: failed to prepare autostart directory $AUTOSTART_DIR\" >&2\n    fi\n    if cp -f {packaged} \"$AUTOSTART_FILE\" && chmod 600 \"$AUTOSTART_FILE\"; then\n      :\n    else\n      echo \"warning: failed to register autostart entry $AUTOSTART_FILE\" >&2\n    fi\n    ;;\nesac\nexit 0\n"
+    )
+}
+
+pub(crate) fn prerm_script(prepared: &PreparedEntry) -> String {
+    let autostart_dir = desktop::shell_quote(&prepared.autostart_dir);
+    let autostart_file = desktop::shell_quote(&autostart_record_path(prepared));
+    format!(
+        "#!/bin/sh\nset -e\nAUTOSTART_DIR={autostart_dir}\nAUTOSTART_FILE={autostart_file}\ncase \"$1\" in\n  remove|deconfigure)\n    rm -f \"$AUTOSTART_FILE\" || true\n    rmdir \"$AUTOSTART_DIR\" 2>/dev/null || true\n    ;;\nesac\nexit 0\n"
     )
 }

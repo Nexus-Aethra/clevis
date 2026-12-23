@@ -65,6 +65,32 @@ fn localize_zh(text: &str) -> String {
         "Settings" => "设置".into(),
         "Close settings" => "关闭设置".into(),
         "Core" => "核心".into(),
+        "Launch Guides" => "启动引导".into(),
+        "Startup entries from /common/registry with package generation and host autostart control." => {
+            "来自 /common/registry 的启动入口，可生成安装包并控制宿主自动启动。".into()
+        }
+        "No launch entries registered." => "尚未注册启动入口。".into(),
+        "Register a kind=launch entry in /common/registry to manage startup guides and packages." => {
+            "请在 /common/registry 注册 kind=launch 入口以管理启动引导与安装包。".into()
+        }
+        "Last package result" => "最近打包结果".into(),
+        "Package portable" => "生成便携包".into(),
+        "Package DEB" => "生成 DEB".into(),
+        "Package RPM" => "生成 RPM".into(),
+        "Package Windows" => "生成 Windows 安装包".into(),
+        "Enable autostart" => "启用自动启动".into(),
+        "Disable autostart" => "停用自动启动".into(),
+        "Enabled" => "已启用".into(),
+        "Disabled" => "已禁用".into(),
+        "Autostart on" => "自动启动：开".into(),
+        "Autostart off" => "自动启动：关".into(),
+        "Previous" => "上一页".into(),
+        "Next" => "下一页".into(),
+        "Owner/id" => "所有者/ID".into(),
+        "Target" => "目标".into(),
+        "Package" => "安装包".into(),
+        "Autostart" => "自动启动".into(),
+        "inactive" => "未激活".into(),
         "No settings in this category." => "此分类中暂无设置页面。".into(),
         "ERROR" => "错误".into(),
         "NOTICE" => "提示".into(),
@@ -164,6 +190,13 @@ fn localize_dynamic(text: &str) -> Option<String> {
             return Some(format!("已聚焦{focused}：高亮箭头标注其直接导入与依赖方。"));
         }
     }
+    if let Some(rest) = text.strip_prefix("Page ") {
+        if let Some((page, total)) = rest.split_once('/') {
+            if page.parse::<usize>().is_ok() && total.parse::<usize>().is_ok() {
+                return Some(format!("第 {page}/{total} 页"));
+            }
+        }
+    }
     if let Some(rest) = text.strip_prefix('+') {
         if let Some(number) = rest.strip_suffix(" more plugins") {
             if number.parse::<usize>().is_ok() {
@@ -259,5 +292,43 @@ mod tests {
             "重载？此操作会变更实时控制平面。"
         );
         assert_eq!(localize_zh("plugin-id"), "plugin-id");
+    }
+
+    #[test]
+    fn translations_cover_launch_guides_chrome() {
+        assert_eq!(localize_zh("Launch Guides"), "启动引导");
+        assert_eq!(
+            localize_zh(
+                "Startup entries from /common/registry with package generation and host autostart control."
+            ),
+            "来自 /common/registry 的启动入口，可生成安装包并控制宿主自动启动。"
+        );
+        assert_eq!(
+            localize_zh("No launch entries registered."),
+            "尚未注册启动入口。"
+        );
+        assert_eq!(
+            localize_zh(
+                "Register a kind=launch entry in /common/registry to manage startup guides and packages."
+            ),
+            "请在 /common/registry 注册 kind=launch 入口以管理启动引导与安装包。"
+        );
+        assert_eq!(localize_zh("Last package result"), "最近打包结果");
+        assert_eq!(localize_zh("Package portable"), "生成便携包");
+        assert_eq!(localize_zh("Package DEB"), "生成 DEB");
+        assert_eq!(localize_zh("Package RPM"), "生成 RPM");
+        assert_eq!(localize_zh("Package Windows"), "生成 Windows 安装包");
+        assert_eq!(localize_zh("Enable autostart"), "启用自动启动");
+        assert_eq!(localize_zh("Disable autostart"), "停用自动启动");
+        assert_eq!(localize_zh("Enabled"), "已启用");
+        assert_eq!(localize_zh("Disabled"), "已禁用");
+        assert_eq!(localize_zh("Autostart on"), "自动启动：开");
+        assert_eq!(localize_zh("Autostart off"), "自动启动：关");
+        assert_eq!(localize_zh("Previous"), "上一页");
+        assert_eq!(localize_zh("Next"), "下一页");
+        assert_eq!(localize_zh("Page 2/3"), "第 2/3 页");
+        // Registry data must stay verbatim.
+        assert_eq!(localize_zh("Package Demo"), "Package Demo");
+        assert_eq!(localize_zh("portable-installer"), "portable-installer");
     }
 }
