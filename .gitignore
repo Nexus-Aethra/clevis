@@ -51,3 +51,7 @@ artifacts/
 
 # Launch autostart verification staging
 .clevis-autostart/
+
+# Local UI preview and media e2e staging
+.clevis-preview-*/
+.clevis-ui-media-e2e/
