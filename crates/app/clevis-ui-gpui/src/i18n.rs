@@ -65,7 +65,37 @@ fn localize_zh(text: &str) -> String {
         "Settings" => "设置".into(),
         "Close settings" => "关闭设置".into(),
         "Core" => "核心".into(),
+        "General" => "通用".into(),
         "Launch Guides" => "启动引导".into(),
+        "Appearance" => "外观".into(),
+        "Theme" => "主题".into(),
+        "Dark" => "深色".into(),
+        "Light" => "浅色".into(),
+        "System" => "跟随系统".into(),
+        "Accent color" => "强调色".into(),
+        "Accent" => "强调色".into(),
+        "Blue" => "蓝色".into(),
+        "Violet" => "紫色".into(),
+        "Emerald" => "翠绿".into(),
+        "Amber" => "琥珀".into(),
+        "Rose" => "玫红".into(),
+        "system" => "系统".into(),
+        "Preview" => "预览".into(),
+        "Primary" => "主按钮".into(),
+        "Active theme:" => "当前主题：".into(),
+        "System follows the desktop appearance; currently" => "跟随系统桌面外观，当前为".into(),
+        "Appearance preferences apply immediately to the Clevis shell and connected UI surfaces, and are saved across host restarts." => {
+            "外观偏好会立即应用到 Clevis 外壳与连接的 UI 界面，并在宿主重启后保持。".into()
+        }
+        "Accent color drives primary buttons, focus rings, selections and highlighted surfaces across Clevis and Banana." => {
+            "强调色会应用于 Clevis 与 Banana 的主按钮、焦点环、选中项和高亮界面。".into()
+        }
+        "Primary buttons, active selections and focus rings update instantly." => {
+            "主按钮、选中项与焦点环会立即更新。".into()
+        }
+        "Saved to the ui-renderer plugin configuration and restored on the next host start." => {
+            "保存至 ui-renderer 插件配置，并在下次启动宿主时恢复。".into()
+        }
         "Startup entries from /common/registry with package generation and host autostart control." => {
             "来自 /common/registry 的启动入口，可生成安装包并控制宿主自动启动。".into()
         }
@@ -271,6 +301,12 @@ mod tests {
         assert_eq!(localize_zh("Settings"), "设置");
         assert_eq!(localize_zh("Close settings"), "关闭设置");
         assert_eq!(localize_zh("Core"), "核心");
+        assert_eq!(localize_zh("General"), "通用");
+        assert_eq!(localize_zh("Theme"), "主题");
+        assert_eq!(localize_zh("Dark"), "深色");
+        assert_eq!(localize_zh("Light"), "浅色");
+        assert_eq!(localize_zh("System"), "跟随系统");
+        assert_eq!(localize_zh("Accent color"), "强调色");
         assert_eq!(
             localize_zh("No settings in this category."),
             "此分类中暂无设置页面。"

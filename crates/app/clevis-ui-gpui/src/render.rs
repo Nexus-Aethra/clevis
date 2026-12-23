@@ -2,13 +2,18 @@ use crate::app::ClevisUi;
 use crate::graph;
 use crate::interaction::element_key_for;
 use crate::model::ActionOrigin;
-use clevis_ui::{UiGraphNode, UiIcon, UiNode, UiTextStyle, UiTone};
+use crate::overlay::{apply_easing, lerp_pose, OverlayPose, OverlaySpec, OverlayTween};
+use clevis_ui::{
+    UiAlign, UiGraphNode, UiIcon, UiImageFit, UiMediaKind, UiNode, UiScrollAxis, UiTextStyle,
+    UiTone,
+};
 use gpui::prelude::*;
 use gpui::{
-    div, point, px, relative, rems, rgb, AnyElement, Context, FontFallbacks, FontWeight,
-    MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, PinchEvent, Rgba, ScrollDelta,
-    ScrollEvent, SharedString, Styled,
+    div, img, point, px, relative, rems, rgb, Animation, AnimationExt, AnyElement, Context,
+    FontFallbacks, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder,
+    PinchEvent, Rgba, ScrollDelta, ScrollEvent, SharedString, Styled,
 };
+use std::time::{Duration, Instant};
 
 pub(crate) const UI_FONT: &str = "Inter";
 pub(crate) const DISPLAY_FONT: &str = "Inter Display";
@@ -69,109 +74,280 @@ impl Default for GraphView {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Theme {
+pub enum ThemeBase {
     #[default]
     Black,
     White,
 }
 
-impl Theme {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccentColor {
+    #[default]
+    Blue,
+    Violet,
+    Emerald,
+    Amber,
+    Rose,
+}
+
+impl AccentColor {
+    pub const ALL: [Self; 5] = [
+        Self::Blue,
+        Self::Violet,
+        Self::Emerald,
+        Self::Amber,
+        Self::Rose,
+    ];
+
     pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "black" => Ok(Self::Black),
-            "white" => Ok(Self::White),
-            other => Err(format!("--theme must be black or white, got: {other}")),
+        match value.trim().to_ascii_lowercase().as_str() {
+            "blue" | "default" => Ok(Self::Blue),
+            "violet" | "purple" => Ok(Self::Violet),
+            "emerald" | "green" => Ok(Self::Emerald),
+            "amber" | "yellow" | "orange" => Ok(Self::Amber),
+            "rose" | "pink" | "red" => Ok(Self::Rose),
+            other => Err(format!("unknown accent color: {other}")),
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Black => "black",
-            Self::White => "white",
+            Self::Blue => "blue",
+            Self::Violet => "violet",
+            Self::Emerald => "emerald",
+            Self::Amber => "amber",
+            Self::Rose => "rose",
         }
     }
 
-    pub fn base_bg(self) -> Rgba {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Black => rgb(0x000000),
-            Self::White => rgb(0xffffff),
+            Self::Blue => "Blue",
+            Self::Violet => "Violet",
+            Self::Emerald => "Emerald",
+            Self::Amber => "Amber",
+            Self::Rose => "Rose",
+        }
+    }
+
+    pub fn colors(self, base: ThemeBase) -> (Rgba, Rgba) {
+        match (self, base) {
+            (Self::Blue, ThemeBase::Black) => (rgb(0x8ea2ff), rgb(0xc9d3ff)),
+            (Self::Blue, ThemeBase::White) => (rgb(0x4c5bd4), rgb(0x3341a8)),
+            (Self::Violet, ThemeBase::Black) => (rgb(0xb39bff), rgb(0xded2ff)),
+            (Self::Violet, ThemeBase::White) => (rgb(0x6d42cf), rgb(0x4a2a98)),
+            (Self::Emerald, ThemeBase::Black) => (rgb(0x5fe3ad), rgb(0xbdf7e2)),
+            (Self::Emerald, ThemeBase::White) => (rgb(0x0b8a60), rgb(0x08664a)),
+            (Self::Amber, ThemeBase::Black) => (rgb(0xf2c56b), rgb(0xfde7b5)),
+            (Self::Amber, ThemeBase::White) => (rgb(0x9a5f00), rgb(0x734700)),
+            (Self::Rose, ThemeBase::Black) => (rgb(0xff8fb3), rgb(0xffd2df)),
+            (Self::Rose, ThemeBase::White) => (rgb(0xc23163), rgb(0x96244c)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeMode {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "dark" | "black" => Ok(Self::Dark),
+            "light" | "white" => Ok(Self::Light),
+            "system" | "auto" => Ok(Self::System),
+            other => Err(format!("unknown theme mode: {other}")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "System",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppearanceSettings {
+    pub mode: ThemeMode,
+    pub accent: AccentColor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppearanceRuntime {
+    pub settings: AppearanceSettings,
+    pub effective: Theme,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub base: ThemeBase,
+    pub accent: AccentColor,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            base: ThemeBase::Black,
+            accent: AccentColor::Blue,
+        }
+    }
+}
+
+impl Theme {
+    pub fn black() -> Self {
+        Self {
+            base: ThemeBase::Black,
+            accent: AccentColor::Blue,
+        }
+    }
+
+    pub fn white() -> Self {
+        Self {
+            base: ThemeBase::White,
+            accent: AccentColor::Blue,
+        }
+    }
+
+    pub fn from_appearance(settings: AppearanceSettings, system_dark: bool) -> Self {
+        let base = match settings.mode {
+            ThemeMode::Dark => ThemeBase::Black,
+            ThemeMode::Light => ThemeBase::White,
+            ThemeMode::System => {
+                if system_dark {
+                    ThemeBase::Black
+                } else {
+                    ThemeBase::White
+                }
+            }
+        };
+        Self {
+            base,
+            accent: settings.accent,
+        }
+    }
+
+    pub fn with_base(mut self, base: ThemeBase) -> Self {
+        self.base = base;
+        self
+    }
+
+    pub fn with_accent(mut self, accent: AccentColor) -> Self {
+        self.accent = accent;
+        self
+    }
+
+    pub fn name(self) -> &'static str {
+        match self.base {
+            ThemeBase::Black => "black",
+            ThemeBase::White => "white",
+        }
+    }
+
+    pub fn mode_name(self) -> &'static str {
+        self.name()
+    }
+
+    pub fn accent_name(self) -> &'static str {
+        self.accent.name()
+    }
+
+    pub fn base_bg(self) -> Rgba {
+        match self.base {
+            ThemeBase::Black => rgb(0x000000),
+            ThemeBase::White => rgb(0xffffff),
         }
     }
 
     pub fn surface_bg(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x0b0b0e),
-            Self::White => rgb(0xf6f6f8),
+        match self.base {
+            ThemeBase::Black => rgb(0x0b0b0e),
+            ThemeBase::White => rgb(0xf6f6f8),
         }
     }
 
     pub fn surface_hover(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x17171c),
-            Self::White => rgb(0xececef),
+        match self.base {
+            ThemeBase::Black => rgb(0x17171c),
+            ThemeBase::White => rgb(0xececef),
         }
     }
 
     pub fn field_bg(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x141418),
-            Self::White => rgb(0xf0f0f3),
+        match self.base {
+            ThemeBase::Black => rgb(0x141418),
+            ThemeBase::White => rgb(0xf0f0f3),
         }
     }
 
     pub fn field_hover(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x1d1d23),
-            Self::White => rgb(0xe3e3e8),
+        match self.base {
+            ThemeBase::Black => rgb(0x1d1d23),
+            ThemeBase::White => rgb(0xe3e3e8),
         }
     }
 
     pub fn divider(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x1a1a20),
-            Self::White => rgb(0xe9e9ee),
+        match self.base {
+            ThemeBase::Black => rgb(0x1a1a20),
+            ThemeBase::White => rgb(0xe9e9ee),
         }
     }
 
     pub fn text_primary(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0xf1f1f4),
-            Self::White => rgb(0x121216),
+        match self.base {
+            ThemeBase::Black => rgb(0xf1f1f4),
+            ThemeBase::White => rgb(0x121216),
         }
     }
 
     pub fn text_secondary(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0xb5b6c0),
-            Self::White => rgb(0x3e3f47),
+        match self.base {
+            ThemeBase::Black => rgb(0xb5b6c0),
+            ThemeBase::White => rgb(0x3e3f47),
         }
     }
 
     pub fn text_muted(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x81828d),
-            Self::White => rgb(0x6a6b75),
+        match self.base {
+            ThemeBase::Black => rgb(0x81828d),
+            ThemeBase::White => rgb(0x6a6b75),
         }
     }
 
     pub fn text_faint(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x565761),
-            Self::White => rgb(0x9a9ba5),
+        match self.base {
+            ThemeBase::Black => rgb(0x565761),
+            ThemeBase::White => rgb(0x9a9ba5),
         }
     }
 
     pub fn accent(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0x8ea2ff),
-            Self::White => rgb(0x4c5bd4),
-        }
+        self.accent.colors(self.base).0
     }
 
     pub fn accent_soft(self) -> Rgba {
-        match self {
-            Self::Black => rgb(0xc9d3ff),
-            Self::White => rgb(0x3341a8),
+        self.accent.colors(self.base).1
+    }
+
+    pub fn on_accent(self) -> Rgba {
+        match self.base {
+            ThemeBase::Black => rgb(0x0b0b10),
+            ThemeBase::White => rgb(0xffffff),
         }
     }
 
@@ -179,17 +355,17 @@ impl Theme {
         match tone {
             UiTone::Neutral => self.text_secondary(),
             UiTone::Info => self.accent(),
-            UiTone::Success => match self {
-                Self::Black => rgb(0x5fe3ad),
-                Self::White => rgb(0x0b8a60),
+            UiTone::Success => match self.base {
+                ThemeBase::Black => rgb(0x5fe3ad),
+                ThemeBase::White => rgb(0x0b8a60),
             },
-            UiTone::Warning => match self {
-                Self::Black => rgb(0xf2c56b),
-                Self::White => rgb(0x9a5f00),
+            UiTone::Warning => match self.base {
+                ThemeBase::Black => rgb(0xf2c56b),
+                ThemeBase::White => rgb(0x9a5f00),
             },
-            UiTone::Danger => match self {
-                Self::Black => rgb(0xff7f8e),
-                Self::White => rgb(0xcc3347),
+            UiTone::Danger => match self.base {
+                ThemeBase::Black => rgb(0xff7f8e),
+                ThemeBase::White => rgb(0xcc3347),
             },
         }
     }
@@ -210,7 +386,7 @@ fn text_block_with_style(
     style: UiTextStyle,
     color_override: Option<Rgba>,
 ) -> AnyElement {
-    let mut el = div().flex().flex_col();
+    let mut el = div().flex().flex_col().min_w(px(0.));
     el = match style {
         UiTextStyle::Heading => el
             .text_size(rems(1.25))
@@ -395,22 +571,43 @@ pub fn render_node(
             title,
             tone,
             grow,
+            padding,
+            max_width,
+            align,
+            elevated,
             children,
             ..
         } => {
             let background = match tone {
-                Some(tone) => theme.tone(*tone).opacity(0.08),
+                Some(tone) => theme.tone(*tone).opacity(0.10),
                 None => theme.surface_bg(),
+            };
+            let border = match tone {
+                Some(tone) => theme.tone(*tone).opacity(0.24),
+                None => theme.divider(),
             };
             let mut el = div()
                 .flex()
                 .flex_col()
-                .gap(px(12.))
+                .gap(px(10.))
                 .w_full()
                 .min_w(px(0.))
-                .p(px(16.))
+                .p(px(padding.unwrap_or(16) as f32))
                 .rounded_xl()
-                .bg(background);
+                .bg(background)
+                .border_1()
+                .border_color(border);
+            if let Some(max_width) = max_width {
+                el = el.max_w(px(*max_width as f32));
+                match align.unwrap_or(UiAlign::Start) {
+                    UiAlign::Start => {}
+                    UiAlign::Center => el = el.self_center(),
+                    UiAlign::End => el = el.self_end(),
+                }
+            }
+            if *elevated {
+                el = el.shadow_lg();
+            }
             if *grow {
                 el = el.flex_1().min_h(px(0.));
             }
@@ -535,15 +732,15 @@ pub fn render_node(
                 (theme.surface_bg(), theme.text_faint(), theme.surface_bg())
             } else if *selected {
                 (
-                    theme.accent().opacity(0.16),
+                    theme.accent().opacity(0.20),
                     theme.accent_soft(),
-                    theme.accent().opacity(0.24),
+                    theme.accent().opacity(0.28),
                 )
             } else if is_primary {
                 (
-                    theme.accent().opacity(0.14),
-                    theme.accent_soft(),
-                    theme.accent().opacity(0.22),
+                    theme.accent(),
+                    theme.on_accent(),
+                    theme.accent().opacity(0.88),
                 )
             } else if *tone == UiTone::Neutral {
                 (theme.field_bg(), theme.text_primary(), theme.field_hover())
@@ -559,9 +756,9 @@ pub fn render_node(
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .h(px(if *compact { 24. } else { 32. }))
-                .px(px(if *compact { 8. } else { 12. }))
-                .rounded_md()
+                .h(px(if *compact { 26. } else { 34. }))
+                .px(px(if *compact { 9. } else { 14. }))
+                .rounded_lg()
                 .bg(background)
                 .text_size(rems(if *compact { 0.6875 } else { 0.75 }))
                 .font_stack(UI_FONT)
@@ -603,6 +800,8 @@ pub fn render_node(
             change_action,
             payload,
             disabled,
+            autofocus: _,
+            escape_action,
         } => {
             let key = element_key_for(origin, id);
             let declared = value.clone();
@@ -610,7 +809,7 @@ pub fn render_node(
             let cursor = ui.input_cursor(&key, &current);
             let marked = ui.input_marked(&key);
             let focused = !*disabled && ui.is_input_focused(&key);
-            let mut outer = div().flex().flex_col().gap(px(4.)).min_w(px(0.)).w_full();
+            let mut outer = div().flex().flex_col().gap(px(5.)).min_w(px(0.)).w_full();
             if let Some(label) = label {
                 outer = outer.child(
                     div()
@@ -623,6 +822,8 @@ pub fn render_node(
             }
             let background = if *disabled {
                 theme.surface_bg()
+            } else if focused {
+                theme.field_hover()
             } else {
                 theme.field_bg()
             };
@@ -636,9 +837,9 @@ pub fn render_node(
                 .flex()
                 .flex_row()
                 .items_center()
-                .h(px(34.))
-                .px(px(10.))
-                .rounded_md()
+                .h(px(40.))
+                .px(px(12.))
+                .rounded_lg()
                 .bg(background)
                 .border_1()
                 .border_color(if focused {
@@ -703,6 +904,7 @@ pub fn render_node(
                 let action = action.clone();
                 let change_action = change_action.clone();
                 let payload = payload.clone();
+                let escape_action = escape_action.clone();
                 let declared_for_click = declared.clone();
                 let key_for_click = key.clone();
                 field = field.cursor_text().on_mouse_down(
@@ -716,6 +918,7 @@ pub fn render_node(
                                 action: action.clone(),
                                 change_action: change_action.clone(),
                                 payload: payload.clone(),
+                                escape_action: escape_action.clone(),
                             },
                             declared_for_click.clone(),
                             window,
@@ -887,6 +1090,386 @@ pub fn render_node(
                 let height = size.unwrap_or(2) as f32 * 4.0;
                 div().h(px(height)).w_full().into_any_element()
             }
+        }
+        UiNode::Image {
+            id,
+            src,
+            alt,
+            fit,
+            width,
+            height,
+            action,
+            payload,
+        } => render_media_node(
+            theme,
+            UiMediaKind::Png,
+            id,
+            src,
+            alt.as_deref(),
+            *fit,
+            *width,
+            *height,
+            action.as_deref(),
+            payload.as_ref(),
+            origin,
+            ui,
+            cx,
+        ),
+        UiNode::Svg {
+            id,
+            src,
+            alt,
+            fit,
+            width,
+            height,
+            action,
+            payload,
+        } => render_media_node(
+            theme,
+            UiMediaKind::Svg,
+            id,
+            src,
+            alt.as_deref(),
+            *fit,
+            *width,
+            *height,
+            action.as_deref(),
+            payload.as_ref(),
+            origin,
+            ui,
+            cx,
+        ),
+        UiNode::Overlay { .. } => div().hidden().into_any_element(),
+        UiNode::Scroll {
+            id,
+            axis,
+            grow,
+            children,
+        } => {
+            let mut el = div()
+                .id(SharedString::from(format!(
+                    "ui-scroll:{}:{}",
+                    origin_key(origin),
+                    id
+                )))
+                .flex()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .w_full();
+            el = match axis {
+                UiScrollAxis::Vertical => el.flex_col().overflow_y_scroll(),
+                UiScrollAxis::Horizontal => el.flex_row().overflow_x_scroll(),
+                UiScrollAxis::Both => el.flex_col().overflow_scroll(),
+            };
+            if *grow {
+                el = el.flex_1().min_h(px(0.));
+            }
+            for child in children {
+                let mut item = div().flex_none();
+                if *axis == UiScrollAxis::Vertical {
+                    item = item.w_full().min_w(px(0.));
+                }
+                el = el.child(item.child(render_node(child, origin, ui, theme, graph_view, cx)));
+            }
+            el.into_any_element()
+        }
+    }
+}
+
+fn media_fallback(theme: Theme, text: &str, width: Option<u16>, height: Option<u16>) -> gpui::Div {
+    let mut el = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .bg(theme.field_bg())
+        .px(px(8.))
+        .py(px(4.))
+        .text_size(rems(0.6875))
+        .font_stack(UI_FONT)
+        .text_color(theme.text_muted())
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(SharedString::from(text.to_string()));
+    el = match width {
+        Some(width) => el.w(px(width as f32)),
+        None => el.w(px(96.)),
+    };
+    el = match height {
+        Some(height) => el.h(px(height as f32)),
+        None => el.h(px(48.)),
+    };
+    el
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_media_node(
+    theme: Theme,
+    kind: UiMediaKind,
+    id: &str,
+    src: &str,
+    alt: Option<&str>,
+    fit: UiImageFit,
+    width: Option<u16>,
+    height: Option<u16>,
+    action: Option<&str>,
+    payload: Option<&serde_json::Value>,
+    origin: &ActionOrigin,
+    ui: &ClevisUi,
+    cx: &mut Context<ClevisUi>,
+) -> AnyElement {
+    let fallback_text = alt.unwrap_or("image unavailable").to_string();
+    let fallback_for_none = |cx: &mut Context<ClevisUi>| -> AnyElement {
+        let fallback = media_fallback(theme, &fallback_text, width, height);
+        match action {
+            Some(action) => {
+                let element_id = format!("ui-media:{}:{}:{}", origin_key(origin), id, action);
+                let origin = origin.clone();
+                let node_id = id.to_string();
+                let action = action.to_string();
+                let payload = payload.cloned();
+                fallback
+                    .id(SharedString::from(element_id))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.on_node_action(
+                            origin.clone(),
+                            node_id.clone(),
+                            action.clone(),
+                            payload.clone(),
+                            cx,
+                        );
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            None => fallback.into_any_element(),
+        }
+    };
+    let Some(image) = ui.media_image(kind, src) else {
+        return fallback_for_none(cx);
+    };
+    let fallback_text = alt.unwrap_or("image unavailable").to_string();
+    let mut el = img(image)
+        .object_fit(match fit {
+            UiImageFit::Contain => ObjectFit::Contain,
+            UiImageFit::Cover => ObjectFit::Cover,
+            UiImageFit::Fill => ObjectFit::Fill,
+        })
+        .with_fallback(move || {
+            media_fallback(theme, &fallback_text, width, height).into_any_element()
+        });
+    if let Some(width) = width {
+        el = el.w(px(width as f32));
+    }
+    if let Some(height) = height {
+        el = el.h(px(height as f32));
+    }
+    if let Some(alt) = alt {
+        el = el.aria_label(SharedString::from(alt.to_string()));
+    }
+    match action {
+        Some(action) => {
+            let element_id = format!("ui-media:{}:{}:{}", origin_key(origin), id, action);
+            let origin = origin.clone();
+            let node_id = id.to_string();
+            let action = action.to_string();
+            let payload = payload.cloned();
+            el.id(SharedString::from(element_id))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.on_node_action(
+                        origin.clone(),
+                        node_id.clone(),
+                        action.clone(),
+                        payload.clone(),
+                        cx,
+                    );
+                    cx.notify();
+                }))
+                .into_any_element()
+        }
+        None => el.into_any_element(),
+    }
+}
+
+fn apply_overlay_pose<E: Styled>(el: E, pose: OverlayPose) -> E {
+    el.left(px(pose.x))
+        .top(px(pose.y))
+        .w(px(pose.width))
+        .h(px(pose.height))
+        .opacity(pose.opacity)
+}
+
+pub(crate) fn render_overlay(
+    spec: &OverlaySpec,
+    tween: &OverlayTween,
+    ui: &ClevisUi,
+    theme: Theme,
+    graph_view: GraphView,
+    cx: &mut Context<ClevisUi>,
+) -> AnyElement {
+    let mut inner = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .min_w(px(0.))
+        .min_h(px(0.));
+    for child in &spec.children {
+        inner = inner.child(render_node(child, &spec.origin, ui, theme, graph_view, cx));
+    }
+    let draggable = spec.follow.is_none();
+    let key_for_down = spec.key.clone();
+    let pose_for_down = tween.pose_at(Instant::now());
+    let origin_for_down = spec.origin.clone();
+    let node_for_down = spec.node_id.clone();
+    let action_for_down = spec.action.clone();
+    let payload_for_down = spec.payload.clone();
+    let mut inner = inner.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+            if draggable {
+                this.begin_overlay_drag(
+                    key_for_down.clone(),
+                    pose_for_down.x,
+                    pose_for_down.y,
+                    pose_for_down.width,
+                    pose_for_down.height,
+                    (event.position.x.as_f32(), event.position.y.as_f32()),
+                    origin_for_down.clone(),
+                    node_for_down.clone(),
+                    action_for_down.clone(),
+                    payload_for_down.clone(),
+                );
+            }
+            cx.stop_propagation();
+        }),
+    );
+    if draggable {
+        // The overlay element itself owns the mouse-up: a full-window root
+        // listener can be excluded from hover hit-testing by scroll regions
+        // underneath, while the overlay hitbox is always topmost under the
+        // pointer during a drag/click.
+        inner = inner.on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _event, _window, cx| {
+                this.end_overlay_drag(true, cx);
+                cx.stop_propagation();
+            }),
+        );
+    }
+    if draggable {
+        inner = inner.cursor_pointer();
+    }
+    let inner = if !draggable {
+        if let Some(action) = &spec.action {
+            let element_id = format!(
+                "ui-overlay:{}:{}:{}",
+                origin_key(&spec.origin),
+                spec.node_id,
+                action
+            );
+            let origin = spec.origin.clone();
+            let node_id = spec.node_id.clone();
+            let action = action.clone();
+            let payload = spec.payload.clone();
+            inner
+                .id(SharedString::from(element_id))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.on_node_action(
+                        origin.clone(),
+                        node_id.clone(),
+                        action.clone(),
+                        payload.clone(),
+                        cx,
+                    );
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            inner.into_any_element()
+        }
+    } else {
+        inner.into_any_element()
+    };
+    let base = div().absolute().child(inner);
+    let now = Instant::now();
+    match &spec.motion {
+        None => {
+            if tween.is_animating(now) && tween.duration_ms > 0 {
+                let from = tween.from;
+                let to = tween.to;
+                let easing = tween.easing;
+                let animation_id = SharedString::from(format!(
+                    "ui-overlay-tween:{}:{}",
+                    spec.key, tween.generation
+                ));
+                base.with_animation(
+                    animation_id,
+                    Animation::new(Duration::from_millis(tween.duration_ms as u64)),
+                    move |el, delta| {
+                        let pose = lerp_pose(from, to, apply_easing(easing, delta));
+                        apply_overlay_pose(el, pose)
+                    },
+                )
+                .into_any_element()
+            } else {
+                apply_overlay_pose(base, tween.pose_at(now)).into_any_element()
+            }
+        }
+        Some(motion) => {
+            let from = tween.from;
+            let to = tween.to;
+            let easing = tween.easing;
+            let tween_duration_ms = tween.duration_ms;
+            let started_at = tween.started_at;
+            let motion_dx = motion.dx as f32;
+            let motion_dy = motion.dy as f32;
+            let motion_scale_delta = motion.scale_delta;
+            let motion_easing = motion.easing;
+            let motion_duration_ms = motion.duration_ms.max(1);
+            let animation_id = SharedString::from(format!(
+                "ui-overlay-motion:{}:{}:{}:{}:{}:{:?}",
+                spec.key,
+                tween.generation,
+                motion.dx,
+                motion.dy,
+                motion.duration_ms,
+                motion.scale_delta
+            ));
+            let animation =
+                Animation::new(Duration::from_millis(motion_duration_ms as u64)).repeat_synced();
+            base.with_animation(animation_id, animation, move |el, delta| {
+                let mut pose = if tween_duration_ms == 0 || from == to {
+                    to
+                } else {
+                    let elapsed_ms = std::time::Instant::now()
+                        .saturating_duration_since(started_at)
+                        .as_secs_f32()
+                        * 1000.0;
+                    if elapsed_ms >= tween_duration_ms as f32 {
+                        to
+                    } else {
+                        let t = (elapsed_ms / tween_duration_ms as f32).clamp(0.0, 1.0);
+                        lerp_pose(from, to, apply_easing(easing, t))
+                    }
+                };
+                let wave = (apply_easing(motion_easing, delta) * std::f32::consts::PI).sin();
+                pose.x += motion_dx * wave;
+                pose.y += motion_dy * wave;
+                if let Some(scale_delta) = motion_scale_delta {
+                    let factor = 1.0 + scale_delta * wave;
+                    let new_width = pose.width * factor;
+                    let new_height = pose.height * factor;
+                    pose.x -= (new_width - pose.width) / 2.0;
+                    pose.y -= (new_height - pose.height) / 2.0;
+                    pose.width = new_width;
+                    pose.height = new_height;
+                }
+                apply_overlay_pose(el, pose)
+            })
+            .into_any_element()
         }
     }
 }

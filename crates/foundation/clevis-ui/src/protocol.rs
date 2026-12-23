@@ -14,6 +14,19 @@ pub const MAX_NODE_TEXT_BYTES: usize = 8 * 1024;
 pub const MAX_INPUT_VALUE_BYTES: usize = 8 * 1024;
 pub const MAX_ACTION_PAYLOAD_BYTES: usize = 16 * 1024;
 pub const MAX_RENDERER_REQUEST_BYTES: usize = 384 * 1024;
+/// Maximum decoded size of a single embedded image or SVG payload.
+pub const MAX_MEDIA_BYTES: usize = 96 * 1024;
+/// Maximum encoded data URI length accepted for media sources.
+pub const MAX_MEDIA_DATA_URI_BYTES: usize = MAX_MEDIA_BYTES * 4 / 3 + 64;
+/// Maximum width or height of an embedded raster image.
+pub const MAX_MEDIA_DIMENSION: u32 = 4096;
+/// Maximum pixel count of an embedded raster image.
+pub const MAX_MEDIA_PIXELS: u64 = 16 * 1024 * 1024;
+pub const MAX_OVERLAY_SIZE: u16 = 2048;
+pub const MAX_OVERLAY_COORD: i32 = 10_000;
+pub const MAX_OVERLAY_Z: i32 = 1000;
+pub const MIN_OVERLAY_SCALE: f32 = 0.1;
+pub const MAX_OVERLAY_SCALE: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +105,98 @@ fn default_grid_columns() -> u8 {
     2
 }
 
+fn default_animation_ms() -> u32 {
+    240
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiImageFit {
+    #[default]
+    Contain,
+    Cover,
+    Fill,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiAnchor {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiEasing {
+    #[default]
+    EaseOut,
+    Linear,
+    EaseIn,
+    EaseInOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiScrollAxis {
+    #[default]
+    Vertical,
+    Horizontal,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiChrome {
+    #[default]
+    Default,
+    Plain,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiAnimation {
+    #[serde(default = "default_animation_ms")]
+    pub duration_ms: u32,
+    #[serde(default)]
+    pub easing: UiEasing,
+}
+
+/// Looping floating motion applied by renderers to an overlay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiMotion {
+    #[serde(default)]
+    pub dx: i16,
+    #[serde(default)]
+    pub dy: i16,
+    #[serde(default)]
+    pub scale_delta: Option<f32>,
+    pub duration_ms: u32,
+    #[serde(default)]
+    pub easing: UiEasing,
+}
+
 /// A renderer-independent UI node. Nodes never carry HTML, CSS or executable
 /// code; interactions refer to named actions by id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +211,18 @@ pub enum UiNode {
         /// Flexes to fill remaining vertical space in its slot/section.
         #[serde(default)]
         grow: bool,
+        /// Optional inner padding in pixels (0..=64; default 16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<u8>,
+        /// Optional maximum content width in pixels (1..=2048).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_width: Option<u16>,
+        /// Optional cross-axis alignment inside a column (default start).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<UiAlign>,
+        /// Optional elevated surface treatment (border + shadow).
+        #[serde(default, skip_serializing_if = "is_false")]
+        elevated: bool,
         #[serde(default)]
         children: Vec<UiNode>,
     },
@@ -185,6 +302,13 @@ pub enum UiNode {
         payload: Option<Value>,
         #[serde(default)]
         disabled: bool,
+        /// Requests initial keyboard focus when the input appears in a visible
+        /// window. Backward-compatible optional extension (default false).
+        #[serde(default, skip_serializing_if = "is_false")]
+        autofocus: bool,
+        /// Optional action dispatched on Escape after change_action commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        escape_action: Option<String>,
     },
     /// Navigation/list row: title, optional subtitle, trailing badge and action.
     ListItem {
@@ -230,6 +354,87 @@ pub enum UiNode {
         #[serde(default)]
         grow: bool,
     },
+    /// Embedded PNG image referenced by a `data:image/png;base64,` URI.
+    Image {
+        id: String,
+        src: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alt: Option<String>,
+        #[serde(default)]
+        fit: UiImageFit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    /// Embedded SVG image referenced by a `data:image/svg+xml;base64,` URI.
+    Svg {
+        id: String,
+        src: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alt: Option<String>,
+        #[serde(default)]
+        fit: UiImageFit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    /// Positioned layer anchored inside its containing surface.
+    Overlay {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<i32>,
+        width: u16,
+        height: u16,
+        #[serde(default)]
+        anchor: UiAnchor,
+        #[serde(default)]
+        z: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opacity: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<UiAnimation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motion: Option<UiMotion>,
+        /// Optional node id of another overlay to follow (positioned beside it;
+        /// the followed overlay's dragged position is used). The followed
+        /// overlay must be visible in the same surface/window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow: Option<String>,
+        /// Optional action dispatched when the user clicks outside any overlay
+        /// while this overlay is visible (renderer dispatches with no value).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dismiss_action: Option<String>,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
+    /// Scrollable container along the selected axis.
+    Scroll {
+        id: String,
+        #[serde(default)]
+        axis: UiScrollAxis,
+        #[serde(default)]
+        grow: bool,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
 }
 
 impl UiNode {
@@ -247,7 +452,11 @@ impl UiNode {
             | Self::ListItem { id, .. }
             | Self::Graph { id, .. }
             | Self::Divider { id }
-            | Self::Spacer { id, .. } => id,
+            | Self::Spacer { id, .. }
+            | Self::Image { id, .. }
+            | Self::Svg { id, .. }
+            | Self::Overlay { id, .. }
+            | Self::Scroll { id, .. } => id,
         }
     }
 
@@ -256,7 +465,9 @@ impl UiNode {
             Self::Panel { children, .. }
             | Self::Row { children, .. }
             | Self::Column { children, .. }
-            | Self::Grid { children, .. } => children,
+            | Self::Grid { children, .. }
+            | Self::Overlay { children, .. }
+            | Self::Scroll { children, .. } => children,
             _ => &[],
         }
     }
@@ -276,6 +487,21 @@ impl UiNode {
                 }
                 | Self::ListItem {
                     action, payload, ..
+                } => Some((action.as_str(), payload.as_ref())),
+                Self::Image {
+                    action: Some(action),
+                    payload,
+                    ..
+                }
+                | Self::Svg {
+                    action: Some(action),
+                    payload,
+                    ..
+                }
+                | Self::Overlay {
+                    action: Some(action),
+                    payload,
+                    ..
                 } => Some((action.as_str(), payload.as_ref())),
                 _ => None,
             };
@@ -382,6 +608,10 @@ pub struct UiContribution {
     pub slot: UiSlot,
     #[serde(default)]
     pub order: i32,
+    /// Optional chrome treatment for remote surfaces; `Plain` hides the
+    /// renderer's remote ownership header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<UiChrome>,
     pub root: UiNode,
 }
 

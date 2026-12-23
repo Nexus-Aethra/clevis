@@ -3,8 +3,38 @@ use clevis_ui::{
     sort_surfaces, validate_contribution, validate_identifier, validate_text_input_value,
     ActionCallbackRequest, ActionRequest, ActionResponse, MountCheckResponse, MountConflict,
     PublishRequest, PublishResponse, RemoveRequest, RemoveResponse, SyncRequest, SyncResponse,
-    UiContribution, UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
+    UiContribution, UiNode, UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
 };
+
+fn find_text_input_escape_action<'a>(node: &'a UiNode, node_id: &str) -> Option<&'a str> {
+    if node.id() == node_id {
+        if let UiNode::TextInput {
+            escape_action: Some(action),
+            ..
+        } = node
+        {
+            return Some(action.as_str());
+        }
+    }
+    node.children()
+        .iter()
+        .find_map(|child| find_text_input_escape_action(child, node_id))
+}
+
+fn find_dismiss_action<'a>(node: &'a UiNode, node_id: &str) -> Option<&'a str> {
+    if node.id() == node_id {
+        if let UiNode::Overlay {
+            dismiss_action: Some(action),
+            ..
+        } = node
+        {
+            return Some(action.as_str());
+        }
+    }
+    node.children()
+        .iter()
+        .find_map(|child| find_dismiss_action(child, node_id))
+}
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -225,8 +255,11 @@ impl BridgeCore {
             ));
         }
         if let Some(input) = stored.contribution.root.find_text_input(&request.node_id) {
+            let escape_action =
+                find_text_input_escape_action(&stored.contribution.root, &request.node_id);
             let action_matches = request.action == input.action
-                || input.change_action == Some(request.action.as_str());
+                || input.change_action == Some(request.action.as_str())
+                || escape_action == Some(request.action.as_str());
             if !action_matches {
                 let message = match input.change_action {
                     Some(change_action) => format!(
@@ -270,25 +303,42 @@ impl BridgeCore {
                 },
             });
         }
-        let (action, payload) = stored
-            .contribution
-            .root
-            .find_action(&request.node_id)
-            .ok_or_else(|| {
-                RpcError::new(
-                    "INVALID_ACTION",
-                    "node is not an actionable button or list item",
-                )
-            })?;
-        if action != request.action {
-            return Err(RpcError::new(
-                "INVALID_ACTION",
-                format!(
-                    "node {} declares action {action}, not {}",
-                    request.node_id, request.action
-                ),
-            ));
-        }
+        let found_action = stored.contribution.root.find_action(&request.node_id);
+        let dismiss_action = find_dismiss_action(&stored.contribution.root, &request.node_id);
+        let (action, payload) = match found_action {
+            Some((action, payload)) if action == request.action => (action, payload),
+            Some((action, payload)) => {
+                if dismiss_action == Some(request.action.as_str()) {
+                    (request.action.as_str(), payload)
+                } else {
+                    return Err(RpcError::new(
+                        "INVALID_ACTION",
+                        format!(
+                            "node {} declares action {action}, not {}",
+                            request.node_id, request.action
+                        ),
+                    ));
+                }
+            }
+            None => match dismiss_action {
+                Some(action) if action == request.action => (request.action.as_str(), None),
+                Some(action) => {
+                    return Err(RpcError::new(
+                        "INVALID_ACTION",
+                        format!(
+                            "node {} declares action {action}, not {}",
+                            request.node_id, request.action
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(RpcError::new(
+                        "INVALID_ACTION",
+                        "node is not an actionable button or list item",
+                    ));
+                }
+            },
+        };
         Ok(PreparedAction {
             owner: request.owner.clone(),
             surface_id: request.surface_id.clone(),
@@ -377,6 +427,7 @@ mod tests {
             title: Some("Demo".into()),
             window: "main".into(),
             category: None,
+            chrome: None,
             slot: UiSlot::Right,
             order: 1,
             root: UiNode::Panel {
@@ -384,6 +435,10 @@ mod tests {
                 title: Some("Panel".into()),
                 tone: Some(UiTone::Neutral),
                 grow: false,
+                padding: None,
+                max_width: None,
+                align: None,
+                elevated: false,
                 children: vec![
                     text_node("value", value),
                     UiNode::Button {
@@ -675,6 +730,8 @@ mod tests {
             change_action: change_action.map(str::to_string),
             payload: Some(serde_json::json!({"scope": "all"})),
             disabled: false,
+            autofocus: false,
+            escape_action: None,
         }
     }
 
@@ -685,6 +742,7 @@ mod tests {
             title: Some("Demo".into()),
             window: "main".into(),
             category: None,
+            chrome: None,
             slot: UiSlot::Center,
             order: 0,
             root: UiNode::Panel {
@@ -692,6 +750,10 @@ mod tests {
                 title: Some("Panel".into()),
                 tone: Some(UiTone::Neutral),
                 grow: false,
+                padding: None,
+                max_width: None,
+                align: None,
+                elevated: false,
                 children: vec![node],
             },
         }

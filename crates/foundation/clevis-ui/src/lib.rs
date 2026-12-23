@@ -2,11 +2,13 @@
 
 pub mod api;
 pub mod compose;
+pub mod media;
 pub mod protocol;
 pub mod validate;
 
 pub use api::*;
 pub use compose::*;
+pub use media::*;
 pub use protocol::*;
 pub use validate::*;
 

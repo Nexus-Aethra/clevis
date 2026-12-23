@@ -1,32 +1,81 @@
 use crate::admin::{self, AdminView};
 use crate::control::ControlClient;
 use crate::interaction::{
-    collect_surface_elements, sort_elements, InteractiveElement as UiInteractiveElement,
-    SharedInteraction, TextInputError,
+    collect_surface_elements, element_key_for, sort_elements,
+    InteractiveElement as UiInteractiveElement, SharedInteraction, TextInputError,
 };
 use crate::model::{
     category_label, effective_settings_category, settings_categories, ActionOrigin, DetailPage,
     Notice, PendingAction, SettingsState, SETTINGS_SHELL_ANIMATION_MS,
 };
-use crate::render::{self, FontStackExt, GraphView, Theme, MONO_FONT, UI_FONT};
+use crate::overlay::{self, OverlaySpec, OverlayTween};
+use crate::render::{
+    self, AccentColor, AppearanceRuntime, AppearanceSettings, FontStackExt, GraphView, Theme,
+    ThemeMode, MONO_FONT, UI_FONT,
+};
 use crate::worker::{spawn_worker, WorkerCommand, WorkerEvent};
 use clevis_rpc::{AuditEvent, ControlSnapshot};
-use clevis_ui::{UiSlot, UiSurface, UiTone};
+use clevis_ui::{UiChrome, UiNode, UiSlot, UiSurface, UiTone};
 use gpui::prelude::*;
 use gpui::{
     div, px, rems, Animation, AnimationExt, AnyElement, Context, FontWeight, KeyDownEvent,
     MouseButton, MouseMoveEvent, Pixels, Render, SharedString, Task, Window,
 };
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const MEDIA_CACHE_LIMIT: usize = 64;
+const OVERLAY_DRAG_THRESHOLD: f32 = 4.0;
+const ACTION_SUPPRESS_AFTER_DRAG: Duration = Duration::from_millis(450);
+
+struct OverlayDrag {
+    key: String,
+    start_pointer: (f32, f32),
+    start_left: f32,
+    start_top: f32,
+    width: f32,
+    height: f32,
+    moved: bool,
+    origin: ActionOrigin,
+    node_id: String,
+    action: Option<String>,
+    payload: Option<Value>,
+}
+
+#[derive(Clone)]
+struct DismissTarget {
+    origin: ActionOrigin,
+    node_id: String,
+    action: String,
+}
+
+fn media_cache_key(kind: clevis_ui::UiMediaKind, src: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let tag: u64 = match kind {
+        clevis_ui::UiMediaKind::Png => 1,
+        clevis_ui::UiMediaKind::Svg => 2,
+    };
+    hash ^= tag;
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    for &byte in src.as_bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
 
 pub struct ClevisUi {
     theme: Theme,
+    appearance: AppearanceSettings,
+    system_dark: bool,
+    appearance_runtime: Arc<std::sync::Mutex<AppearanceRuntime>>,
+    appearance_sub: Option<gpui::Subscription>,
     stop: Arc<AtomicBool>,
     worker_handle: Option<JoinHandle<()>>,
     interaction: SharedInteraction,
@@ -57,6 +106,13 @@ pub struct ClevisUi {
     pub(crate) input_focus: gpui::FocusHandle,
     pub(crate) input_states: BTreeMap<String, crate::input::TextInputState>,
     pub(crate) focused_input: Option<crate::input::FocusedInput>,
+    media_cache: RefCell<BTreeMap<u64, Arc<gpui::Image>>>,
+    overlay_states: BTreeMap<String, OverlayTween>,
+    overlay_manual_positions: BTreeMap<String, (f32, f32)>,
+    overlay_drag: Option<OverlayDrag>,
+    suppress_actions_until: Option<Instant>,
+    dismiss_targets: Vec<DismissTarget>,
+    last_viewport: (f32, f32),
     _poll_task: Task<()>,
 }
 
@@ -64,7 +120,8 @@ impl ClevisUi {
     pub fn new(
         cx: &mut Context<Self>,
         client: ControlClient,
-        theme: Theme,
+        appearance: AppearanceSettings,
+        appearance_runtime: Arc<std::sync::Mutex<AppearanceRuntime>>,
         stop: Arc<AtomicBool>,
         interaction: SharedInteraction,
     ) -> Self {
@@ -214,7 +271,11 @@ impl ClevisUi {
             }
         });
         let mut ui = Self {
-            theme,
+            theme: Theme::from_appearance(appearance, true),
+            appearance,
+            system_dark: true,
+            appearance_runtime,
+            appearance_sub: None,
             stop,
             worker_handle: Some(worker_handle),
             interaction,
@@ -245,10 +306,216 @@ impl ClevisUi {
             input_focus,
             input_states: BTreeMap::new(),
             focused_input: None,
+            media_cache: RefCell::new(BTreeMap::new()),
+            overlay_states: BTreeMap::new(),
+            overlay_manual_positions: BTreeMap::new(),
+            overlay_drag: None,
+            suppress_actions_until: None,
+            dismiss_targets: Vec::new(),
+            last_viewport: (1640.0, 920.0),
             _poll_task: poll_task,
         };
         ui.sync_interaction_elements();
         ui
+    }
+
+    pub(crate) fn media_image(
+        &self,
+        kind: clevis_ui::UiMediaKind,
+        src: &str,
+    ) -> Option<Arc<gpui::Image>> {
+        let key = media_cache_key(kind, src);
+        if let Some(image) = self.media_cache.borrow().get(&key).cloned() {
+            return Some(image);
+        }
+        let bytes = clevis_ui::media::decode_media_data_uri(src, kind).ok()?;
+        let format = match kind {
+            clevis_ui::UiMediaKind::Png => gpui::ImageFormat::Png,
+            clevis_ui::UiMediaKind::Svg => gpui::ImageFormat::Svg,
+        };
+        let image = Arc::new(gpui::Image::from_bytes(format, bytes));
+        let mut cache = self.media_cache.borrow_mut();
+        if cache.len() >= MEDIA_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, image.clone());
+        Some(image)
+    }
+
+    pub fn observe_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.observe_window_appearance(window, |this, window, cx| {
+            this.refresh_theme(window);
+            cx.notify();
+        });
+        self.appearance_sub = Some(subscription);
+    }
+
+    fn refresh_theme(&mut self, window: &Window) {
+        self.system_dark = !matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+        );
+        let effective = Theme::from_appearance(self.appearance, self.system_dark);
+        if effective != self.theme {
+            self.theme = effective;
+        }
+        if let Ok(mut runtime) = self.appearance_runtime.lock() {
+            let next = AppearanceRuntime {
+                settings: self.appearance,
+                effective,
+            };
+            if *runtime != next {
+                *runtime = next;
+            }
+        }
+    }
+
+    pub(crate) fn sync_overlay_states(
+        &mut self,
+        overlays: &[OverlaySpec],
+        width: f32,
+        height: f32,
+    ) {
+        let now = Instant::now();
+        let poses = overlay::compute_poses(overlays, width, height, &self.overlay_manual_positions);
+        for spec in overlays {
+            let Some(target) = poses.get(&spec.key).copied() else {
+                continue;
+            };
+            match self.overlay_states.get_mut(&spec.key) {
+                Some(tween) => {
+                    if spec.follow.is_some()
+                        || self
+                            .overlay_drag
+                            .as_ref()
+                            .map(|drag| drag.key == spec.key)
+                            .unwrap_or(false)
+                    {
+                        tween.from = target;
+                        tween.to = target;
+                        tween.duration_ms = 0;
+                        tween.generation = tween.generation.wrapping_add(1);
+                        tween.started_at = now;
+                    } else {
+                        tween.retarget(target, &spec.animation, now);
+                    }
+                }
+                None => {
+                    self.overlay_states
+                        .insert(spec.key.clone(), OverlayTween::new(target));
+                }
+            }
+        }
+        let active: BTreeSet<String> = overlays.iter().map(|spec| spec.key.clone()).collect();
+        self.overlay_states.retain(|key, _| active.contains(key));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin_overlay_drag(
+        &mut self,
+        key: String,
+        left: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+        pointer: (f32, f32),
+        origin: ActionOrigin,
+        node_id: String,
+        action: Option<String>,
+        payload: Option<Value>,
+    ) {
+        self.suppress_actions_until = None;
+        self.overlay_drag = Some(OverlayDrag {
+            key,
+            start_pointer: pointer,
+            start_left: left,
+            start_top: top,
+            width,
+            height,
+            moved: false,
+            origin,
+            node_id,
+            action,
+            payload,
+        });
+    }
+
+    pub(crate) fn update_overlay_drag(&mut self, px: f32, py: f32, cx: &mut Context<Self>) {
+        let Some(drag) = self.overlay_drag.as_mut() else {
+            return;
+        };
+        let dx = px - drag.start_pointer.0;
+        let dy = py - drag.start_pointer.1;
+        if !drag.moved && dx * dx + dy * dy >= OVERLAY_DRAG_THRESHOLD * OVERLAY_DRAG_THRESHOLD {
+            drag.moved = true;
+        }
+        if !drag.moved {
+            return;
+        }
+        let (left, top) = overlay::clamp_manual_position(
+            drag.start_left + dx,
+            drag.start_top + dy,
+            drag.width,
+            drag.height,
+            self.last_viewport.0,
+            self.last_viewport.1,
+        );
+        let key = drag.key.clone();
+        let width = drag.width;
+        let height = drag.height;
+        self.overlay_manual_positions
+            .insert(key.clone(), (left, top));
+        if let Some(tween) = self.overlay_states.get_mut(&key) {
+            let opacity = tween.to.opacity;
+            let pose = overlay::OverlayPose {
+                x: left,
+                y: top,
+                width,
+                height,
+                opacity,
+            };
+            tween.from = pose;
+            tween.to = pose;
+            tween.duration_ms = 0;
+            tween.generation = tween.generation.wrapping_add(1);
+            tween.started_at = Instant::now();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn end_overlay_drag(&mut self, activate: bool, cx: &mut Context<Self>) {
+        if let Some(drag) = self.overlay_drag.take() {
+            if drag.moved {
+                self.suppress_actions_until = Some(Instant::now() + ACTION_SUPPRESS_AFTER_DRAG);
+                cx.notify();
+            } else if activate {
+                if let Some(action) = drag.action {
+                    self.on_node_action(drag.origin, drag.node_id, action, drag.payload, cx);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear_action_suppression(&mut self) {
+        self.suppress_actions_until = None;
+    }
+
+    pub(crate) fn take_action_suppression(&mut self) -> bool {
+        if let Some(until) = self.suppress_actions_until.take() {
+            return Instant::now() < until;
+        }
+        false
+    }
+
+    pub(crate) fn dismiss_overlays_outside(&mut self, cx: &mut Context<Self>) {
+        if self.dismiss_targets.is_empty() {
+            return;
+        }
+        let targets = std::mem::take(&mut self.dismiss_targets);
+        for target in targets {
+            self.on_node_action(target.origin, target.node_id, target.action, None, cx);
+        }
     }
 
     fn admin_view(&self) -> AdminView<'_> {
@@ -271,6 +538,8 @@ impl ClevisUi {
             launch_error: self.launch_error.as_deref(),
             launch_feedback: self.launch_feedback.as_ref(),
             launch_page: self.launch_page,
+            appearance: self.appearance,
+            system_dark: self.system_dark,
         }
     }
 
@@ -294,6 +563,8 @@ impl ClevisUi {
 
     fn open_settings(&mut self) {
         let _cancelled = self.settings_close_task.take();
+        self.overlay_drag = None;
+        self.dismiss_targets.clear();
         let _ = self.settings.open();
     }
 
@@ -350,6 +621,7 @@ impl ClevisUi {
             depth: None,
             value: None,
             change_action: None,
+            escape_action: None,
             editable: None,
         }];
         if self.settings.is_visible() {
@@ -380,6 +652,7 @@ impl ClevisUi {
                     depth: None,
                     value: None,
                     change_action: None,
+                    escape_action: None,
                     editable: None,
                 });
             }
@@ -747,7 +1020,102 @@ impl ClevisUi {
         payload: Option<Value>,
         cx: &mut Context<Self>,
     ) {
+        if self.take_action_suppression() {
+            return;
+        }
+        // Commit a dirty focused text input before dispatching the clicked
+        // action, so a Send button receives the current draft via
+        // change_action before its own action callback (both keep the same
+        // surface seq when change_action returns no updated surface).
+        self.commit_focused_change(cx);
         self.on_node_action_with_value(origin, node_id, action, payload, None, cx);
+    }
+
+    fn auto_focus_visible_input(
+        &mut self,
+        entries: &[(UiSurface, ActionOrigin)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        type AutoFocus = (
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<Value>,
+            Option<String>,
+        );
+        fn find_autofocus(node: &UiNode) -> Option<AutoFocus> {
+            match node {
+                UiNode::TextInput {
+                    id,
+                    value,
+                    action,
+                    change_action,
+                    payload,
+                    disabled,
+                    autofocus,
+                    escape_action,
+                    ..
+                } if *autofocus && !*disabled => Some((
+                    id.clone(),
+                    value.clone(),
+                    action.clone(),
+                    change_action.clone(),
+                    payload.clone(),
+                    escape_action.clone(),
+                )),
+                _ => node.children().iter().find_map(find_autofocus),
+            }
+        }
+        fn find_overlay_autofocus(node: &UiNode) -> Option<AutoFocus> {
+            if matches!(node, UiNode::Overlay { .. }) {
+                return node.children().iter().find_map(find_autofocus);
+            }
+            node.children().iter().find_map(find_overlay_autofocus)
+        }
+        let mut target: Option<(ActionOrigin, AutoFocus)> = None;
+        for (surface, origin) in entries {
+            if let Some(found) = find_overlay_autofocus(&surface.contribution.root) {
+                target = Some((origin.clone(), found));
+                break;
+            }
+        }
+        if target.is_none() {
+            for (surface, origin) in entries {
+                if let Some(found) = find_autofocus(&surface.contribution.root) {
+                    target = Some((origin.clone(), found));
+                    break;
+                }
+            }
+        }
+        let Some((origin, (id, value, action, change_action, payload, escape_action))) = target
+        else {
+            return;
+        };
+        let key = element_key_for(&origin, &id);
+        if self
+            .focused_input
+            .as_ref()
+            .map(|focused| focused.key == key)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        self.focus_text_input(
+            crate::input::FocusedInput {
+                key,
+                origin,
+                node_id: id,
+                action,
+                change_action,
+                payload,
+                escape_action,
+            },
+            value,
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn on_node_action_with_value(
@@ -774,13 +1142,26 @@ impl ClevisUi {
                     action: action.clone(),
                     value,
                 });
-                self.notice = Some(Notice {
-                    text: format!("Dispatched {action} to {owner}"),
-                    tone: UiTone::Info,
-                });
+                let _ = action;
             }
         }
         self.sync_interaction_elements();
+    }
+
+    fn apply_appearance(&mut self, cx: &mut Context<Self>) {
+        self.theme = Theme::from_appearance(self.appearance, self.system_dark);
+        if let Ok(mut runtime) = self.appearance_runtime.lock() {
+            *runtime = AppearanceRuntime {
+                settings: self.appearance,
+                effective: self.theme,
+            };
+        }
+        let _ = self.cmd_tx.send(WorkerCommand::SaveAppearance {
+            mode: self.appearance.mode.name().to_string(),
+            accent: self.appearance.accent.name().to_string(),
+            theme: self.theme.name().to_string(),
+        });
+        cx.notify();
     }
 
     fn on_local_action(&mut self, action: &str, payload: Option<Value>, cx: &mut Context<Self>) {
@@ -795,6 +1176,29 @@ impl ClevisUi {
             .and_then(|value| value.as_str())
             .map(str::to_string);
         match action {
+            "appearance.mode" => {
+                if let Some(mode) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("mode"))
+                    .and_then(Value::as_str)
+                    .and_then(|value| ThemeMode::parse(value).ok())
+                {
+                    self.appearance.mode = mode;
+                    self.apply_appearance(cx);
+                }
+            }
+            "appearance.accent" => {
+                if let Some(accent) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("accent"))
+                    .and_then(Value::as_str)
+                    .and_then(|value| AccentColor::parse(value).ok())
+                {
+                    self.appearance.accent = accent;
+                    self.apply_appearance(cx);
+                }
+            }
+            "appearance.preview" => {}
             "admin.refresh" => {
                 let _ = self.cmd_tx.send(WorkerCommand::RefreshAdmin);
                 self.notice = Some(Notice {
@@ -1089,6 +1493,19 @@ fn render_surface(
     match origin {
         ActionOrigin::Local => content,
         ActionOrigin::Remote { owner, .. } => {
+            if surface.contribution.chrome == Some(UiChrome::Plain) {
+                if constrain_remote {
+                    return div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .min_w(px(0.))
+                        .flex_none()
+                        .child(content)
+                        .into_any_element();
+                }
+                return content;
+            }
             let mut wrapper = div().flex().flex_col().gap(px(8.)).w_full().min_w(px(0.));
             if constrain_remote {
                 // Settings pages keep remote surfaces at intrinsic height so a
@@ -1527,6 +1944,12 @@ impl ClevisUi {
             .cursor_pointer()
             .hover(|style| style.opacity(0.86))
             .child("⚙")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _event, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(|this, _event, _window, cx| {
                 this.on_node_action(
                     ActionOrigin::Local,
@@ -1604,6 +2027,7 @@ impl ClevisUi {
 
 impl Render for ClevisUi {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_theme(window);
         let graph_view = GraphView {
             zoom: self.graph_zoom,
             pan_x: self.graph_pan.0,
@@ -1623,13 +2047,66 @@ impl Render for ClevisUi {
             .flex()
             .flex_col()
             .bg(theme.base_bg())
-            .text_color(theme.text_primary());
+            .text_color(theme.text_primary())
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.clear_action_suppression();
+                    this.dismiss_overlays_outside(cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if this.graph_drag.is_some() {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.move_graph_drag(event.position.x.as_f32(), event.position.y.as_f32());
+                        cx.notify();
+                    } else {
+                        this.end_graph_drag();
+                    }
+                }
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.update_overlay_drag(
+                        event.position.x.as_f32(),
+                        event.position.y.as_f32(),
+                        cx,
+                    );
+                } else if this.overlay_drag.is_some() {
+                    this.end_overlay_drag(false, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    let was_dragging = this.graph_drag.is_some();
+                    this.end_graph_drag();
+                    if was_dragging {
+                        cx.notify();
+                    }
+                    this.end_overlay_drag(true, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    let was_dragging = this.graph_drag.is_some();
+                    this.end_graph_drag();
+                    if was_dragging {
+                        cx.notify();
+                    }
+                    this.end_overlay_drag(false, cx);
+                }),
+            );
         if matches!(
             window.window_decorations(),
             gpui::Decorations::Client { .. }
         ) {
             root = root.child(self.render_titlebar(window, cx));
         }
+        let viewport = window.viewport_size();
+        let viewport_width = viewport.width.as_f32();
+        let viewport_height = viewport.height.as_f32();
+        self.last_viewport = (viewport_width, viewport_height);
         let mut content = div()
             .flex_1()
             .min_h(px(0.))
@@ -1642,38 +2119,8 @@ impl Render for ClevisUi {
             .track_focus(&self.input_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_input_key_down(event, window, cx);
-            }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if this.graph_drag.is_none() {
-                    return;
-                }
-                if event.pressed_button == Some(MouseButton::Left) {
-                    this.move_graph_drag(event.position.x.as_f32(), event.position.y.as_f32());
-                    cx.notify();
-                } else {
-                    this.end_graph_drag();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _event, _window, cx| {
-                    let was_dragging = this.graph_drag.is_some();
-                    this.end_graph_drag();
-                    if was_dragging {
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _event, _window, cx| {
-                    let was_dragging = this.graph_drag.is_some();
-                    this.end_graph_drag();
-                    if was_dragging {
-                        cx.notify();
-                    }
-                }),
-            );
+            }));
+        let overlay_entries: Vec<OverlaySpec>;
         if settings_visible {
             let categories = self.settings_categories_with(&local);
             let active =
@@ -1700,6 +2147,10 @@ impl Render for ClevisUi {
                 };
                 entries.push((surface, origin));
             }
+            overlay_entries = Vec::new();
+            self.dismiss_targets.clear();
+            self.overlay_drag = None;
+            self.auto_focus_visible_input(&entries, window, cx);
             let category_content = if entries.is_empty() {
                 render_settings_empty(theme)
             } else {
@@ -1733,6 +2184,19 @@ impl Render for ClevisUi {
                 };
                 entries.push((surface, origin));
             }
+            overlay_entries = overlay::collect_overlays(&entries);
+            self.sync_overlay_states(&overlay_entries, viewport_width, viewport_height);
+            self.dismiss_targets = overlay_entries
+                .iter()
+                .filter_map(|spec| {
+                    spec.dismiss_action.as_ref().map(|action| DismissTarget {
+                        origin: spec.origin.clone(),
+                        node_id: spec.node_id.clone(),
+                        action: action.clone(),
+                    })
+                })
+                .collect();
+            self.auto_focus_visible_input(&entries, window, cx);
             content = content.child(render_slot_layout(
                 entries, &*self, theme, graph_view, false, cx,
             ));
@@ -1740,6 +2204,14 @@ impl Render for ClevisUi {
         if let Ok(mut state) = self.interaction.lock() {
             state.render_generation = state.render_generation.wrapping_add(1);
         }
-        root.child(content).child(self.render_settings_orb(cx))
+        root = root.child(content);
+        for spec in &overlay_entries {
+            if let Some(tween) = self.overlay_states.get(&spec.key) {
+                root = root.child(render::render_overlay(
+                    spec, tween, &*self, theme, graph_view, cx,
+                ));
+            }
+        }
+        root.child(self.render_settings_orb(cx))
     }
 }

@@ -34,6 +34,8 @@ pub struct InteractiveElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escape_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editable: Option<bool>,
 }
 
@@ -209,6 +211,7 @@ fn walk(
                 depth: None,
                 value: None,
                 change_action: None,
+                escape_action: None,
                 editable: None,
             });
         }
@@ -242,6 +245,7 @@ fn walk(
                 depth: *depth,
                 value: None,
                 change_action: None,
+                escape_action: None,
                 editable: None,
             });
         }
@@ -252,6 +256,7 @@ fn walk(
             value,
             action,
             change_action,
+            escape_action,
             payload,
             disabled,
             ..
@@ -278,6 +283,7 @@ fn walk(
                 depth: None,
                 value: value.clone(),
                 change_action: change_action.clone(),
+                escape_action: escape_action.clone(),
                 editable: Some(!*disabled),
             });
         }
@@ -302,9 +308,99 @@ fn walk(
                     depth: None,
                     value: None,
                     change_action: None,
+                    escape_action: None,
                     editable: None,
                 });
             }
+        }
+        UiNode::Image {
+            id,
+            alt,
+            action: Some(action),
+            payload,
+            ..
+        } => {
+            elements.push(InteractiveElement {
+                id: element_key(origin_kind, owner, surface_id, id),
+                node_id: id.clone(),
+                kind: "image".to_string(),
+                label: alt.clone().unwrap_or_else(|| id.clone()),
+                subtitle: None,
+                action: action.clone(),
+                payload: payload.clone(),
+                selected: false,
+                disabled: false,
+                origin: origin_kind.to_string(),
+                owner: owner.map(str::to_string),
+                surface_id: surface_id.map(str::to_string),
+                seq,
+                slot: slot.to_string(),
+                order,
+                depth: None,
+                value: None,
+                change_action: None,
+                escape_action: None,
+                editable: None,
+            });
+        }
+        UiNode::Svg {
+            id,
+            alt,
+            action: Some(action),
+            payload,
+            ..
+        } => {
+            elements.push(InteractiveElement {
+                id: element_key(origin_kind, owner, surface_id, id),
+                node_id: id.clone(),
+                kind: "svg".to_string(),
+                label: alt.clone().unwrap_or_else(|| id.clone()),
+                subtitle: None,
+                action: action.clone(),
+                payload: payload.clone(),
+                selected: false,
+                disabled: false,
+                origin: origin_kind.to_string(),
+                owner: owner.map(str::to_string),
+                surface_id: surface_id.map(str::to_string),
+                seq,
+                slot: slot.to_string(),
+                order,
+                depth: None,
+                value: None,
+                change_action: None,
+                escape_action: None,
+                editable: None,
+            });
+        }
+        UiNode::Overlay {
+            id,
+            action: Some(action),
+            payload,
+            ..
+        } => {
+            elements.push(InteractiveElement {
+                id: element_key(origin_kind, owner, surface_id, id),
+                node_id: id.clone(),
+                kind: "overlay".to_string(),
+                label: id.clone(),
+                subtitle: None,
+                action: action.clone(),
+                payload: payload.clone(),
+                selected: false,
+                disabled: false,
+                origin: origin_kind.to_string(),
+                owner: owner.map(str::to_string),
+                surface_id: surface_id.map(str::to_string),
+                seq,
+                slot: slot.to_string(),
+                order,
+                depth: None,
+                value: None,
+                change_action: None,
+                escape_action: None,
+                editable: None,
+            });
         }
         _ => {}
     }
@@ -396,6 +492,7 @@ mod tests {
                 title: None,
                 window: "main".into(),
                 category: None,
+                chrome: None,
                 slot: UiSlot::Right,
                 order: 10,
                 root,
@@ -446,6 +543,7 @@ mod tests {
                 title: None,
                 window: "main".into(),
                 category: None,
+                chrome: None,
                 slot: UiSlot::Center,
                 order: 0,
                 root,
@@ -483,8 +581,10 @@ mod tests {
                     value: Some("draft".into()),
                     action: "query.submit".into(),
                     change_action: Some("query.change".into()),
+                    escape_action: None,
                     payload: Some(json!({"scope": "all"})),
                     disabled: false,
+                    autofocus: false,
                 },
                 UiNode::TextInput {
                     id: "locked".into(),
@@ -493,8 +593,10 @@ mod tests {
                     value: None,
                     action: "locked.submit".into(),
                     change_action: None,
+                    escape_action: None,
                     payload: None,
                     disabled: true,
+                    autofocus: false,
                 },
             ],
         };
@@ -507,6 +609,7 @@ mod tests {
                 title: None,
                 window: "main".into(),
                 category: None,
+                chrome: None,
                 slot: UiSlot::Center,
                 order: 0,
                 root,
@@ -570,6 +673,149 @@ mod tests {
         assert_eq!(legacy.value, None);
         assert_eq!(legacy.change_action, None);
         assert_eq!(legacy.editable, None);
+    }
+
+    #[test]
+    fn collects_media_and_overlay_elements_and_overlay_children() {
+        let root = UiNode::Column {
+            id: "root".into(),
+            gap: None,
+            children: vec![
+                UiNode::Image {
+                    id: "pic".into(),
+                    src: "data:image/png;base64,".into(),
+                    alt: Some("Diagram".into()),
+                    fit: clevis_ui::UiImageFit::Contain,
+                    width: None,
+                    height: None,
+                    action: Some("media.open".into()),
+                    payload: Some(json!({"kind": "png"})),
+                },
+                UiNode::Svg {
+                    id: "vector".into(),
+                    src: "data:image/svg+xml;base64,".into(),
+                    alt: None,
+                    fit: clevis_ui::UiImageFit::Cover,
+                    width: None,
+                    height: None,
+                    action: Some("media.svg".into()),
+                    payload: Some(json!({"kind": "svg"})),
+                },
+                UiNode::Overlay {
+                    id: "layer".into(),
+                    x: None,
+                    y: None,
+                    width: 100,
+                    height: 50,
+                    anchor: clevis_ui::UiAnchor::TopLeft,
+                    z: 1,
+                    scale: None,
+                    opacity: None,
+                    action: Some("overlay.open".into()),
+                    payload: Some(json!({"layer": 1})),
+                    animation: None,
+                    motion: None,
+                    follow: None,
+                    dismiss_action: None,
+                    children: vec![UiNode::Button {
+                        id: "inside".into(),
+                        label: "Inside".into(),
+                        action: "layer.inside".into(),
+                        payload: Some(json!({"inner": true})),
+                        tone: UiTone::Info,
+                        selected: false,
+                        disabled: false,
+                        compact: false,
+                    }],
+                },
+                UiNode::Image {
+                    id: "decor".into(),
+                    src: "data:image/png;base64,".into(),
+                    alt: None,
+                    fit: clevis_ui::UiImageFit::Fill,
+                    width: None,
+                    height: None,
+                    action: None,
+                    payload: None,
+                },
+                UiNode::Svg {
+                    id: "decor-svg".into(),
+                    src: "data:image/svg+xml;base64,".into(),
+                    alt: Some("Just decoration".into()),
+                    fit: clevis_ui::UiImageFit::Contain,
+                    width: None,
+                    height: None,
+                    action: None,
+                    payload: None,
+                },
+            ],
+        };
+        let surface = UiSurface {
+            owner: "ui-demo".into(),
+            seq: 9,
+            contribution: UiContribution {
+                protocol: UI_PROTOCOL_VERSION,
+                surface_id: "demo.panel".into(),
+                title: None,
+                window: "main".into(),
+                category: None,
+                chrome: None,
+                slot: UiSlot::Center,
+                order: 0,
+                root,
+            },
+        };
+        let origin = ActionOrigin::Remote {
+            owner: "ui-demo".into(),
+            surface_id: "demo.panel".into(),
+            seq: 9,
+        };
+        let mut elements = Vec::new();
+        collect_surface_elements(&surface, &origin, &mut elements);
+        assert_eq!(elements.len(), 4);
+
+        let image = &elements[0];
+        assert_eq!(image.id, "remote:ui-demo/demo.panel:pic");
+        assert_eq!(image.node_id, "pic");
+        assert_eq!(image.kind, "image");
+        assert_eq!(image.label, "Diagram");
+        assert_eq!(image.action, "media.open");
+        assert_eq!(image.payload, Some(json!({"kind": "png"})));
+        assert!(!image.selected);
+        assert!(!image.disabled);
+        assert_eq!(image.depth, None);
+        assert_eq!(image.value, None);
+        assert_eq!(image.change_action, None);
+        assert_eq!(image.editable, None);
+
+        let svg = &elements[1];
+        assert_eq!(svg.id, "remote:ui-demo/demo.panel:vector");
+        assert_eq!(svg.kind, "svg");
+        // Missing alt falls back to the node id.
+        assert_eq!(svg.label, "vector");
+        assert_eq!(svg.action, "media.svg");
+        assert_eq!(svg.payload, Some(json!({"kind": "svg"})));
+
+        let overlay = &elements[2];
+        assert_eq!(overlay.id, "remote:ui-demo/demo.panel:layer");
+        assert_eq!(overlay.kind, "overlay");
+        assert_eq!(overlay.label, "layer");
+        assert_eq!(overlay.action, "overlay.open");
+        assert_eq!(overlay.payload, Some(json!({"layer": 1})));
+
+        let child = &elements[3];
+        assert_eq!(child.id, "remote:ui-demo/demo.panel:inside");
+        assert_eq!(child.node_id, "inside");
+        assert_eq!(child.kind, "button");
+        assert_eq!(child.label, "Inside");
+        assert_eq!(child.action, "layer.inside");
+        assert_eq!(child.payload, Some(json!({"inner": true})));
+
+        // Action-less images and SVGs are not interactive elements.
+        assert!(elements.iter().all(|element| element.node_id != "decor"));
+        assert!(elements
+            .iter()
+            .all(|element| element.node_id != "decor-svg"));
     }
 
     #[test]
