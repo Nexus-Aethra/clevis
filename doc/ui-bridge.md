@@ -101,12 +101,13 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 | `badge` | `id, text, tone?` | 小标签，`tone`: `neutral`/`info`/`success`/`warning`/`danger` |
 | `key_value` | `id, label, value, tone?` | 键值行；渲染端通常以上下结构展示 label 与 value |
 | `button` | `id, label, action, payload?, tone?, selected?, disabled?, compact?` | 交互按钮，`action` 为稳定的动作名；`compact: true` 使用更紧凑的工具栏/面包屑样式（默认 false） |
+| `text_input` | `id, label?, placeholder?, value?, action, change_action?, payload?, disabled?` | 单行文本输入框：`action`（必需，Enter 提交动作），可选 `change_action`（失焦/切换焦点且文本变化时提交）；`label` ≤ 160 bytes、`placeholder` ≤ 240 bytes（存在时非空）；`value` 为声明/初始文本，单行且 ≤ 8 KiB、禁止控制字符（含换行/tab/NUL）；`payload` 为 ≤ 16 KiB 静态 JSON；`disabled` 默认 false；可选字段为 `None` 时序列化省略 |
 | `list_item` | `id, title, subtitle?, badge?, badge_tone?, icon?, action, payload?, selected?, disabled?, depth?` | 列表/导航行：标题、可选副标题与尾部 badge；`icon` 为可选语义图标 `folder` / `folder_open`（用于文件夹式树行）；`depth` 为可选 0..=8 嵌套层级提示（用于树形缩进）；点击触发 `action` |
 | `graph` | `id, nodes[], edges[]` | 渲染端自动布局的有向依赖图；每个节点含 `id,label,subtitle?,badge?,badge_tone?,action,payload?,selected?,disabled?`，每条边含 `from,to,label?`（`from` 依赖 / 导入 `to`，渲染端以箭头指向 `to`）；不携带像素坐标或颜色，根节点由节点与边组合表达（本地管理图以 Clevis Host 为根） |
 | `divider` | `id` | 分隔线 |
 | `spacer` | `id, size?, grow?` | 固定间距（1..=12 单位）或 `grow: true` 弹性占位 |
 
-样式只使用语义 token（tone/text style），不携带颜色、像素坐标或脚本。首版协议不包含文本输入控件；贡献者可通过按钮、状态 badge 与列表/详情展示完成控制面板类界面。
+样式只使用语义 token（tone/text style），不携带颜色、像素坐标或脚本。协议 v1 新增向后兼容的 `text_input` 节点：旧文档与旧节点无需改动、线格式保持不变；旧版桥/渲染端因 `deny_unknown_fields` 不识别新 `type`，使用 `text_input` 的文档需先升级桥与渲染端。`UiNode::find_action` 对 `text_input` 返回提交 `action` 与静态 `payload`；需要同时读取 `change_action` 与声明 `value` 时使用 `UiNode::find_text_input`。
 
 ### 2.2 校验与限制
 
@@ -114,7 +115,8 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 - 节点数 ≤ 1024，嵌套深度 ≤ 24，总文本 ≤ 64 KiB，单个文本/按钮/标题长度受限，控制字符（除 text 中的换行/制表）被拒绝；
 - `list_item` 限制：`title` ≤ 120 bytes、`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`depth` 必须为 0..=8；`icon` 仅接受 `folder` / `folder_open`；`grid.columns` 必须为 1..=4；`row/column.gap` 必须为 0..=12；`spacer.size` 必须为 1..=12；
 - `graph` 限制：`nodes` ≤ 64、`edges` ≤ 128；graph 节点 ID 在整份文档内唯一，`label` 必填且 ≤ 120 bytes，`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`action` 合法；`edges` 的 `from/to` 必须引用已存在节点且禁止自环，`label` ≤ 120 bytes；
-- 按钮与 `list_item` 的 `payload` JSON ≤ 16 KiB；动作名与 node/surface/owner/window/category 使用受限字符集（字母数字与 `._-`）；`category` 若提供必须为 1..64 字节合法标识符；
+- `text_input` 限制：`id` 与 `action` 必需，`action` 与可选 `change_action` 必须是合法动作标识符；`label` ≤ 160 bytes、`placeholder` ≤ 240 bytes（提供时不得为空）；`value` ≤ `MAX_INPUT_VALUE_BYTES`（8 KiB）且必须是单行文本，禁止控制字符（含换行、制表、NUL）；`payload` JSON ≤ 16 KiB；`validate_text_input_value` 公开同一校验供桥与插件复用；
+- 按钮、`text_input` 与 `list_item` 的 `payload` JSON ≤ 16 KiB；动作名与 node/surface/owner/window/category 使用受限字符集（字母数字与 `._-`）；`category` 若提供必须为 1..64 字节合法标识符；
 - 最多保存 `MAX_SURFACES = 128` 个 surface；重复 `(owner, surface_id)` 为更新；
 - 未知 type/字段、重复节点 id、非法动作名都会导致 `BAD_REQUEST`。
 
@@ -151,14 +153,16 @@ contributor plugins                    renderer (GPUI / web / Go ...)
   - `bridge_id` 一致且 `since_seq == 当前 seq`：`changed: false`，`surfaces` 为空；
   - 首次、游标落后或 `bridge_id` 变化（桥重载/重启）：`changed: true`，返回完整排序快照。
   订阅语义即“attach + 增量游标轮询”；当前通过宿主控制 socket 的普通请求实现，渲染端以约 150ms 间隔轮询，避免阻塞宿主单线程控制循环。未来可在不改变消息结构的前提下改用长连接推送。
-- `action`：桥先校验 `bridge_id`、`owner + surface_id` 存在且 `seq` 未过期，再在已存储文档中查找到对应 `button`、`list_item` 或 `graph` 节点，确认 `action` 与文档声明一致；随后调用：
+- `action`：桥先校验 `bridge_id`、`owner + surface_id` 存在且 `seq` 未过期，再在已存储文档中查找到对应 `button`、`text_input`、`list_item` 或 `graph` 节点，确认 `action` 与文档声明一致；随后调用：
 
   ```text
   invoke("/ui/<owner>", "ui_action", json(ActionCallbackRequest))
   ```
 
   `ActionCallbackRequest { surface_id, seq, node_id, action, payload?, value? }`，
-  `payload` 为按钮上的静态 JSON，`value` 为渲染端附带的动态值（首版按钮可不传）。
+  `payload` 为按钮或文本输入节点上的静态 JSON，`value` 为渲染端附带的动态值（普通按钮可不传，桥仍原样透传）。
+  - 对 `text_input`：保持现有 `bridge_id` / `owner` / `surface_id` / `seq` / `NOT_FOUND` 校验顺序与错误码；`action` 必须等于节点声明的提交 `action` 或可选 `change_action`，否则返回 `INVALID_ACTION`；`value` 必须为字符串（缺失或非字符串返回 `BAD_REQUEST`），并通过 `validate_text_input_value` 校验（超过 8 KiB 或包含控制字符返回 `BAD_REQUEST`）；回调中的 `payload` 为节点静态 `payload`（无则省略），`value` 为 `Some(Value::String(输入文本))`。
+  - 其他 `button` / `list_item` / `graph` 节点行为不变（`value` 仍按渲染端传入值透传）。
   贡献者返回 `ActionCallbackResponse { result?, updated? }`：
   - `result` 原样返回给渲染端；
   - `updated` 必须是同一 `surface_id` 的合法文档，桥校验后原子替换并递增版本；若贡献者只需返回结果，可省略 `updated`；
@@ -175,12 +179,13 @@ contributor plugins                    renderer (GPUI / web / Go ...)
   - `screenshot`：payload `{"out":"/path/file.png"}`，通过 X11 读取当前进程的 GPUI 窗口并写出 PNG，返回 `{ok,path,width,height,bytes}`；当前仅支持 X11（Xvfb 或 XWayland 下窗口运行于 X11 时），原生 Wayland 返回明确错误。
   - `info`：返回 pid、主题、控制 socket、UI 线程是否运行、窗口尺寸（X11 下附带 `x11: true`、`width`、`height`）与当前 `element_count`；未启动时附带 `start_error`。
   - `activate`：payload `{}`，让已有 GPUI 窗口回到前台；宿主 `launch` 调用 `/ui/render/r-gpui info` 前会先激活窗口，桌面图标因此不会只返回状态而不聚焦界面。
-  - `elements`：payload `{}`，返回当前可交互元素快照 `{ok,count,elements}`。元素来自当前可见的本地管理面板节点、设置中心分类项（`shell.settings.category.<category>`，action `admin.settings.category`，payload `{"category":"..."}`）以及当前页面接收的远端 surface（设置页为当前分类的 `window: "settings"` surface，主页为 `window: "home/main"` surface），包含 `button`、`list_item` 与 `graph` 节点（`kind: "graph_node"`）：
-    - 字段：`id`（稳定元素 ID）、`node_id`、`kind`、`label`、可选 `subtitle`、`action`、可选 `payload`、`selected`、`disabled`、`origin`（`local` / `remote`）、可选 `owner`/`surface_id`/`seq`、`slot`、`order`、可选 `depth`；
+  - `elements`：payload `{}`，返回当前可交互元素快照 `{ok,count,elements}`。元素来自当前可见的本地管理面板节点、设置中心分类项（`shell.settings.category.<category>`，action `admin.settings.category`，payload `{"category":"..."}`）以及当前页面接收的远端 surface（设置页为当前分类的 `window: "settings"` surface，主页为 `window: "home/main"` surface），包含 `button`、`text_input`（`kind: "text_input"`）、`list_item` 与 `graph` 节点（`kind: "graph_node"`）：
+    - 字段：`id`（稳定元素 ID）、`node_id`、`kind`、`label`（`text_input` 取 `label` 或 `placeholder`，都未提供时为空串）、可选 `subtitle`、`action`、可选 `payload`、`selected`、`disabled`、`origin`（`local` / `remote`）、可选 `owner`/`surface_id`/`seq`、`slot`、`order`、可选 `depth`；`text_input` 额外附带可选 `value`（当前实时文本）、`change_action` 与 `editable`（`!disabled`），旧节点不输出这三个字段以保持兼容；
     - ID 规则：本地元素为 `local:<node_id>`，远端元素为 `remote:<owner>/<surface_id>:<node_id>`，壳层固定控件使用 `shell.settings.orb` 与 `shell.settings.category.<category>`（例如 `local:admin.folder.item._ui`、`local:admin.folder.up`、`local:admin.folder.crumb._ui`、`local:admin.map.host`、`local:admin.map.node.ui-demo`、`local:admin.map.zoom_in`、`local:admin.inspector.action`、`remote:ui-demo/demo.panel:ui-demo.increment`）；
-    - 排序：先按 slot（`top/left/center/right/bottom`）的渲染顺序，再按 `order`、`origin`、`id` 稳定排序；`disabled: true` 的元素仍会列出，但点击会被拒绝；
-    - 元素快照随快照刷新、bridge 同步、文件夹导航、插件聚焦/详情分页、接口详情、缩放状态、Activity 显隐、本地动作与远端 surface 更新同步刷新。
-  - `click`：payload `{"id":"<元素 ID>"}`，按当前元素快照解析并复用 UI 自身的动作分发：本地元素走本地管理动作（权限与按钮点击完全一致），远端元素走 `/ui/bridge action`（附带所属 `owner`、`surface_id` 与 `seq`）。成功返回 `{ok,clicked}`；元素不存在/已过期、`disabled` 或 2 秒内未响应返回 `CLICK_FAILED`，请求格式错误返回 `BAD_REQUEST`，UI 未启动或窗口线程已停止返回 `UNAVAILABLE`。点击会等待 UI 完成一次重绘并额外留出约 20ms 渲染间隔再返回，便于随后立即调用 `screenshot` 获取更新后的画面；每次调用只点击一个元素，不按截图坐标模拟点击。
+    - 排序：先按 slot（`top/left/center/right/bottom`）的渲染顺序，再按 `order`、`origin`、`id` 稳定排序；`disabled: true` 的元素仍会列出，但点击/输入会被拒绝；
+    - 元素快照随快照刷新、bridge 同步、文件夹导航、插件聚焦/详情分页、接口详情、缩放状态、Activity 显隐、本地动作与远端 surface 更新同步刷新；文本输入编辑后 `value` 会及时刷新。
+  - `click`：payload `{"id":"<元素 ID>"}`，按当前元素快照解析并复用 UI 自身的动作分发：本地元素走本地管理动作（权限与按钮点击完全一致），远端元素走 `/ui/bridge action`（附带所属 `owner`、`surface_id` 与 `seq`）。成功返回 `{ok,clicked}`；元素不存在/已过期、`disabled` 或 2 秒内未响应返回 `CLICK_FAILED`，请求格式错误返回 `BAD_REQUEST`，UI 未启动或窗口线程已停止返回 `UNAVAILABLE`。对 `text_input` 元素点击会返回明确错误（元素不可点击，请改用 `type_text`），不会误触发提交；旧 `button` / `list_item` / `graph_node` 行为不变。点击会等待 UI 完成一次重绘并额外留出约 20ms 渲染间隔再返回，便于随后立即调用 `screenshot` 获取更新后的画面；每次调用只点击一个元素，不按截图坐标模拟点击。
+  - `type_text`：payload `{"id":"<完整元素 ID>","text":"..."}`（`id` 支持别名 `element`，元素 ID 规则与 `elements` / `click` 相同），与 clevis-banana `/agent/ui` 现有调用约定对齐（`RpcUiAdapter` 解析元素后以完整 renderer id 调用 `{"id":id,"text":text}`）。校验目标后把输入节点的文本替换为 `text`（光标移到末尾、清除 IME marked 文本，并保留后续失焦 `change_action` 检测），刷新快照并返回 `{"ok":true,"typed":<InteractiveElement>}`；不自动触发提交 `action` 或 `change_action`，也不要求节点已聚焦。错误码：`ELEMENT_NOT_FOUND`（未知交互元素）、`ELEMENT_NOT_EDITABLE`（目标不是文本输入节点）、`ELEMENT_DISABLED`、`UNSUPPORTED`（`text` 含换行/回车，单行输入不支持多行）、`BAD_REQUEST`（其他控制字符、超长或空 `id`）、`TIMEOUT`、`UNAVAILABLE`。本次不实现 scroll / drag / bounds。
   - 接口由宿主插件直接提供，现有 `clevis call` 即可调用，无需额外 IPC 或 CLI 子命令：
 
     ```bash
@@ -190,6 +195,8 @@ contributor plugins                    renderer (GPUI / web / Go ...)
     clevis call /ui/render/r-gpui elements --socket .clevis-ui/control.sock --payload '{}'
     clevis call /ui/render/r-gpui click --socket .clevis-ui/control.sock \
       --payload '{"id":"local:admin.detail.tab.interfaces"}'
+    clevis call /ui/render/r-gpui type_text --socket .clevis-ui/control.sock \
+      --payload '{"id":"remote:ui-demo/demo.panel:ui-demo.query","text":"hello"}'
     ```
 
     宿主会把插件响应包装为包含 `payload` 字符串的外层 JSON，自动化脚本需先取外层 `payload` 再解析内层响应。
@@ -206,8 +213,9 @@ contributor plugins                    renderer (GPUI / web / Go ...)
   - 右栏 `clevis.inspector`（order 0）是动态简介栏：对当前聚焦或选中的插件显示 `INSPECTOR` 标题、版本、插件名、状态、描述、Path、Generation 与动作按钮。未打开详情时按钮为 `Open details`（`admin.open_detail`），点击后中栏切换为 `clevis.detail` 完整详情页；详情打开时按钮变为 `Back to graph`（`admin.deselect`）。完整详情页顶部保留 `Back to map`（`admin.deselect`），展示版本、状态、`trust_class`、generation、retired 数量、描述与 Reload / Rollback / Disable（或 Enable）/ Unload（危险动作先进入确认层）；五个页签 `Overview` / `Services` / `Access` / `Interfaces` / `History` 通过 `admin.page`（payload `{"page":"overview|services|access|interfaces|history"}`）切换，默认 `Overview`。`Interfaces` 页先列出 provide/import 列表，点击条目（`admin.interface.open`，payload `{"path":"..."}`）进入二级接口详情页展示版本、optional 标记、描述与方法签名，通过 `admin.interface.back` 返回列表；切换插件或页签会重置到默认页面并清空接口详情。
   - 右栏本地 Activity 展示最近审计事件，通过 `admin.activity.toggle` 支持隐藏/恢复；隐藏时移除 `clevis.audit` surface，顶栏出现 `Show activity`。**远端 surface** 来自 `ui-bridge` 快照，按 slot 与本地管理面板组合；同一 slot 内按 `order`、`owner`、`surface_id` 排序。right slot 中 `ui-demo`（`order` 10）排在本地 Activity（`order` 100）之前；top slot 中远端 `order` 0 的 surface 与本地顶栏同级，按 owner 排序。远端按钮只能把 `action` 发回桥到所属插件，不能触发宿主控制面操作（避免任意插件借 UI 提权）。
   - 本地管理动作直接调用控制面方法（`plugin.reload` 等）；远端动作走 `/ui/bridge action`。
-  - 可交互性说明：UI 中所有 `button`、`list_item` 与 `graph` 节点都是可发现的交互元素（graph 节点 kind 为 `graph_node`），既可由 GPUI 渲染为真实点击区域，也由 `/ui/render/r-gpui elements` / `click` 暴露稳定 ID 给后续 Agent 调用；动作名与 payload 是界面文档的一部分，不依赖像素坐标。
-- 演示插件 `plugins/ui/ui-demo` 挂载在 `/ui/ui-demo`，向 right slot 发布一个可交互的 `demo.panel`：显示 Clicks、Bridge 状态，按钮 Increment/Reset 通过 `ui_action` 返回更新后的文档。
+  - 可交互性说明：UI 中所有 `button`、`text_input`、`list_item` 与 `graph` 节点都是可发现的交互元素（`text_input` kind 为 `text_input`，graph 节点 kind 为 `graph_node`），既可由 GPUI 渲染为真实点击/输入区域，也由 `/ui/render/r-gpui elements` / `click` / `type_text` 暴露稳定 ID 给后续 Agent 调用；`text_input` 不可通过 `click` 触发提交，需用 `type_text` 注入文本或由真实鼠标点击聚焦后键盘输入；动作名与 payload 是界面文档的一部分，不依赖像素坐标。
+  - 文本输入渲染与交互（GPUI）：渲染 `text_input` 的 `label`/`placeholder`/当前值/`disabled`/focus ring/caret/IME marked 文本；点击输入框聚焦，根元素使用 `track_focus` + `on_key_down`，并集成 gpui 0.3 的 `EntityInputHandler` / `ElementInputHandler`（`Window::handle_input` + canvas 覆盖层），支持可打印字符、Backspace/Delete、Left/Right/Home/End、Enter 提交、Escape 失焦与 IME 预编辑/提交（CJK）；默认粘贴经 `replace_text_in_range` 进入同一编辑路径；单行过滤控制字符并按 8 KiB 截断。Enter 提交 `action` 并携带 `Value::String(当前文本)`（远端经桥携带 `owner`/`surface_id`/`seq`/`node_id`/`action`/`payload`/`value`），IME marked 文本期间忽略 Enter；切换输入或 Escape 失焦时若文本与上次提交不同且节点声明了 `change_action`，发送 `change_action` 与当前值；点击普通按钮不强制输入框失焦。声明值同步：文档声明的 `value` 变化时重置本地文本与光标，节点消失或 `disabled` 时清除焦点并清理旧状态；surface 更新会刷新聚焦输入的 `seq`/`action`/`payload`。设置中心 204px 边栏、220ms 动画与 `reduce_motion` 行为保持不变。
+- 演示插件 `plugins/ui/ui-demo` 挂载在 `/ui/ui-demo`，向 right slot 发布一个可交互的 `demo.panel`：显示 Clicks、Bridge 状态，按钮 Increment/Reset 通过 `ui_action` 返回更新后的文档；单行文本输入 `ui-demo.query`（`label` 为 `Message`、`placeholder` 为 `Type and press Enter`、`action` 为 `query.submit`、`change_action` 为 `query.change`、`payload` 为 `{"source":"ui-demo"}`、`value` 为 `None`）与结果行 `ui-demo.input_result`（`label` 为 `Last input`，提交后显示 `submit: <text>`、变更后显示 `change: <text>`、初始为 `(none)`）。
 
 ### 4.1 多渲染端命名空间、动态载入与 Bridge 规则
 
@@ -260,7 +268,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 # 首次构建（需要 Rust 1.100.1；Linux 链接 GPUI 需要 libxkbcommon-x11 开发库）
 cargo build --release --workspace
 
-# 自动化端到端：发布、角色隔离、动作回调、多贡献者组合、清理、卸载
+# 自动化端到端：发布、角色隔离、动作回调（含 text_input 提交/变更/错误校验）、多贡献者组合、清理、卸载
 ./scripts/verify-ui.sh
 
 # 启动宿主（加载可选 ui-renderer 插件）+ 授权 + reload ui-demo + 打开内嵌 GPUI 窗口
@@ -268,7 +276,13 @@ cargo build --release --workspace
 
 # 减少动画模式（打开/关闭设置中心直接呈现终态）
 CLEVIS_UI_REDUCE_MOTION=1 ./scripts/demo-ui.sh
+
+# 真实 GPUI 端到端（X11/Xvfb）：渲染、鼠标聚焦、键盘/退格/CJK 输入、Enter 提交、
+# Escape 失焦 change_action、r-gpui type_text 与错误码、设置关闭/重开状态清理
+xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-input.sh
 ```
+
+`verify-ui.sh` 的 `ui 6b` 阶段覆盖 `ui-demo.query` 的 `text_input` 声明字段、`query.submit`/`query.change` 回调更新 surface、缺失/非字符串/对象 value、未声明 action 与过期 `seq` 的错误码，以及失败请求不改变桥与 surface 的 `seq`；`e2e-ui-input.sh` 在真实 GPUI 窗口中验证输入节点渲染与焦点样式、键盘输入/退格/CJK、Enter 提交回调、Escape 失焦 change_action、`type_text` 成功/错误码（`ELEMENT_NOT_FOUND`/`ELEMENT_NOT_EDITABLE`/`UNSUPPORTED`/`BAD_REQUEST`）、`click` 拒绝 text_input 以及设置关闭重开后的输入状态清理，截图与宿主日志保存在 `artifacts/ui-input/`；`clevis-ui`、`ui-bridge`、`ui-demo` 与 `clevis-ui-gpui` 的单元测试覆盖节点校验、桥动作校验、元素快照与输入交互辅助逻辑。
 
 手工控制面调用示例（宿主已配置 grant）：
 
@@ -283,6 +297,9 @@ clevis call /ui/render/r-gpui screenshot --socket .clevis-ui/control.sock --payl
 clevis call /ui/render/r-gpui elements --socket .clevis-ui/control.sock --payload '{}'
 clevis call /ui/render/r-gpui click --socket .clevis-ui/control.sock \
   --payload '{"id":"local:admin.detail.tab.interfaces"}'
+# 对声明的 text_input 注入单行文本（完整 renderer 元素 ID）
+clevis call /ui/render/r-gpui type_text --socket .clevis-ui/control.sock \
+  --payload '{"id":"remote:ui-demo/demo.panel:ui-demo.query","text":"hello"}'
 ```
 
 ## 6. 生命周期与已知边界
@@ -292,8 +309,8 @@ clevis call /ui/render/r-gpui click --socket .clevis-ui/control.sock \
 - `ui-bridge` 固定 `concurrency 1` 以保证跨实例状态一致；不支持回调内重入 `ui-bridge`；
 - 协议 v1 的 `category` 是可选向后兼容字段：旧贡献者不发送该字段时默认归入 `core` 且线格式保持不变；旧版桥/渲染端因 `deny_unknown_fields` 不识别已声明 `category` 的文档，要先升级桥与渲染端；当前只支持单层分类 ID，没有自定义分类显示名/图标/排序元数据（顺序固定为 `core` 优先、其余按 ID 排序）；
 - 设置壳层动画遵守 GPUI `App::reduce_motion`；GPUI 0.3 平台层尚未自动读取桌面系统减少动画偏好，内置渲染端额外支持 `CLEVIS_UI_REDUCE_MOTION=1`（或 `true`/`yes`/`on`）设置该标记；
-- 协议 v1 无文本输入、无自定义颜色/像素布局、无覆盖层/isolation 沙箱；渲染端对每个远端 surface 做归属标记与尺寸/滚动限制；`list_item.depth` 只表达层级提示，`list_item.icon` 只表达 `folder` / `folder_open` 语义（GPUI 文件夹行只画文件夹图标，不画展开三角），文件夹层级构建、当前层级、面包屑与聚焦缩放属于渲染端/贡献者行为；`graph` 节点与边只表达有向语义拓扑，根节点选择、布局、箭头/绕线、缩放平移与配色由渲染端/贡献者决定；
+- 协议 v1 的 `text_input` 仅支持单行文本（不支持多行/textarea）；`elements` 与 `type_text` 不暴露或接受像素坐标/bounds（本次不实现 bounds）；`type_text` 只替换文本、不自动触发提交 `action` 或 `change_action`；`click` 不支持点击 `text_input`（返回明确错误，需改用 `type_text`，或由真实鼠标点击聚焦后用键盘输入）；scroll / drag 仍未实现；协议仍无自定义颜色/像素布局、无覆盖层/isolation 沙箱；渲染端对每个远端 surface 做归属标记与尺寸/滚动限制；`list_item.depth` 只表达层级提示，`list_item.icon` 只表达 `folder` / `folder_open` 语义（GPUI 文件夹行只画文件夹图标，不画展开三角），文件夹层级构建、当前层级、面包屑与聚焦缩放属于渲染端/贡献者行为；`graph` 节点与边只表达有向语义拓扑，根节点选择、布局、箭头/绕线、缩放平移与配色由渲染端/贡献者决定；
 - 渲染端路径命名空间 `/ui/render/*` 目前作为约定与 bootstrap 授权边界存在，桥尚不维护渲染端注册/能力表；多个渲染端可共享桥快照，但显式身份/注册需要后续扩展（见 4.1）；
-- 交互接口面向后续 Agent：`elements` 给出稳定 ID、动作名、payload、选中/禁用状态与来源（包含 `button`、`list_item` 与 `graph_node`），`click` 通过 ID 触发同一套受权限约束的动作分发；ID 过期、元素被禁用或界面已变化时会拒绝点击，调用方应重新 `elements` 后再点击；单次 `click` 只触发一个元素且不保证动作的异步业务完成（例如远端桥回调需随后再 `sync` 或等下一帧）；
+- 交互接口面向后续 Agent：`elements` 给出稳定 ID、动作名、payload、选中/禁用状态与来源（包含 `button`、`text_input`、`list_item` 与 `graph_node`；`text_input` 另含当前 `value`、`change_action` 与 `editable`），`click` 通过 ID 触发同一套受权限约束的动作分发，`type_text` 按完整元素 ID 注入单行文本；ID 过期、元素被禁用或界面已变化时会拒绝点击/输入，调用方应重新 `elements` 后再操作；单次 `click` / `type_text` 只作用于一个元素且不保证动作的异步业务完成（例如远端桥回调需随后再 `sync` 或等下一帧）；
 - `ui-renderer`（挂载 `/ui/render/r-gpui`）当前作为 NativeBackend 插件与宿主内嵌同进程运行，属于可信本地组件；后续可迁移到插件隔离环境（Process/Wasm）而不改变 `/ui/render/r-gpui` 接口、交互元素 ID 规则与 `clevis call` 调用方式；原生 Wayland 窗口暂不支持自截屏；
 - NativeBackend 仍将插件视为可信原生代码；UI 文档边界的安全意义在于阻止远程页面脚本注入、跨插件伪造动作和借 UI 触发宿主特权操作，而不是替代插件隔离（Process/Wasm 仍属于 Stage 3）。

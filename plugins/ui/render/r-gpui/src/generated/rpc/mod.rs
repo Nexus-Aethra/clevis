@@ -2,10 +2,10 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x4344fbbef0414077;
+pub const INTERFACE_HASH: u64 = 0x1cc267d8334923ac;
 pub const PLUGIN_ID: &str = "ui-renderer";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Optional embedded GPUI control-plane renderer with screenshot, element exposure and click interaction services";
+pub const PLUGIN_DESCRIPTION: &str = "Optional embedded GPUI control-plane renderer with screenshot, element exposure, click and text input dispatch services";
 
 pub mod imports {
 }
@@ -14,7 +14,7 @@ pub mod provides {
     pub mod ui_render_r_gpui {
         pub const PATH: &str = "/ui/render/r-gpui";
         pub const VERSION: u32 = 1;
-        pub const DESCRIPTION: &str = "Embedded GPUI renderer service: screenshot, interactive elements listing and click dispatch";
+        pub const DESCRIPTION: &str = "Embedded GPUI renderer service: screenshot, interactive elements listing, click and text input dispatch";
         pub const SCREENSHOT: &str = "screenshot";
         pub const SCREENSHOT_KIND: &str = "rpc";
         pub const INFO: &str = "info";
@@ -25,5 +25,7 @@ pub mod provides {
         pub const ELEMENTS_KIND: &str = "rpc";
         pub const CLICK: &str = "click";
         pub const CLICK_KIND: &str = "rpc";
+        pub const TYPE_TEXT: &str = "type_text";
+        pub const TYPE_TEXT_KIND: &str = "rpc";
     }
 }

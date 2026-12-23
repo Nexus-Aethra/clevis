@@ -22,6 +22,7 @@ pub enum WorkerCommand {
         seq: u64,
         node_id: String,
         action: String,
+        value: Option<Value>,
     },
 }
 
@@ -117,6 +118,7 @@ fn run_worker(
                     seq,
                     node_id,
                     action,
+                    value,
                 } => {
                     let Some(current_bridge) = bridge_id.clone() else {
                         if !notice(
@@ -129,7 +131,7 @@ fn run_worker(
                         next_remote_poll = Instant::now();
                         continue;
                     };
-                    let payload = json!({
+                    let mut payload = json!({
                         "bridge_id": current_bridge,
                         "owner": owner,
                         "surface_id": surface_id,
@@ -137,6 +139,9 @@ fn run_worker(
                         "node_id": node_id,
                         "action": action,
                     });
+                    if let Some(value) = value {
+                        payload["value"] = value;
+                    }
                     let (text, tone) = match client.ui_json("action", &payload) {
                         Ok(value) => match serde_json::from_value::<ActionResponse>(value) {
                             Ok(response) => (

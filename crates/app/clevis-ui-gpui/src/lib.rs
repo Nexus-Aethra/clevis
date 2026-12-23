@@ -3,20 +3,23 @@ mod app;
 mod control;
 mod graph;
 mod i18n;
+mod input;
 mod interaction;
 mod model;
 mod render;
 mod screenshot;
 mod worker;
 
-pub use interaction::InteractiveElement;
+pub use interaction::{InteractiveElement, TextInputError};
 pub use render::Theme;
 pub use screenshot::{capture_window, window_geometry, Capture};
 
 use app::ClevisUi;
 use control::ControlClient;
 use gpui::{px, size, App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions};
-use interaction::{ActivationCommand, ClickCommand, InteractionState, SharedInteraction};
+use interaction::{
+    ActivationCommand, ClickCommand, InteractionState, SharedInteraction, TextInputCommand,
+};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,6 +92,11 @@ impl UiHandle {
                 .find(|element| element.id == id)
                 .cloned()
                 .ok_or_else(|| format!("unknown interactive element: {id}"))?;
+            if element.kind == "text_input" {
+                return Err(format!(
+                    "interactive element is not clickable (use type_text): {id}"
+                ));
+            }
             if element.disabled {
                 return Err(format!("interactive element is disabled: {id}"));
             }
@@ -108,6 +116,62 @@ impl UiHandle {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 Err("UI thread is not running".to_string())
             }
+        }
+    }
+
+    pub fn text_input(&self, id: &str, text: &str) -> Result<InteractiveElement, TextInputError> {
+        if text.contains('\n') || text.contains('\r') {
+            return Err(TextInputError::Unsupported(
+                "text input is single-line; newline characters are not supported".into(),
+            ));
+        }
+        clevis_ui::validate_text_input_value(text).map_err(TextInputError::Rejected)?;
+        let receiver = {
+            let mut state = self
+                .interaction
+                .lock()
+                .map_err(|_| TextInputError::NotRunning("interaction state poisoned".into()))?;
+            if !self.is_running() {
+                return Err(TextInputError::NotRunning(
+                    "UI thread is not running".into(),
+                ));
+            }
+            let element = state
+                .elements
+                .iter()
+                .find(|element| element.id == id)
+                .cloned()
+                .ok_or_else(|| {
+                    TextInputError::NotFound(format!("unknown interactive element: {id}"))
+                })?;
+            if element.kind != "text_input" {
+                return Err(TextInputError::NotEditable(format!(
+                    "interactive element is not editable: {id} (kind: {})",
+                    element.kind
+                )));
+            }
+            if element.disabled {
+                return Err(TextInputError::Disabled(format!(
+                    "interactive element is disabled: {id}"
+                )));
+            }
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            state.pending_text_inputs.push(TextInputCommand {
+                id: id.to_string(),
+                text: text.to_string(),
+                respond: sender,
+            });
+            receiver
+        };
+        match receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(Ok(element)) => Ok(element),
+            Ok(Err(error)) => Err(error),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(TextInputError::Timeout(
+                format!("timed out waiting for UI thread to type into {id}"),
+            )),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(
+                TextInputError::NotRunning("UI thread is not running".to_string()),
+            ),
         }
     }
 }
@@ -189,7 +253,17 @@ fn run_ui(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_reduce_motion;
+    use super::{parse_reduce_motion, InteractionState, SharedInteraction, UiHandle};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    fn idle_handle() -> UiHandle {
+        UiHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            interaction: Arc::new(Mutex::new(InteractionState::default())) as SharedInteraction,
+        }
+    }
 
     #[test]
     fn parses_reduce_motion_env_values() {
@@ -199,5 +273,27 @@ mod tests {
         for value in ["", "0", "false", "off", "no"] {
             assert!(!parse_reduce_motion(value));
         }
+    }
+
+    #[test]
+    fn text_input_validates_before_checking_runtime() {
+        let handle = idle_handle();
+        let error = handle.text_input("local:q", "a\nb").unwrap_err();
+        assert_eq!(error.code(), "UNSUPPORTED");
+        assert_eq!(
+            error.message(),
+            "text input is single-line; newline characters are not supported"
+        );
+
+        let error = handle.text_input("local:q", "a\tb").unwrap_err();
+        assert_eq!(error.code(), "BAD_REQUEST");
+
+        let too_long = "a".repeat(clevis_ui::MAX_INPUT_VALUE_BYTES + 1);
+        let error = handle.text_input("local:q", &too_long).unwrap_err();
+        assert_eq!(error.code(), "BAD_REQUEST");
+
+        let error = handle.text_input("local:q", "hello").unwrap_err();
+        assert_eq!(error.code(), "UNAVAILABLE");
+        assert_eq!(error.message(), "UI thread is not running");
     }
 }

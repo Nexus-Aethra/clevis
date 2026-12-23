@@ -432,3 +432,389 @@ fn sync_request_supports_cursor_and_strict_requests() {
     assert_eq!(empty.bridge_id, None);
     assert!(serde_json::from_value::<SyncRequest>(json!({"owner": "plugin-a"})).is_err());
 }
+
+fn text_input(id: &str, action: &str) -> UiNode {
+    UiNode::TextInput {
+        id: id.into(),
+        label: Some("Query".into()),
+        placeholder: Some("Type a query".into()),
+        value: Some("initial".into()),
+        action: action.into(),
+        change_action: Some("query.change".into()),
+        payload: Some(json!({"scope": "all"})),
+        disabled: false,
+    }
+}
+
+#[test]
+fn text_input_round_trips_validates_and_resolves_actions() {
+    let doc = contribution(
+        UiSlot::Center,
+        vec![
+            UiNode::Column {
+                id: "col".into(),
+                gap: Some(1),
+                children: vec![text_input("q", "query.submit")],
+            },
+            button("go", "plugin.reload"),
+        ],
+    );
+    validate_contribution(&doc).unwrap();
+
+    let encoded = serde_json::to_value(&doc).unwrap();
+    let input = &encoded["root"]["children"][0]["children"][0];
+    assert_eq!(input["type"], json!("text_input"));
+    assert_eq!(input["id"], json!("q"));
+    assert_eq!(input["action"], json!("query.submit"));
+    assert_eq!(input["change_action"], json!("query.change"));
+    assert_eq!(input["payload"], json!({"scope": "all"}));
+    assert_eq!(input["disabled"], json!(false));
+
+    let decoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, doc);
+
+    let payload = json!({"scope": "all"});
+    assert_eq!(
+        decoded.root.find_text_input("q"),
+        Some(UiTextInputRef {
+            action: "query.submit",
+            change_action: Some("query.change"),
+            payload: Some(&payload),
+            value: Some("initial"),
+        })
+    );
+    assert!(decoded.root.find_text_input("go").is_none());
+    assert!(decoded.root.find_text_input("missing").is_none());
+    assert_eq!(
+        decoded
+            .root
+            .find_action("q")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("query.submit", Some(payload)))
+    );
+    assert_eq!(
+        decoded
+            .root
+            .find_action("go")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("plugin.reload", Some(json!({"plugin_id": "plugin-a"}))))
+    );
+}
+
+#[test]
+fn minimal_text_input_passes_validation_and_defaults() {
+    let node: UiNode =
+        serde_json::from_value(json!({"type": "text_input", "id": "q", "action": "submit"}))
+            .unwrap();
+    assert_eq!(
+        node,
+        UiNode::TextInput {
+            id: "q".into(),
+            label: None,
+            placeholder: None,
+            value: None,
+            action: "submit".into(),
+            change_action: None,
+            payload: None,
+            disabled: false,
+        }
+    );
+    let doc = contribution(UiSlot::Center, vec![node]);
+    validate_contribution(&doc).unwrap();
+
+    let encoded = serde_json::to_value(&doc).unwrap();
+    let input = &encoded["root"]["children"][0];
+    assert_eq!(input["type"], json!("text_input"));
+    assert!(input.get("label").is_none());
+    assert!(input.get("placeholder").is_none());
+    assert!(input.get("value").is_none());
+    assert!(input.get("change_action").is_none());
+    assert!(input.get("payload").is_none());
+    assert!(doc.root.find_text_input("q").is_some());
+    assert_eq!(
+        doc.root
+            .find_text_input("q")
+            .map(|input| (input.action, input.change_action, input.value)),
+        Some(("submit", None, None))
+    );
+}
+
+#[test]
+fn legacy_documents_without_text_input_are_compatible() {
+    let legacy_json = json!({
+        "protocol": 1,
+        "surface_id": "legacy",
+        "window": "main",
+        "slot": "left",
+        "order": 3,
+        "root": {
+            "type": "column",
+            "id": "root",
+            "gap": 1,
+            "children": [
+                {
+                    "type": "button",
+                    "id": "go",
+                    "label": "Go",
+                    "action": "go",
+                    "payload": {"step": 1},
+                    "tone": "info",
+                    "selected": false,
+                    "disabled": false,
+                    "compact": false
+                },
+                {
+                    "type": "list_item",
+                    "id": "item",
+                    "title": "Item",
+                    "subtitle": null,
+                    "badge": null,
+                    "badge_tone": "neutral",
+                    "icon": null,
+                    "action": "select",
+                    "payload": null,
+                    "selected": false,
+                    "disabled": false,
+                    "depth": null
+                }
+            ]
+        }
+    });
+    let decoded: UiContribution = serde_json::from_value(legacy_json).unwrap();
+    validate_contribution(&decoded).unwrap();
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    let expected = json!({
+        "protocol": 1,
+        "surface_id": "legacy",
+        "title": null,
+        "window": "main",
+        "slot": "left",
+        "order": 3,
+        "root": {
+            "type": "column",
+            "id": "root",
+            "gap": 1,
+            "children": [
+                {
+                    "type": "button",
+                    "id": "go",
+                    "label": "Go",
+                    "action": "go",
+                    "payload": {"step": 1},
+                    "tone": "info",
+                    "selected": false,
+                    "disabled": false,
+                    "compact": false
+                },
+                {
+                    "type": "list_item",
+                    "id": "item",
+                    "title": "Item",
+                    "subtitle": null,
+                    "badge": null,
+                    "badge_tone": "neutral",
+                    "icon": null,
+                    "action": "select",
+                    "payload": null,
+                    "selected": false,
+                    "disabled": false,
+                    "depth": null
+                }
+            ]
+        }
+    });
+    assert_eq!(encoded, expected);
+    let redecoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(redecoded, decoded);
+    assert_eq!(
+        decoded
+            .root
+            .find_action("go")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("go", Some(json!({"step": 1}))))
+    );
+    assert_eq!(
+        decoded
+            .root
+            .find_action("item")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("select", None))
+    );
+    assert!(decoded.root.find_text_input("go").is_none());
+}
+
+#[test]
+fn text_input_rejects_unknown_fields() {
+    let raw = json!({"type": "text_input", "id": "q", "action": "submit", "bogus": 1});
+    let error = serde_json::from_value::<UiNode>(raw).unwrap_err();
+    assert!(error.to_string().contains("unknown field"));
+
+    let raw = json!({
+        "type": "text_input",
+        "id": "q",
+        "action": "submit",
+        "placeholder": "hint",
+        "extra": true
+    });
+    let error = serde_json::from_value::<UiNode>(raw).unwrap_err();
+    assert!(error.to_string().contains("unknown field"));
+}
+
+#[test]
+fn validates_text_input_fields_and_errors() {
+    // Multiple text inputs in one contribution must also pass.
+    let doc = contribution(UiSlot::Center, vec![text_input("q", "query.submit")]);
+    validate_contribution(&doc).unwrap();
+
+    let with_input = |node: UiNode| contribution(UiSlot::Center, vec![node]);
+
+    let mut empty_label = text_input("q", "query.submit");
+    if let UiNode::TextInput { label, .. } = &mut empty_label {
+        *label = Some(String::new());
+    }
+    assert!(validate_contribution(&with_input(empty_label))
+        .unwrap_err()
+        .contains("text input label"));
+
+    let mut bad_label = text_input("q", "query.submit");
+    if let UiNode::TextInput { label, .. } = &mut bad_label {
+        *label = Some("x".repeat(161));
+    }
+    assert!(validate_contribution(&with_input(bad_label))
+        .unwrap_err()
+        .contains("text input label"));
+
+    let mut empty_placeholder = text_input("q", "query.submit");
+    if let UiNode::TextInput { placeholder, .. } = &mut empty_placeholder {
+        *placeholder = Some(String::new());
+    }
+    assert!(validate_contribution(&with_input(empty_placeholder))
+        .unwrap_err()
+        .contains("text input placeholder"));
+
+    let mut long_placeholder = text_input("q", "query.submit");
+    if let UiNode::TextInput { placeholder, .. } = &mut long_placeholder {
+        *placeholder = Some("p".repeat(241));
+    }
+    assert!(validate_contribution(&with_input(long_placeholder))
+        .unwrap_err()
+        .contains("text input placeholder"));
+
+    let bad_action = text_input("q", "bad action!");
+    assert!(validate_contribution(&with_input(bad_action))
+        .unwrap_err()
+        .contains("text input action"));
+
+    let mut bad_change_action = text_input("q", "query.submit");
+    if let UiNode::TextInput { change_action, .. } = &mut bad_change_action {
+        *change_action = Some("bad change!".into());
+    }
+    assert!(validate_contribution(&with_input(bad_change_action))
+        .unwrap_err()
+        .contains("text input change action"));
+
+    let mut bad_payload = text_input("q", "query.submit");
+    if let UiNode::TextInput { payload, .. } = &mut bad_payload {
+        *payload = Some(json!({"blob": "x".repeat(MAX_ACTION_PAYLOAD_BYTES + 1)}));
+    }
+    assert!(validate_contribution(&with_input(bad_payload))
+        .unwrap_err()
+        .contains("text input payload"));
+
+    for bad_value in ["line\nbreak", "tab\there", "nul\0byte", "bell\u{0007}"] {
+        let mut node = text_input("q", "query.submit");
+        if let UiNode::TextInput { value, .. } = &mut node {
+            *value = Some(bad_value.into());
+        }
+        let error = validate_contribution(&with_input(node)).unwrap_err();
+        assert!(error.contains("text input value"));
+        assert!(error.contains("control character"));
+    }
+
+    let mut overlong = text_input("q", "query.submit");
+    if let UiNode::TextInput { value, .. } = &mut overlong {
+        *value = Some("x".repeat(MAX_INPUT_VALUE_BYTES + 1));
+    }
+    assert!(validate_contribution(&with_input(overlong))
+        .unwrap_err()
+        .contains("text input value"));
+
+    let duplicate = contribution(
+        UiSlot::Center,
+        vec![text_input("same", "query.submit"), button("same", "go")],
+    );
+    assert!(validate_contribution(&duplicate)
+        .unwrap_err()
+        .contains("duplicate node id"));
+
+    let mut bad_id = text_input("bad id!", "query.submit");
+    if let UiNode::TextInput { id, .. } = &mut bad_id {
+        *id = "bad id!".into();
+    }
+    assert!(validate_contribution(&with_input(bad_id))
+        .unwrap_err()
+        .contains("node id"));
+}
+
+#[test]
+fn validate_text_input_value_checks_size_and_control_characters() {
+    validate_text_input_value("").unwrap();
+    assert!(validate_text_input_value("hello\tnot allowed")
+        .unwrap_err()
+        .contains("control character"));
+    validate_text_input_value(&"a".repeat(MAX_INPUT_VALUE_BYTES)).unwrap();
+    let too_long = "a".repeat(MAX_INPUT_VALUE_BYTES + 1);
+    let error = validate_text_input_value(&too_long).unwrap_err();
+    assert!(error.contains("text input value"));
+    assert!(error.contains(&MAX_INPUT_VALUE_BYTES.to_string()));
+    for bad in ["\n", "\t", "\r", "\0", "\u{0007}"] {
+        let error = validate_text_input_value(&format!("x{bad}y")).unwrap_err();
+        assert!(error.contains("text input value"));
+        assert!(error.contains("control character"));
+    }
+}
+
+#[test]
+fn nested_text_input_ids_are_discoverable() {
+    let doc = contribution(
+        UiSlot::Center,
+        vec![UiNode::Panel {
+            id: "nested".into(),
+            title: None,
+            tone: None,
+            grow: false,
+            children: vec![UiNode::Row {
+                id: "row".into(),
+                gap: None,
+                children: vec![UiNode::Grid {
+                    id: "grid".into(),
+                    columns: 1,
+                    children: vec![
+                        text_input("deep.input", "search.run"),
+                        button("deep.button", "search.clear"),
+                    ],
+                }],
+            }],
+        }],
+    );
+    validate_contribution(&doc).unwrap();
+    let input = doc.root.find_text_input("deep.input").unwrap();
+    assert_eq!(input.action, "search.run");
+    assert_eq!(input.change_action, Some("query.change"));
+    assert_eq!(input.value, Some("initial"));
+    assert_eq!(
+        doc.root
+            .find_action("deep.input")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("search.run", Some(json!({"scope": "all"}))))
+    );
+    assert_eq!(
+        doc.root
+            .find_action("deep.button")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("search.clear", Some(json!({"plugin_id": "plugin-a"}))))
+    );
+    // Container ids are not text inputs or actions.
+    assert!(doc.root.find_text_input("grid").is_none());
+    assert!(doc.root.find_action("grid").is_none());
+}

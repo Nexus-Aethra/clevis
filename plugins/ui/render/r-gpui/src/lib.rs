@@ -30,6 +30,13 @@ struct ClickRequest {
     id: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct TypeTextRequest {
+    #[serde(alias = "element")]
+    id: String,
+    text: String,
+}
+
 struct UiRenderer {
     _host: HostContext,
     runtime: Option<UiHandle>,
@@ -183,6 +190,25 @@ impl UiRenderer {
         }))
     }
 
+    fn type_text(&self, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+        let handle = self.require_runtime()?;
+        let request: TypeTextRequest = serde_json::from_slice(payload)
+            .map_err(|error| RpcError::new("BAD_REQUEST", format!("parse request: {error}")))?;
+        if request.id.trim().is_empty() {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                "type_text requires a non-empty element id".to_string(),
+            ));
+        }
+        let element = handle
+            .text_input(&request.id, &request.text)
+            .map_err(|error| RpcError::new(error.code(), error.message().to_string()))?;
+        to_json(&json!({
+            "ok": true,
+            "typed": element,
+        }))
+    }
+
     fn info(&self) -> Result<Vec<u8>, RpcError> {
         let running = self
             .runtime
@@ -249,6 +275,9 @@ impl Plugin for UiRenderer {
                 method if method == rpc::provides::ui_render_r_gpui::ELEMENTS => self.elements(),
                 method if method == rpc::provides::ui_render_r_gpui::CLICK => {
                     self.click(&request.payload)
+                }
+                method if method == rpc::provides::ui_render_r_gpui::TYPE_TEXT => {
+                    self.type_text(&request.payload)
                 }
                 _ => Err(RpcError::new("NOT_FOUND", "unknown ui-renderer method")),
             };

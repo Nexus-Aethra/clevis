@@ -29,6 +29,63 @@ pub struct InteractiveElement {
     pub order: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextInputError {
+    NotFound(String),
+    NotEditable(String),
+    Disabled(String),
+    Unsupported(String),
+    Rejected(String),
+    Timeout(String),
+    NotRunning(String),
+}
+
+impl TextInputError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound(_) => "ELEMENT_NOT_FOUND",
+            Self::NotEditable(_) => "ELEMENT_NOT_EDITABLE",
+            Self::Disabled(_) => "ELEMENT_DISABLED",
+            Self::Unsupported(_) => "UNSUPPORTED",
+            Self::Rejected(_) => "BAD_REQUEST",
+            Self::Timeout(_) => "TIMEOUT",
+            Self::NotRunning(_) => "UNAVAILABLE",
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotFound(message)
+            | Self::NotEditable(message)
+            | Self::Disabled(message)
+            | Self::Unsupported(message)
+            | Self::Rejected(message)
+            | Self::Timeout(message)
+            | Self::NotRunning(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for TextInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for TextInputError {}
+
+pub struct TextInputCommand {
+    pub id: String,
+    pub text: String,
+    pub respond: SyncSender<Result<InteractiveElement, TextInputError>>,
 }
 
 pub struct ClickCommand {
@@ -45,6 +102,7 @@ pub struct InteractionState {
     pub elements: Vec<InteractiveElement>,
     pub pending_clicks: Vec<ClickCommand>,
     pub pending_activations: Vec<ActivationCommand>,
+    pub pending_text_inputs: Vec<TextInputCommand>,
     pub render_generation: u64,
 }
 
@@ -149,6 +207,9 @@ fn walk(
                 slot: slot.to_string(),
                 order,
                 depth: None,
+                value: None,
+                change_action: None,
+                editable: None,
             });
         }
         UiNode::ListItem {
@@ -179,6 +240,45 @@ fn walk(
                 slot: slot.to_string(),
                 order,
                 depth: *depth,
+                value: None,
+                change_action: None,
+                editable: None,
+            });
+        }
+        UiNode::TextInput {
+            id,
+            label,
+            placeholder,
+            value,
+            action,
+            change_action,
+            payload,
+            disabled,
+            ..
+        } => {
+            elements.push(InteractiveElement {
+                id: element_key(origin_kind, owner, surface_id, id),
+                node_id: id.clone(),
+                kind: "text_input".to_string(),
+                label: label
+                    .clone()
+                    .or_else(|| placeholder.clone())
+                    .unwrap_or_default(),
+                subtitle: None,
+                action: action.clone(),
+                payload: payload.clone(),
+                selected: false,
+                disabled: *disabled,
+                origin: origin_kind.to_string(),
+                owner: owner.map(str::to_string),
+                surface_id: surface_id.map(str::to_string),
+                seq,
+                slot: slot.to_string(),
+                order,
+                depth: None,
+                value: value.clone(),
+                change_action: change_action.clone(),
+                editable: Some(!*disabled),
             });
         }
         UiNode::Graph { nodes, .. } => {
@@ -200,6 +300,9 @@ fn walk(
                     slot: slot.to_string(),
                     order,
                     depth: None,
+                    value: None,
+                    change_action: None,
+                    editable: None,
                 });
             }
         }
@@ -230,6 +333,15 @@ fn element_key(
             format!("remote:{owner}/{surface_id}:{node_id}")
         }
         _ => format!("local:{node_id}"),
+    }
+}
+
+pub(crate) fn element_key_for(origin: &ActionOrigin, node_id: &str) -> String {
+    match origin {
+        ActionOrigin::Local => element_key("local", None, None, node_id),
+        ActionOrigin::Remote {
+            owner, surface_id, ..
+        } => element_key("remote", Some(owner), Some(surface_id), node_id),
     }
 }
 
@@ -346,5 +458,163 @@ mod tests {
         assert_eq!(elements[0].kind, "graph_node");
         assert_eq!(elements[0].label, "plugin-a");
         assert_eq!(elements[0].action, "admin.select");
+    }
+
+    #[test]
+    fn collects_text_input_elements_with_value_and_change_action() {
+        let root = UiNode::Column {
+            id: "root".into(),
+            gap: None,
+            children: vec![
+                UiNode::Button {
+                    id: "go".into(),
+                    label: "Go".into(),
+                    action: "query.submit".into(),
+                    payload: None,
+                    tone: UiTone::Neutral,
+                    selected: false,
+                    disabled: false,
+                    compact: false,
+                },
+                UiNode::TextInput {
+                    id: "q".into(),
+                    label: Some("Query".into()),
+                    placeholder: Some("Type here".into()),
+                    value: Some("draft".into()),
+                    action: "query.submit".into(),
+                    change_action: Some("query.change".into()),
+                    payload: Some(json!({"scope": "all"})),
+                    disabled: false,
+                },
+                UiNode::TextInput {
+                    id: "locked".into(),
+                    label: None,
+                    placeholder: Some("Disabled field".into()),
+                    value: None,
+                    action: "locked.submit".into(),
+                    change_action: None,
+                    payload: None,
+                    disabled: true,
+                },
+            ],
+        };
+        let surface = UiSurface {
+            owner: "ui-demo".into(),
+            seq: 7,
+            contribution: UiContribution {
+                protocol: UI_PROTOCOL_VERSION,
+                surface_id: "demo.panel".into(),
+                title: None,
+                window: "main".into(),
+                category: None,
+                slot: UiSlot::Center,
+                order: 0,
+                root,
+            },
+        };
+        let origin = ActionOrigin::Remote {
+            owner: "ui-demo".into(),
+            surface_id: "demo.panel".into(),
+            seq: 7,
+        };
+        let mut elements = Vec::new();
+        collect_surface_elements(&surface, &origin, &mut elements);
+        assert_eq!(elements.len(), 3);
+
+        // Existing button nodes keep the new optional fields absent.
+        let button = &elements[0];
+        assert_eq!(button.kind, "button");
+        assert_eq!(button.value, None);
+        assert_eq!(button.change_action, None);
+        assert_eq!(button.editable, None);
+        let button_json = serde_json::to_value(button).unwrap();
+        let object = button_json.as_object().unwrap();
+        assert!(!object.contains_key("value"));
+        assert!(!object.contains_key("change_action"));
+        assert!(!object.contains_key("editable"));
+
+        let input = &elements[1];
+        assert_eq!(input.id, "remote:ui-demo/demo.panel:q");
+        assert_eq!(input.node_id, "q");
+        assert_eq!(input.kind, "text_input");
+        assert_eq!(input.label, "Query");
+        assert_eq!(input.action, "query.submit");
+        assert_eq!(input.value.as_deref(), Some("draft"));
+        assert_eq!(input.change_action.as_deref(), Some("query.change"));
+        assert_eq!(input.editable, Some(true));
+        assert_eq!(input.disabled, false);
+        assert_eq!(input.seq, Some(7));
+        assert_eq!(input.depth, None);
+
+        let locked = &elements[2];
+        assert_eq!(locked.label, "Disabled field");
+        assert_eq!(locked.disabled, true);
+        assert_eq!(locked.editable, Some(false));
+        assert_eq!(locked.value, None);
+        assert_eq!(locked.change_action, None);
+
+        // Round-trip old payloads without the new fields still works.
+        let legacy = serde_json::from_value::<InteractiveElement>(json!({
+            "id": "local:go",
+            "node_id": "go",
+            "kind": "button",
+            "label": "Go",
+            "action": "admin.refresh",
+            "selected": false,
+            "disabled": false,
+            "origin": "local",
+            "slot": "left",
+            "order": 0
+        }))
+        .unwrap();
+        assert_eq!(legacy.value, None);
+        assert_eq!(legacy.change_action, None);
+        assert_eq!(legacy.editable, None);
+    }
+
+    #[test]
+    fn element_key_for_matches_walk_keys() {
+        assert_eq!(element_key_for(&ActionOrigin::Local, "node"), "local:node");
+        let remote = ActionOrigin::Remote {
+            owner: "plugin-a".into(),
+            surface_id: "panel".into(),
+            seq: 4,
+        };
+        assert_eq!(
+            element_key_for(&remote, "node"),
+            "remote:plugin-a/panel:node"
+        );
+        assert_eq!(
+            element_key_for(&remote, "node"),
+            element_key("remote", Some("plugin-a"), Some("panel"), "node")
+        );
+    }
+
+    #[test]
+    fn text_input_error_codes_and_messages() {
+        assert_eq!(
+            TextInputError::NotFound("a".into()).code(),
+            "ELEMENT_NOT_FOUND"
+        );
+        assert_eq!(
+            TextInputError::NotEditable("a".into()).code(),
+            "ELEMENT_NOT_EDITABLE"
+        );
+        assert_eq!(
+            TextInputError::Disabled("a".into()).code(),
+            "ELEMENT_DISABLED"
+        );
+        assert_eq!(
+            TextInputError::Unsupported("a".into()).code(),
+            "UNSUPPORTED"
+        );
+        assert_eq!(TextInputError::Rejected("a".into()).code(), "BAD_REQUEST");
+        assert_eq!(TextInputError::Timeout("a".into()).code(), "TIMEOUT");
+        assert_eq!(TextInputError::NotRunning("a".into()).code(), "UNAVAILABLE");
+        assert_eq!(TextInputError::NotFound("a".into()).message(), "a");
+        assert_eq!(
+            TextInputError::Rejected("bad".into()).to_string(),
+            "BAD_REQUEST: bad"
+        );
     }
 }
