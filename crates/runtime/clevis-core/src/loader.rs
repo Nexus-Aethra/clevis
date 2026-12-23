@@ -127,7 +127,10 @@ impl PluginInstance {
     where
         F: FnMut(*mut u8, usize, *mut usize) -> c_int,
     {
-        let mut response = Vec::with_capacity(4096);
+        // Plugin invocations may have side effects; do not replay them just
+        // because the initial response buffer was too small. UI surface and
+        // action responses can carry hundreds of KiB of inline media.
+        let mut response = Vec::with_capacity(1024 * 1024);
         for _ in 0..8 {
             let mut response_len = 0usize;
             let status = call(

@@ -1,3 +1,4 @@
+use crate::media::{decode_media_data_uri, UiMediaKind};
 use crate::protocol::*;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -108,11 +109,24 @@ pub fn validate_contribution(contribution: &UiContribution) -> Result<(), String
         validate_text(title, "title", 160, false)?;
     }
     let mut stats = NodeStats::default();
-    validate_node(&contribution.root, 0, &mut stats)?;
+    validate_node(&contribution.root, 0, false, &mut stats)?;
+    let serialized = serde_json::to_vec(contribution)
+        .map_err(|err| format!("contribution is not serializable: {err}"))?;
+    if serialized.len() > MAX_CONTRIBUTION_BYTES {
+        return Err(format!(
+            "contribution exceeds {MAX_CONTRIBUTION_BYTES} bytes ({} bytes)",
+            serialized.len()
+        ));
+    }
     Ok(())
 }
 
-fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(), String> {
+fn validate_node(
+    node: &UiNode,
+    depth: usize,
+    in_overlay: bool,
+    stats: &mut NodeStats,
+) -> Result<(), String> {
     if depth > MAX_NODE_DEPTH {
         return Err(format!("node nesting exceeds max depth {MAX_NODE_DEPTH}"));
     }
@@ -127,8 +141,22 @@ fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(
     }
     match node {
         UiNode::Panel {
-            title, children, ..
+            title,
+            padding,
+            max_width,
+            children,
+            ..
         } => {
+            if let Some(padding) = padding {
+                if *padding > 64 {
+                    return Err("panel padding must be 0..=64".into());
+                }
+            }
+            if let Some(max_width) = max_width {
+                if !(1..=2048).contains(max_width) {
+                    return Err("panel max_width must be 1..=2048".into());
+                }
+            }
             if let Some(title) = title {
                 if title.is_empty() {
                     return Err("panel title must not be empty when present".into());
@@ -137,13 +165,13 @@ fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(
                 add_text(stats, title)?;
             }
             for child in children {
-                validate_node(child, depth + 1, stats)?;
+                validate_node(child, depth + 1, in_overlay, stats)?;
             }
         }
         UiNode::Row { gap, children, .. } | UiNode::Column { gap, children, .. } => {
             validate_gap(*gap, "row/column")?;
             for child in children {
-                validate_node(child, depth + 1, stats)?;
+                validate_node(child, depth + 1, in_overlay, stats)?;
             }
         }
         UiNode::Grid {
@@ -153,7 +181,7 @@ fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(
                 return Err("grid columns must be 1..=4".into());
             }
             for child in children {
-                validate_node(child, depth + 1, stats)?;
+                validate_node(child, depth + 1, in_overlay, stats)?;
             }
         }
         UiNode::Text { text, .. } => {
@@ -199,6 +227,7 @@ fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(
             action,
             change_action,
             payload,
+            escape_action,
             ..
         } => {
             if let Some(label) = label {
@@ -222,6 +251,9 @@ fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(
             validate_identifier(action, "text input action", 64)?;
             if let Some(change_action) = change_action {
                 validate_identifier(change_action, "text input change action", 64)?;
+            }
+            if let Some(escape_action) = escape_action {
+                validate_identifier(escape_action, "text input escape action", 64)?;
             }
             if let Some(payload) = payload {
                 validate_payload(payload, "text input payload")?;
@@ -337,6 +369,211 @@ fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(
                 }
             }
         }
+        UiNode::Image {
+            src,
+            alt,
+            fit,
+            width,
+            height,
+            action,
+            payload,
+            ..
+        } => {
+            validate_media_node(
+                id,
+                UiMediaKind::Png,
+                "image",
+                src,
+                alt.as_deref(),
+                *fit,
+                *width,
+                *height,
+                action.as_deref(),
+                payload.as_ref(),
+                stats,
+            )?;
+        }
+        UiNode::Svg {
+            src,
+            alt,
+            fit,
+            width,
+            height,
+            action,
+            payload,
+            ..
+        } => {
+            validate_media_node(
+                id,
+                UiMediaKind::Svg,
+                "svg",
+                src,
+                alt.as_deref(),
+                *fit,
+                *width,
+                *height,
+                action.as_deref(),
+                payload.as_ref(),
+                stats,
+            )?;
+        }
+        UiNode::Overlay {
+            id,
+            x,
+            y,
+            width,
+            height,
+            z,
+            scale,
+            opacity,
+            action,
+            payload,
+            animation,
+            motion,
+            follow,
+            dismiss_action,
+            children,
+            ..
+        } => {
+            if in_overlay {
+                return Err(format!(
+                    "overlay node {id} cannot be nested inside another overlay"
+                ));
+            }
+            for (name, coord) in [("x", x), ("y", y)] {
+                if let Some(coord) = coord {
+                    if !(-MAX_OVERLAY_COORD..=MAX_OVERLAY_COORD).contains(coord) {
+                        return Err(format!(
+                            "overlay node {id}: {name} must be within ±{MAX_OVERLAY_COORD}"
+                        ));
+                    }
+                }
+            }
+            if !(1..=MAX_OVERLAY_SIZE).contains(width) || !(1..=MAX_OVERLAY_SIZE).contains(height) {
+                return Err(format!(
+                    "overlay node {id}: width/height must be 1..={MAX_OVERLAY_SIZE}"
+                ));
+            }
+            if !(-MAX_OVERLAY_Z..=MAX_OVERLAY_Z).contains(z) {
+                return Err(format!(
+                    "overlay node {id}: z must be within ±{MAX_OVERLAY_Z}"
+                ));
+            }
+            if let Some(scale) = scale {
+                if !scale.is_finite() || !(MIN_OVERLAY_SCALE..=MAX_OVERLAY_SCALE).contains(scale) {
+                    return Err(format!(
+                        "overlay node {id}: scale must be {MIN_OVERLAY_SCALE}..={MAX_OVERLAY_SCALE}"
+                    ));
+                }
+            }
+            if let Some(opacity) = opacity {
+                if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                    return Err(format!("overlay node {id}: opacity must be 0.0..=1.0"));
+                }
+            }
+            if let Some(action) = action {
+                validate_identifier(action, "overlay action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "overlay payload")?;
+            }
+            if let Some(follow) = follow {
+                validate_identifier(follow, "overlay follow", 64)?;
+                if follow == id {
+                    return Err(format!(
+                        "overlay node {id}: follow must not reference itself"
+                    ));
+                }
+            }
+            if let Some(dismiss_action) = dismiss_action {
+                validate_identifier(dismiss_action, "overlay dismiss action", 64)?;
+            }
+            if let Some(animation) = animation {
+                if !(1..=10_000).contains(&animation.duration_ms) {
+                    return Err(format!(
+                        "overlay node {id}: animation duration_ms must be 1..=10000"
+                    ));
+                }
+            }
+            if let Some(motion) = motion {
+                if !(1..=10_000).contains(&motion.duration_ms) {
+                    return Err(format!(
+                        "overlay node {id}: motion duration_ms must be 1..=10000"
+                    ));
+                }
+                for (name, delta) in [("dx", motion.dx), ("dy", motion.dy)] {
+                    if !(-512..=512).contains(&delta) {
+                        return Err(format!(
+                            "overlay node {id}: motion {name} must be -512..=512"
+                        ));
+                    }
+                }
+                if let Some(delta) = motion.scale_delta {
+                    if !delta.is_finite() || !(-0.5..=0.5).contains(&delta) {
+                        return Err(format!(
+                            "overlay node {id}: motion scale_delta must be -0.5..=0.5"
+                        ));
+                    }
+                }
+            }
+            for child in children {
+                validate_node(child, depth + 1, true, stats)?;
+            }
+        }
+        UiNode::Scroll { axis, children, .. } => {
+            match axis {
+                UiScrollAxis::Vertical | UiScrollAxis::Horizontal | UiScrollAxis::Both => {}
+            }
+            for child in children {
+                validate_node(child, depth + 1, in_overlay, stats)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_media_node(
+    id: &str,
+    kind: UiMediaKind,
+    label: &str,
+    src: &str,
+    alt: Option<&str>,
+    fit: UiImageFit,
+    width: Option<u16>,
+    height: Option<u16>,
+    action: Option<&str>,
+    payload: Option<&Value>,
+    stats: &mut NodeStats,
+) -> Result<(), String> {
+    decode_media_data_uri(src, kind).map_err(|err| format!("{label} node {id}: {err}"))?;
+    match fit {
+        UiImageFit::Contain | UiImageFit::Cover | UiImageFit::Fill => {}
+    }
+    if let Some(alt) = alt {
+        if alt.is_empty() {
+            return Err(format!(
+                "{label} node {id}: alt must not be empty when present"
+            ));
+        }
+        validate_text(alt, &format!("{label} alt"), 240, false)
+            .map_err(|err| format!("{label} node {id}: {err}"))?;
+        add_text(stats, alt)?;
+    }
+    for (name, dimension) in [("width", width), ("height", height)] {
+        if let Some(dimension) = dimension {
+            if !(1..=MAX_OVERLAY_SIZE).contains(&dimension) {
+                return Err(format!(
+                    "{label} node {id}: {name} must be 1..={MAX_OVERLAY_SIZE}"
+                ));
+            }
+        }
+    }
+    if let Some(action) = action {
+        validate_identifier(action, &format!("{label} action"), 64)?;
+    }
+    if let Some(payload) = payload {
+        validate_payload(payload, &format!("{label} payload"))?;
     }
     Ok(())
 }

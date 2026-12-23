@@ -16,7 +16,10 @@ impl HostContext {
         };
         let request_bytes =
             encode_request(&request).map_err(|e| RpcError::new("ENCODE", e.to_string()))?;
-        let mut response_bytes = Vec::with_capacity(4096);
+        // Side-effecting invokes must not be replayed merely because the
+        // caller's initial response buffer was too small; protocol responses
+        // (UI contributions with inline media) can be hundreds of KiB.
+        let mut response_bytes = Vec::with_capacity(512 * 1024);
         for _ in 0..4 {
             let mut response_len = 0usize;
             let status = unsafe {

@@ -21,6 +21,7 @@ fn contribution(slot: UiSlot, children: Vec<UiNode>) -> UiContribution {
         title: Some("Panel".into()),
         window: "main".into(),
         category: None,
+        chrome: None,
         slot,
         order: 0,
         root: UiNode::Panel {
@@ -28,6 +29,10 @@ fn contribution(slot: UiSlot, children: Vec<UiNode>) -> UiContribution {
             title: Some("Root".into()),
             tone: None,
             grow: false,
+            padding: None,
+            max_width: None,
+            align: None,
+            elevated: false,
             children,
         },
     }
@@ -443,6 +448,8 @@ fn text_input(id: &str, action: &str) -> UiNode {
         change_action: Some("query.change".into()),
         payload: Some(json!({"scope": "all"})),
         disabled: false,
+        autofocus: false,
+        escape_action: None,
     }
 }
 
@@ -517,6 +524,8 @@ fn minimal_text_input_passes_validation_and_defaults() {
             change_action: None,
             payload: None,
             disabled: false,
+            autofocus: false,
+            escape_action: None,
         }
     );
     let doc = contribution(UiSlot::Center, vec![node]);
@@ -783,6 +792,10 @@ fn nested_text_input_ids_are_discoverable() {
             title: None,
             tone: None,
             grow: false,
+            padding: None,
+            max_width: None,
+            align: None,
+            elevated: false,
             children: vec![UiNode::Row {
                 id: "row".into(),
                 gap: None,
@@ -817,4 +830,790 @@ fn nested_text_input_ids_are_discoverable() {
     // Container ids are not text inputs or actions.
     assert!(doc.root.find_text_input("grid").is_none());
     assert!(doc.root.find_action("grid").is_none());
+}
+
+fn test_crc32(chunk_type: &[u8], data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in chunk_type.iter().chain(data.iter()) {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn build_png(width: u32, height: u32, idat_len: usize) -> Vec<u8> {
+    fn push_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(chunk_type);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&test_crc32(chunk_type, data).to_be_bytes());
+    }
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    push_chunk(&mut png, b"IHDR", &ihdr);
+    push_chunk(&mut png, b"IDAT", &vec![0u8; idat_len]);
+    push_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn sample_png_uri() -> String {
+    png_data_uri(&build_png(1, 1, 4))
+}
+
+fn sample_svg_uri() -> String {
+    svg_data_uri(br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#334155"/></svg>"##)
+}
+
+fn image_node(id: &str) -> UiNode {
+    UiNode::Image {
+        id: id.into(),
+        src: sample_png_uri(),
+        alt: Some("preview".into()),
+        fit: UiImageFit::Cover,
+        width: Some(64),
+        height: Some(32),
+        action: Some("media.open".into()),
+        payload: Some(json!({"kind": "png"})),
+    }
+}
+
+fn svg_node(id: &str) -> UiNode {
+    UiNode::Svg {
+        id: id.into(),
+        src: sample_svg_uri(),
+        alt: Some("glyph".into()),
+        fit: UiImageFit::Fill,
+        width: Some(48),
+        height: None,
+        action: Some("svg.open".into()),
+        payload: Some(json!({"kind": "svg"})),
+    }
+}
+
+fn overlay_node(id: &str, children: Vec<UiNode>) -> UiNode {
+    UiNode::Overlay {
+        id: id.into(),
+        x: Some(-100),
+        y: Some(200),
+        width: 320,
+        height: 180,
+        anchor: UiAnchor::BottomRight,
+        z: 10,
+        scale: Some(1.5),
+        opacity: Some(0.75),
+        action: Some("overlay.click".into()),
+        payload: Some(json!({"slot": 1})),
+        animation: Some(UiAnimation {
+            duration_ms: 240,
+            easing: UiEasing::EaseInOut,
+        }),
+        follow: None,
+        dismiss_action: None,
+        motion: Some(UiMotion {
+            dx: 4,
+            dy: -6,
+            scale_delta: Some(0.25),
+            duration_ms: 1200,
+            easing: UiEasing::Linear,
+        }),
+        children,
+    }
+}
+
+#[test]
+fn legacy_documents_omit_chrome_and_new_fields() {
+    let legacy_json = json!({
+        "protocol": 1,
+        "surface_id": "legacy",
+        "window": "main",
+        "slot": "center",
+        "order": 0,
+        "root": { "type": "text", "id": "legacy.text", "text": "hi" }
+    });
+    let decoded: UiContribution = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(decoded.chrome, None);
+    validate_contribution(&decoded).unwrap();
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    assert!(encoded.get("chrome").is_none());
+    let redecoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(redecoded, decoded);
+
+    let mut with_chrome = decoded.clone();
+    with_chrome.chrome = Some(UiChrome::Plain);
+    validate_contribution(&with_chrome).unwrap();
+    let encoded = serde_json::to_value(&with_chrome).unwrap();
+    assert_eq!(encoded["chrome"], json!("plain"));
+    let decoded_plain: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded_plain.chrome, Some(UiChrome::Plain));
+    assert_eq!(decoded_plain, with_chrome);
+
+    let mut invalid = serde_json::to_value(&decoded).unwrap();
+    invalid["chrome"] = json!("fancy");
+    assert!(serde_json::from_value::<UiContribution>(invalid).is_err());
+}
+
+#[test]
+fn image_and_svg_nodes_validate_and_round_trip() {
+    let doc = UiContribution {
+        chrome: Some(UiChrome::Plain),
+        ..contribution(UiSlot::Center, vec![image_node("pic"), svg_node("glyph")])
+    };
+    validate_contribution(&doc).unwrap();
+
+    let encoded = serde_json::to_value(&doc).unwrap();
+    let image = &encoded["root"]["children"][0];
+    assert_eq!(image["type"], json!("image"));
+    assert_eq!(image["fit"], json!("cover"));
+    assert_eq!(image["alt"], json!("preview"));
+    assert_eq!(image["width"], json!(64));
+    assert_eq!(image["height"], json!(32));
+    assert_eq!(image["action"], json!("media.open"));
+    assert_eq!(image["payload"], json!({"kind": "png"}));
+    let svg = &encoded["root"]["children"][1];
+    assert_eq!(svg["type"], json!("svg"));
+    assert_eq!(svg["fit"], json!("fill"));
+    assert!(svg.get("height").is_none());
+
+    let decoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, doc);
+
+    let minimal: UiNode = serde_json::from_value(json!({
+        "type": "image",
+        "id": "tiny",
+        "src": sample_png_uri()
+    }))
+    .unwrap();
+    assert_eq!(
+        minimal,
+        UiNode::Image {
+            id: "tiny".into(),
+            src: sample_png_uri(),
+            alt: None,
+            fit: UiImageFit::Contain,
+            width: None,
+            height: None,
+            action: None,
+            payload: None,
+        }
+    );
+    let encoded_minimal = serde_json::to_value(&minimal).unwrap();
+    assert_eq!(encoded_minimal["fit"], json!("contain"));
+    for omitted in ["alt", "width", "height", "action", "payload"] {
+        assert!(
+            encoded_minimal.get(omitted).is_none(),
+            "{omitted} was serialized"
+        );
+    }
+    validate_contribution(&contribution(UiSlot::Center, vec![minimal])).unwrap();
+}
+
+#[test]
+fn media_nodes_reject_invalid_sources_and_fields() {
+    let with_node = |node: UiNode| contribution(UiSlot::Center, vec![node]);
+
+    let bad_image = |src: &str| UiNode::Image {
+        id: "pic".into(),
+        src: src.into(),
+        alt: None,
+        fit: UiImageFit::Contain,
+        width: None,
+        height: None,
+        action: None,
+        payload: None,
+    };
+    for bad_src in [
+        "http://example.com/a.png",
+        "https://example.com/a.png",
+        "file:///etc/passwd",
+        "/etc/passwd",
+        "relative/a.png",
+        "data:image/jpeg;base64,AAAA",
+        "data:image/png;base64,AAAA",
+        "data:image/png;base64,not base64!!",
+        "data:image/png;base64, Zg==",
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    ] {
+        let error = validate_contribution(&with_node(bad_image(bad_src))).unwrap_err();
+        assert!(
+            error.contains("image node pic"),
+            "unexpected error: {error}"
+        );
+    }
+
+    // Oversized data URI.
+    let too_long = format!(
+        "data:image/png;base64,{}",
+        "A".repeat(MAX_MEDIA_DATA_URI_BYTES)
+    );
+    let error = validate_contribution(&with_node(bad_image(&too_long))).unwrap_err();
+    assert!(error.contains("image node pic"));
+    assert!(error.contains("exceeds"));
+
+    // Corrupted PNG payloads.
+    let valid_png = build_png(1, 1, 4);
+    let mut bad_signature = valid_png.clone();
+    bad_signature[1] = b'X';
+    let mut bad_crc = valid_png.clone();
+    let last = bad_crc.len();
+    bad_crc[last - 1] ^= 0xFF;
+    let without_iend = valid_png[..valid_png.len() - 12].to_vec();
+    let oversized_dims = build_png(MAX_MEDIA_DIMENSION + 1, 1, 4);
+    for corrupt in [bad_signature, bad_crc, without_iend, oversized_dims] {
+        let uri = png_data_uri(&corrupt);
+        let error = validate_contribution(&with_node(bad_image(&uri))).unwrap_err();
+        assert!(
+            error.contains("image node pic"),
+            "unexpected error: {error}"
+        );
+    }
+
+    // SVG kind must reject PNG data and unsafe SVG content.
+    let png_in_svg = UiNode::Svg {
+        id: "svg".into(),
+        src: sample_png_uri(),
+        alt: None,
+        fit: UiImageFit::Contain,
+        width: None,
+        height: None,
+        action: None,
+        payload: None,
+    };
+    assert!(validate_contribution(&with_node(png_in_svg))
+        .unwrap_err()
+        .contains("svg node svg"));
+    for bad_svg in [
+        r#"<svg><script>alert(1)</script></svg>"#,
+        r#"<svg onload="alert(1)"></svg>"#,
+        r#"<svg><a href="javascript:alert(1)">x</a></svg>"#,
+        r#"<svg><a href="https://example.com/x">x</a></svg>"#,
+        r#"<!DOCTYPE svg><svg></svg>"#,
+        r##"<svg><image href="#a"/></svg>"##,
+        r#"<svg><rect fill="url(http://evil/x)"/></svg>"#,
+    ] {
+        let uri = svg_data_uri(bad_svg.as_bytes());
+        let node = UiNode::Svg {
+            id: "svg".into(),
+            src: uri,
+            alt: None,
+            fit: UiImageFit::Contain,
+            width: None,
+            height: None,
+            action: None,
+            payload: None,
+        };
+        let error = validate_contribution(&with_node(node)).unwrap_err();
+        assert!(error.contains("svg node svg"), "unexpected error: {error}");
+    }
+
+    // Field constraints on image/svg nodes.
+    let mut node = image_node("pic");
+    if let UiNode::Image { alt, .. } = &mut node {
+        *alt = Some(String::new());
+    }
+    assert!(validate_contribution(&with_node(node))
+        .unwrap_err()
+        .contains("alt"));
+
+    let mut node = image_node("pic");
+    if let UiNode::Image { alt, .. } = &mut node {
+        *alt = Some("line\nbreak".into());
+    }
+    assert!(validate_contribution(&with_node(node))
+        .unwrap_err()
+        .contains("control character"));
+
+    let mut node = image_node("pic");
+    if let UiNode::Image { alt, .. } = &mut node {
+        *alt = Some("a".repeat(241));
+    }
+    assert!(validate_contribution(&with_node(node))
+        .unwrap_err()
+        .contains("alt"));
+
+    for (width, height) in [
+        (Some(0), Some(32)),
+        (Some(MAX_OVERLAY_SIZE + 1), None),
+        (None, Some(0)),
+    ] {
+        let mut node = image_node("pic");
+        if let UiNode::Image {
+            width: w,
+            height: h,
+            ..
+        } = &mut node
+        {
+            *w = width;
+            *h = height;
+        }
+        assert!(validate_contribution(&with_node(node))
+            .unwrap_err()
+            .contains("image node pic"));
+    }
+
+    let mut node = image_node("pic");
+    if let UiNode::Image { action, .. } = &mut node {
+        *action = Some("bad action!".into());
+    }
+    assert!(validate_contribution(&with_node(node))
+        .unwrap_err()
+        .contains("image action"));
+
+    let mut node = image_node("pic");
+    if let UiNode::Image { payload, .. } = &mut node {
+        *payload = Some(json!({"blob": "x".repeat(MAX_ACTION_PAYLOAD_BYTES + 1)}));
+    }
+    assert!(validate_contribution(&with_node(node))
+        .unwrap_err()
+        .contains("image payload"));
+
+    // Media src bytes are not counted toward the text budget.
+    let large_png = png_data_uri(&build_png(1, 1, 90 * 1024));
+    assert!(large_png.len() > MAX_TEXT_BYTES);
+    let large_image = UiNode::Image {
+        id: "large".into(),
+        src: large_png,
+        alt: None,
+        fit: UiImageFit::Contain,
+        width: None,
+        height: None,
+        action: None,
+        payload: None,
+    };
+    validate_contribution(&with_node(large_image)).unwrap();
+}
+
+#[test]
+fn overlay_nodes_validate_round_trip_and_reject_bad_values() {
+    let doc = contribution(
+        UiSlot::Center,
+        vec![overlay_node("float", vec![button("inside", "inner.click")])],
+    );
+    validate_contribution(&doc).unwrap();
+
+    let encoded = serde_json::to_value(&doc).unwrap();
+    let overlay = &encoded["root"]["children"][0];
+    assert_eq!(overlay["type"], json!("overlay"));
+    assert_eq!(overlay["anchor"], json!("bottom_right"));
+    assert_eq!(overlay["animation"]["duration_ms"], json!(240));
+    assert_eq!(overlay["animation"]["easing"], json!("ease_in_out"));
+    assert_eq!(overlay["motion"]["scale_delta"], json!(0.25));
+    assert_eq!(overlay["children"][0]["id"], json!("inside"));
+
+    let decoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, doc);
+
+    // Defaults and animation duration default.
+    let minimal: UiNode = serde_json::from_value(json!({
+        "type": "overlay",
+        "id": "min",
+        "width": 10,
+        "height": 20,
+        "animation": {}
+    }))
+    .unwrap();
+    assert_eq!(
+        minimal,
+        UiNode::Overlay {
+            id: "min".into(),
+            x: None,
+            y: None,
+            width: 10,
+            height: 20,
+            anchor: UiAnchor::TopLeft,
+            z: 0,
+            scale: None,
+            opacity: None,
+            action: None,
+            payload: None,
+            animation: Some(UiAnimation {
+                duration_ms: 240,
+                easing: UiEasing::EaseOut,
+            }),
+            motion: None,
+            follow: None,
+            dismiss_action: None,
+            children: Vec::new(),
+        }
+    );
+    validate_contribution(&contribution(UiSlot::Center, vec![minimal])).unwrap();
+
+    let with_overlay = |node: UiNode| contribution(UiSlot::Center, vec![node]);
+
+    for (x, y) in [
+        (Some(MAX_OVERLAY_COORD + 1), None),
+        (Some(-MAX_OVERLAY_COORD - 1), None),
+        (None, Some(MAX_OVERLAY_COORD + 1)),
+        (None, Some(-MAX_OVERLAY_COORD - 1)),
+    ] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay { x: nx, y: ny, .. } = &mut node {
+            *nx = x;
+            *ny = y;
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("overlay node float"), "{error}");
+    }
+
+    for (width, height) in [
+        (0, 10),
+        (10, 0),
+        (MAX_OVERLAY_SIZE + 1, 10),
+        (10, MAX_OVERLAY_SIZE + 1),
+    ] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay {
+            width: w,
+            height: h,
+            ..
+        } = &mut node
+        {
+            *w = width;
+            *h = height;
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("width/height"), "{error}");
+    }
+
+    for z in [MAX_OVERLAY_Z + 1, -MAX_OVERLAY_Z - 1] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay { z: nz, .. } = &mut node {
+            *nz = z;
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("z must be"), "{error}");
+    }
+
+    for scale in [
+        MIN_OVERLAY_SCALE - 0.01,
+        MAX_OVERLAY_SCALE + 0.01,
+        f32::NAN,
+        f32::INFINITY,
+    ] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay { scale: ns, .. } = &mut node {
+            *ns = Some(scale);
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("scale must be"), "{error}");
+    }
+
+    for opacity in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay { opacity: no, .. } = &mut node {
+            *no = Some(opacity);
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("opacity must be"), "{error}");
+    }
+
+    let mut node = overlay_node("float", Vec::new());
+    if let UiNode::Overlay { action, .. } = &mut node {
+        *action = Some("bad action!".into());
+    }
+    assert!(validate_contribution(&with_overlay(node))
+        .unwrap_err()
+        .contains("overlay action"));
+
+    let mut node = overlay_node("float", Vec::new());
+    if let UiNode::Overlay { payload, .. } = &mut node {
+        *payload = Some(json!({"blob": "x".repeat(MAX_ACTION_PAYLOAD_BYTES + 1)}));
+    }
+    assert!(validate_contribution(&with_overlay(node))
+        .unwrap_err()
+        .contains("overlay payload"));
+
+    // Nested overlays are rejected, directly and through wrappers.
+    let nested = overlay_node("outer", vec![overlay_node("inner", Vec::new())]);
+    assert!(validate_contribution(&with_overlay(nested))
+        .unwrap_err()
+        .contains("nested"));
+    let nested_via_column = overlay_node(
+        "outer",
+        vec![UiNode::Column {
+            id: "col".into(),
+            gap: None,
+            children: vec![overlay_node("inner", Vec::new())],
+        }],
+    );
+    assert!(validate_contribution(&with_overlay(nested_via_column))
+        .unwrap_err()
+        .contains("nested"));
+
+    // Animation duration bounds.
+    for duration_ms in [0, 10_001] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay { animation, .. } = &mut node {
+            *animation = Some(UiAnimation {
+                duration_ms,
+                easing: UiEasing::EaseOut,
+            });
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("animation duration_ms"), "{error}");
+    }
+
+    // Motion bounds.
+    for (dx, dy, scale_delta) in [
+        (513, 0, None),
+        (-513, 0, None),
+        (0, 513, None),
+        (0, -513, None),
+        (0, 0, Some(0.51)),
+        (0, 0, Some(-0.51)),
+        (0, 0, Some(f32::NAN)),
+    ] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay { motion, .. } = &mut node {
+            *motion = Some(UiMotion {
+                dx,
+                dy,
+                scale_delta,
+                duration_ms: 500,
+                easing: UiEasing::Linear,
+            });
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("motion"), "{error}");
+    }
+    for duration_ms in [0, 10_001] {
+        let mut node = overlay_node("float", Vec::new());
+        if let UiNode::Overlay { motion, .. } = &mut node {
+            *motion = Some(UiMotion {
+                dx: 0,
+                dy: 0,
+                scale_delta: None,
+                duration_ms,
+                easing: UiEasing::Linear,
+            });
+        }
+        let error = validate_contribution(&with_overlay(node)).unwrap_err();
+        assert!(error.contains("motion duration_ms"), "{error}");
+    }
+    assert!(serde_json::from_value::<UiMotion>(json!({"dx": 1})).is_err());
+    assert!(serde_json::from_value::<UiAnimation>(json!({"bogus": 1})).is_err());
+}
+
+#[test]
+fn scroll_nodes_validate_count_and_enforce_depth() {
+    let doc = contribution(
+        UiSlot::Center,
+        vec![UiNode::Scroll {
+            id: "list".into(),
+            axis: UiScrollAxis::Both,
+            grow: true,
+            children: vec![
+                button("row.button", "row.click"),
+                UiNode::Column {
+                    id: "col".into(),
+                    gap: Some(1),
+                    children: vec![UiNode::Text {
+                        id: "row.text".into(),
+                        text: "scroll".into(),
+                        style: UiTextStyle::Body,
+                    }],
+                },
+            ],
+        }],
+    );
+    validate_contribution(&doc).unwrap();
+    let encoded = serde_json::to_value(&doc).unwrap();
+    let scroll = &encoded["root"]["children"][0];
+    assert_eq!(scroll["type"], json!("scroll"));
+    assert_eq!(scroll["axis"], json!("both"));
+    assert_eq!(scroll["grow"], json!(true));
+    assert_eq!(scroll["children"].as_array().unwrap().len(), 2);
+    let decoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, doc);
+
+    let minimal: UiNode = serde_json::from_value(json!({
+        "type": "scroll",
+        "id": "scroller",
+        "children": []
+    }))
+    .unwrap();
+    assert_eq!(
+        minimal,
+        UiNode::Scroll {
+            id: "scroller".into(),
+            axis: UiScrollAxis::Vertical,
+            grow: false,
+            children: Vec::new(),
+        }
+    );
+    validate_contribution(&contribution(UiSlot::Center, vec![minimal])).unwrap();
+
+    // Deep nesting through Scroll hits the depth limit.
+    let mut deep = UiNode::Text {
+        id: "leaf".into(),
+        text: "x".into(),
+        style: UiTextStyle::Body,
+    };
+    for index in 0..(MAX_NODE_DEPTH + 2) {
+        deep = UiNode::Scroll {
+            id: format!("scroll{index}"),
+            axis: UiScrollAxis::Vertical,
+            grow: false,
+            children: vec![deep],
+        };
+    }
+    let error = validate_contribution(&contribution(UiSlot::Center, vec![deep])).unwrap_err();
+    assert!(error.contains("max depth"));
+
+    // Node count includes Scroll descendants.
+    let children: Vec<UiNode> = (0..MAX_NODES)
+        .map(|index| UiNode::Text {
+            id: format!("n{index}"),
+            text: "x".into(),
+            style: UiTextStyle::Body,
+        })
+        .collect();
+    let too_many = contribution(
+        UiSlot::Center,
+        vec![UiNode::Scroll {
+            id: "scroll".into(),
+            axis: UiScrollAxis::Horizontal,
+            grow: false,
+            children,
+        }],
+    );
+    let error = validate_contribution(&too_many).unwrap_err();
+    assert!(error.contains("max node count"));
+}
+
+#[test]
+fn new_nodes_expose_actions_and_children() {
+    let doc = contribution(
+        UiSlot::Center,
+        vec![
+            image_node("pic"),
+            svg_node("glyph"),
+            UiNode::Svg {
+                id: "plain.svg".into(),
+                src: sample_svg_uri(),
+                alt: None,
+                fit: UiImageFit::Contain,
+                width: None,
+                height: None,
+                action: None,
+                payload: None,
+            },
+            overlay_node("float", vec![button("inside", "inner.click")]),
+            UiNode::Scroll {
+                id: "list".into(),
+                axis: UiScrollAxis::Both,
+                grow: true,
+                children: vec![
+                    button("scrolled", "scroll.click"),
+                    UiNode::Text {
+                        id: "row.text".into(),
+                        text: "scroll".into(),
+                        style: UiTextStyle::Body,
+                    },
+                ],
+            },
+        ],
+    );
+    validate_contribution(&doc).unwrap();
+
+    assert_eq!(
+        doc.root
+            .find_action("pic")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("media.open", Some(json!({"kind": "png"}))))
+    );
+    assert_eq!(
+        doc.root
+            .find_action("glyph")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("svg.open", Some(json!({"kind": "svg"}))))
+    );
+    assert_eq!(
+        doc.root
+            .find_action("float")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("overlay.click", Some(json!({"slot": 1}))))
+    );
+    assert!(doc.root.find_action("plain.svg").is_none());
+    assert!(doc.root.find_action("missing").is_none());
+    assert_eq!(
+        doc.root
+            .find_action("inside")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("inner.click", Some(json!({"plugin_id": "plugin-a"}))))
+    );
+    assert_eq!(
+        doc.root
+            .find_action("scrolled")
+            .map(|(action, payload)| (action, payload.cloned())),
+        Some(("scroll.click", Some(json!({"plugin_id": "plugin-a"}))))
+    );
+
+    assert_eq!(doc.root.children().len(), 5);
+    assert!(doc.root.children()[0].children().is_empty());
+    assert!(doc.root.children()[1].children().is_empty());
+    let overlay = &doc.root.children()[3];
+    assert_eq!(overlay.children().len(), 1);
+    assert_eq!(overlay.children()[0].id(), "inside");
+    let scroll = &doc.root.children()[4];
+    assert_eq!(scroll.children().len(), 2);
+    assert_eq!(scroll.children()[0].id(), "scrolled");
+    assert_eq!(scroll.children()[1].id(), "row.text");
+}
+
+#[test]
+fn contribution_total_bytes_limit_is_enforced() {
+    let large_png = png_data_uri(&build_png(1, 1, 90 * 1024));
+    assert!(large_png.len() <= MAX_MEDIA_DATA_URI_BYTES);
+    let images: Vec<UiNode> = (0..3)
+        .map(|index| UiNode::Image {
+            id: format!("pic{index}"),
+            src: large_png.clone(),
+            alt: None,
+            fit: UiImageFit::Contain,
+            width: None,
+            height: None,
+            action: None,
+            payload: None,
+        })
+        .collect();
+    let doc = contribution(UiSlot::Center, images);
+    let error = validate_contribution(&doc).unwrap_err();
+    assert!(error.contains("contribution exceeds"), "{error}");
+
+    // Two large images remain within the contribution budget.
+    let two = contribution(
+        UiSlot::Center,
+        vec![
+            UiNode::Image {
+                id: "pic0".into(),
+                src: large_png.clone(),
+                alt: None,
+                fit: UiImageFit::Contain,
+                width: None,
+                height: None,
+                action: None,
+                payload: None,
+            },
+            UiNode::Image {
+                id: "pic1".into(),
+                src: large_png,
+                alt: None,
+                fit: UiImageFit::Contain,
+                width: None,
+                height: None,
+                action: None,
+                payload: None,
+            },
+        ],
+    );
+    validate_contribution(&two).unwrap();
 }
