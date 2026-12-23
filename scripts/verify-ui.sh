@@ -311,6 +311,91 @@ call_fail(
     needle="BAD_REQUEST",
 )
 
+print("== ui 6b: text input submit and change actions update the surface ==")
+snap = call("/ui/bridge", "sync", {})
+bridge_id = snap["bridge_id"]
+demo = next(s for s in snap["surfaces"] if s["owner"] == "ui-demo")
+assert field(demo, "ui-demo.query", "type") == "text_input"
+assert field(demo, "ui-demo.query", "label") == "Message"
+assert field(demo, "ui-demo.query", "placeholder") == "Type and press Enter"
+assert field(demo, "ui-demo.query", "value") is None
+assert field(demo, "ui-demo.query", "action") == "query.submit"
+assert field(demo, "ui-demo.query", "change_action") == "query.change"
+assert field(demo, "ui-demo.query", "payload") == {"source": "ui-demo"}
+assert field(demo, "ui-demo.query", "disabled") is False
+assert field(demo, "ui-demo.input_result", "label") == "Last input"
+assert field(demo, "ui-demo.input_result", "value") == "(none)"
+
+bridge_seq = snap["seq"]
+submit_action = {
+    "bridge_id": bridge_id,
+    "owner": "ui-demo",
+    "surface_id": "demo.panel",
+    "seq": demo["seq"],
+    "node_id": "ui-demo.query",
+    "action": "query.submit",
+    "value": "hello input",
+}
+response = call("/ui/bridge", "action", submit_action)
+assert response["ok"] is True and response["seq"] == bridge_seq + 1
+assert response["result"] == {
+    "action": "query.submit",
+    "value": "hello input",
+    "payload": {"source": "ui-demo"},
+}, response["result"]
+snap = call("/ui/bridge", "sync", {})
+assert snap["seq"] == bridge_seq + 1
+demo = next(s for s in snap["surfaces"] if s["owner"] == "ui-demo")
+assert demo["seq"] == bridge_seq + 1
+assert "hello input" in field(demo, "ui-demo.input_result", "value")
+assert field(demo, "ui-demo.input_result", "value") == "submit: hello input"
+
+bridge_seq = snap["seq"]
+change_action = dict(submit_action)
+change_action["seq"] = demo["seq"]
+change_action["action"] = "query.change"
+change_action["value"] = "draft text"
+response = call("/ui/bridge", "action", change_action)
+assert response["ok"] is True and response["seq"] == bridge_seq + 1
+assert response["result"] == {"changed": "draft text"}, response["result"]
+snap = call("/ui/bridge", "sync", {})
+assert snap["seq"] == bridge_seq + 1
+demo = next(s for s in snap["surfaces"] if s["owner"] == "ui-demo")
+assert demo["seq"] == bridge_seq + 1
+assert "draft text" in field(demo, "ui-demo.input_result", "value")
+assert field(demo, "ui-demo.input_result", "value") == "change: draft text"
+
+input_action = {
+    "bridge_id": bridge_id,
+    "owner": "ui-demo",
+    "surface_id": "demo.panel",
+    "seq": demo["seq"],
+    "node_id": "ui-demo.query",
+    "action": "query.submit",
+}
+missing_value = dict(input_action)
+call_fail("/ui/bridge", "action", missing_value, needle="BAD_REQUEST")
+number_value = dict(input_action)
+number_value["value"] = 42
+call_fail("/ui/bridge", "action", number_value, needle="BAD_REQUEST")
+object_value = dict(input_action)
+object_value["value"] = {"x": 1}
+call_fail("/ui/bridge", "action", object_value, needle="BAD_REQUEST")
+undeclared = dict(input_action)
+undeclared["action"] = "query.delete_all"
+undeclared["value"] = "hello input"
+call_fail("/ui/bridge", "action", undeclared, needle="INVALID_ACTION")
+stale = dict(input_action)
+stale["seq"] = demo["seq"] - 1
+stale["value"] = "hello input"
+call_fail("/ui/bridge", "action", stale, needle="STALE_SURFACE")
+
+after_failures = call("/ui/bridge", "sync", {})
+assert after_failures["seq"] == snap["seq"]
+demo = next(s for s in after_failures["surfaces"] if s["owner"] == "ui-demo")
+assert demo["seq"] == snap["seq"]
+assert field(demo, "ui-demo.input_result", "value") == "change: draft text"
+
 print("== ui 7: unload removes the contributor surfaces ==")
 proc = subprocess.run(
     [CLI, "plugin", "unload", "ui-demo", "--force", "--socket", SOCK],

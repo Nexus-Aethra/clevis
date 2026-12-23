@@ -61,6 +61,12 @@ fn add_text(stats: &mut NodeStats, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates a single-line text input value: at most [`MAX_INPUT_VALUE_BYTES`]
+/// bytes and no control characters (including newlines, tabs and NUL).
+pub fn validate_text_input_value(value: &str) -> Result<(), String> {
+    validate_text(value, "text input value", MAX_INPUT_VALUE_BYTES, false)
+}
+
 fn validate_payload(payload: &Value, label: &str) -> Result<(), String> {
     let bytes =
         serde_json::to_vec(payload).map_err(|e| format!("{label} is not serializable: {e}"))?;
@@ -185,6 +191,41 @@ fn validate_node(node: &UiNode, depth: usize, stats: &mut NodeStats) -> Result<(
                 validate_payload(payload, "button payload")?;
             }
             add_text(stats, label)?;
+        }
+        UiNode::TextInput {
+            label,
+            placeholder,
+            value,
+            action,
+            change_action,
+            payload,
+            ..
+        } => {
+            if let Some(label) = label {
+                if label.is_empty() {
+                    return Err("text input label must not be empty when present".into());
+                }
+                validate_text(label, "text input label", 160, false)?;
+                add_text(stats, label)?;
+            }
+            if let Some(placeholder) = placeholder {
+                if placeholder.is_empty() {
+                    return Err("text input placeholder must not be empty when present".into());
+                }
+                validate_text(placeholder, "text input placeholder", 240, false)?;
+                add_text(stats, placeholder)?;
+            }
+            if let Some(value) = value {
+                validate_text_input_value(value)?;
+                add_text(stats, value)?;
+            }
+            validate_identifier(action, "text input action", 64)?;
+            if let Some(change_action) = change_action {
+                validate_identifier(change_action, "text input change action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "text input payload")?;
+            }
         }
         UiNode::ListItem {
             title,

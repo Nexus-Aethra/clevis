@@ -66,7 +66,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 多语言 SDK | ✅ | Rust / C / TypeScript / Python / Go 生成器，client/server/both/types/docs 模式与 `sdk check` |
 | 插件后端 | ◐ | capability token 签发与策略已实现；Native 可执行；Process/Wasm token 已定义，隔离运行时属 Stage 3 |
 | TUI | ✅ | 聚焦两层路径预览、k9s 风格深色配色、500ms 刷新；命令面板、操作、审计/历史/配置浮层 |
-| UI 组合 | ✅ | `/ui/bridge` 中继按所有者隔离的声明式 surface 与动作回调；settings surface 支持可选 `category`（缺省 `core`，旧 surface 兼容）；可选内嵌插件 `ui-renderer` 挂载在 `/ui/render/r-gpui`（GPUI 渲染库，位于 `/ui/render/*` 渲染端命名空间）提供设置中心（左侧 Core 默认选中的动态分类边栏 + 右侧内容区、多 settings surface 按分类共存、统一 220ms 打开/关闭壳层动画并遵守 GPUI reduce_motion/`CLEVIS_UI_REDUCE_MOTION`），并在同一窗口组合适配深层路径的逐级文件夹导航与紧凑面包屑（进入下级、Up/root 返回上级）、带 `Clevis Host` 根节点和箭头边的初始有向依赖图（支持缩放/拖拽与聚焦高亮关系线）、右栏动态 Inspector 简介（Open details 后中栏进入完整多级详情并可返回依赖图）、可隐藏 Activity 与远端插件 UI，并通过 `/ui/render/r-gpui` 提供自截屏、面向 Agent 的 `elements`（含 graph_node 与分类项）可交互元素列表与稳定 ID `click` 点击分发；UI chrome 支持 `CLEVIS_UI_LANG`/系统 locale 的英文与简体中文本地化，并配置 CJK 字体 fallback 栈 |
+| UI 组合 | ✅ | `/ui/bridge` 中继按所有者隔离的声明式 surface 与动作回调；settings surface 支持可选 `category`（缺省 `core`，旧 surface 兼容）；可选内嵌插件 `ui-renderer` 挂载在 `/ui/render/r-gpui`（GPUI 渲染库，位于 `/ui/render/*` 渲染端命名空间）提供设置中心（左侧 Core 默认选中的动态分类边栏 + 右侧内容区、多 settings surface 按分类共存、统一 220ms 打开/关闭壳层动画并遵守 GPUI reduce_motion/`CLEVIS_UI_REDUCE_MOTION`），并在同一窗口组合适配深层路径的逐级文件夹导航与紧凑面包屑（进入下级、Up/root 返回上级）、带 `Clevis Host` 根节点和箭头边的初始有向依赖图（支持缩放/拖拽与聚焦高亮关系线）、右栏动态 Inspector 简介（Open details 后中栏进入完整多级详情并可返回依赖图）、可隐藏 Activity 与远端插件 UI，并通过 `/ui/render/r-gpui` 提供自截屏、面向 Agent 的 `elements`（含 graph_node、text_input 与分类项）可交互元素列表、稳定 ID `click` 点击分发与 `type_text` 单行文本注入；协议 v1 支持向后兼容的 `text_input`（Enter 提交、可选失焦 `change_action`、IME/CJK 输入）；UI chrome 支持 `CLEVIS_UI_LANG`/系统 locale 的英文与简体中文本地化，并配置 CJK 字体 fallback 栈 |
 
 ---
 
@@ -500,7 +500,7 @@ cargo build --release --workspace
 ./scripts/demo-ui.sh       # 启动宿主 + 授权 + GPUI 渲染窗口
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调、多贡献者组合、校验与卸载清理；协议与渲染规则见 `doc/ui-bridge.md`：
+演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；协议与渲染规则见 `doc/ui-bridge.md`：
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -530,7 +530,7 @@ clevis-host serve --config .clevis/clevis.conf
 | 状态迁移 | 插件 state schema 1→2 reload 通过 `migrate_state` 保留数据 |
 | 安装 | `clevis build` + `plugin install` 写入不可变包；重启从 `.clevis-packages` 加载 |
 | 基准 | `clevis-host bench` 通过并行实例池、async/stream/event/shm 检查 |
-| UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）提供 Core 默认分类的设置中心边栏/内容区、按 `category` 分组的多 surface 布局与统一打开/关闭壳层动画，并在同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click` 支持自截屏与 Agent 交互；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome 为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
+| UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）提供 Core 默认分类的设置中心边栏/内容区、按 `category` 分组的多 surface 布局与统一打开/关闭壳层动画，并在同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click|type_text` 支持自截屏、Agent 交互与 `text_input` 单行文本注入（Enter 提交与可选失焦 `change_action`）；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome 为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
 
 ---
 
@@ -547,7 +547,7 @@ clevis-host serve --config .clevis/clevis.conf
 | [plugins/common/storage](plugins/common/storage) | `/common/storage` 共享存储抽象（path 映射、bootstrap 调用 NexusDB record） |
 | [plugins/common/registry](plugins/common/registry) | `/common/registry` 共享注册表（owner 命名空间、launch intent resolve、storage 持久化） |
 | [plugins/ui/ui-bridge](plugins/ui/ui-bridge)、[plugins/ui/ui-demo](plugins/ui/ui-demo)、[plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI 组合中继、示例贡献者与可选内嵌渲染插件 |
-| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-registry.sh](scripts/verify-registry.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储与 UI 端到端验收/演示 |
+| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-registry.sh](scripts/verify-registry.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/e2e-ui-input.sh](scripts/e2e-ui-input.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储与 UI 端到端验收/演示 |
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` 共享命名空间、storage path 映射、`initial`/`close` 生命周期接口 |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC 协议、编码与权限说明 |

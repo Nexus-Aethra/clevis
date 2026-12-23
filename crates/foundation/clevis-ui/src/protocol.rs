@@ -11,6 +11,7 @@ pub const MAX_NODE_DEPTH: usize = 24;
 pub const MAX_CONTRIBUTION_BYTES: usize = 256 * 1024;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_NODE_TEXT_BYTES: usize = 8 * 1024;
+pub const MAX_INPUT_VALUE_BYTES: usize = 8 * 1024;
 pub const MAX_ACTION_PAYLOAD_BYTES: usize = 16 * 1024;
 pub const MAX_RENDERER_REQUEST_BYTES: usize = 384 * 1024;
 
@@ -165,6 +166,26 @@ pub enum UiNode {
         #[serde(default)]
         compact: bool,
     },
+    /// Single-line text input that dispatches a submit action on Enter and an
+    /// optional change action when an edited value is committed.
+    TextInput {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        /// Submit action dispatched on Enter.
+        action: String,
+        /// Optional change action dispatched when an edited value is committed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change_action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+        #[serde(default)]
+        disabled: bool,
+    },
     /// Navigation/list row: title, optional subtitle, trailing badge and action.
     ListItem {
         id: String,
@@ -222,6 +243,7 @@ impl UiNode {
             | Self::Badge { id, .. }
             | Self::KeyValue { id, .. }
             | Self::Button { id, .. }
+            | Self::TextInput { id, .. }
             | Self::ListItem { id, .. }
             | Self::Graph { id, .. }
             | Self::Divider { id }
@@ -239,12 +261,17 @@ impl UiNode {
         }
     }
 
-    /// Locates an actionable node (Button, ListItem or graph node) by node id
-    /// and returns its action name and static payload.
+    /// Locates an actionable node (Button, TextInput, ListItem or graph node)
+    /// by node id and returns its action name and static payload. For a
+    /// TextInput this is its submit action; use [`Self::find_text_input`] to
+    /// inspect optional change actions and the current value as well.
     pub fn find_action(&self, node_id: &str) -> Option<(&str, Option<&Value>)> {
         if self.id() == node_id {
             return match self {
                 Self::Button {
+                    action, payload, ..
+                }
+                | Self::TextInput {
                     action, payload, ..
                 }
                 | Self::ListItem {
@@ -265,6 +292,44 @@ impl UiNode {
         }
         None
     }
+
+    /// Recursively locates a TextInput node by node id and returns a read-only
+    /// view of its declared actions, static payload and current value.
+    pub fn find_text_input(&self, node_id: &str) -> Option<UiTextInputRef<'_>> {
+        if self.id() == node_id {
+            return match self {
+                Self::TextInput {
+                    action,
+                    change_action,
+                    payload,
+                    value,
+                    ..
+                } => Some(UiTextInputRef {
+                    action: action.as_str(),
+                    change_action: change_action.as_deref(),
+                    payload: payload.as_ref(),
+                    value: value.as_deref(),
+                }),
+                _ => None,
+            };
+        }
+        for child in self.children() {
+            if let Some(found) = child.find_text_input(node_id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+/// Read-only view of a text input node returned by
+/// [`UiNode::find_text_input`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiTextInputRef<'a> {
+    pub action: &'a str,
+    pub change_action: Option<&'a str>,
+    pub payload: Option<&'a Value>,
+    pub value: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

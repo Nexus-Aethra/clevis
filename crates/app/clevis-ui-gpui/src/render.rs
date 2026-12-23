@@ -1,5 +1,6 @@
 use crate::app::ClevisUi;
 use crate::graph;
+use crate::interaction::element_key_for;
 use crate::model::ActionOrigin;
 use clevis_ui::{UiGraphNode, UiIcon, UiNode, UiTextStyle, UiTone};
 use gpui::prelude::*;
@@ -311,9 +312,79 @@ fn gap_for(gap: Option<u8>, default_units: u8) -> gpui::Pixels {
     px(gap.unwrap_or(default_units) as f32 * 4.0)
 }
 
+fn caret_element(theme: Theme) -> AnyElement {
+    div()
+        .w(px(1.))
+        .h(px(18.))
+        .flex_none()
+        .bg(theme.accent())
+        .into_any_element()
+}
+
+fn text_input_segments(
+    theme: Theme,
+    text: &str,
+    cursor: usize,
+    marked: Option<std::ops::Range<usize>>,
+    focused: bool,
+    color: Rgba,
+) -> Vec<AnyElement> {
+    let len = crate::input::utf16_len(text);
+    let cursor = cursor.min(len);
+    let marked = marked
+        .map(|range| {
+            let start = range.start.min(len);
+            let end = range.end.min(len).max(start);
+            start..end
+        })
+        .filter(|range| range.start < range.end);
+    let mut cuts = vec![0usize, len, cursor];
+    if let Some(range) = &marked {
+        cuts.push(range.start);
+        cuts.push(range.end);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut segments = Vec::new();
+    let mut caret_inserted = false;
+    for pair in cuts.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        if focused && !caret_inserted && start == cursor {
+            segments.push(caret_element(theme));
+            caret_inserted = true;
+        }
+        if start == end {
+            continue;
+        }
+        let start_byte = crate::input::utf16_to_byte(text, start);
+        let end_byte = crate::input::utf16_to_byte(text, end);
+        let segment = &text[start_byte..end_byte];
+        let underlined = marked
+            .as_ref()
+            .map(|range| start >= range.start && end <= range.end)
+            .unwrap_or(false);
+        let mut el = div()
+            .text_size(rems(0.8125))
+            .font_stack(UI_FONT)
+            .text_color(color)
+            .whitespace_nowrap()
+            .child(SharedString::from(segment.to_string()));
+        if underlined {
+            el = el.underline();
+        }
+        segments.push(el.into_any_element());
+    }
+    if focused && !caret_inserted {
+        segments.push(caret_element(theme));
+    }
+    segments
+}
+
 pub fn render_node(
     node: &UiNode,
     origin: &ActionOrigin,
+    ui: &ClevisUi,
     theme: Theme,
     graph_view: GraphView,
     cx: &mut Context<ClevisUi>,
@@ -372,7 +443,7 @@ pub fn render_node(
                 );
             }
             for child in children {
-                el = el.child(render_node(child, origin, theme, graph_view, cx));
+                el = el.child(render_node(child, origin, ui, theme, graph_view, cx));
             }
             el.into_any_element()
         }
@@ -384,14 +455,14 @@ pub fn render_node(
                 .items_center()
                 .gap(gap_for(*gap, 2));
             for child in children {
-                el = el.child(render_node(child, origin, theme, graph_view, cx));
+                el = el.child(render_node(child, origin, ui, theme, graph_view, cx));
             }
             el.into_any_element()
         }
         UiNode::Column { gap, children, .. } => {
             let mut el = div().flex().flex_col().gap(gap_for(*gap, 2)).min_w(px(0.));
             for child in children {
-                el = el.child(render_node(child, origin, theme, graph_view, cx));
+                el = el.child(render_node(child, origin, ui, theme, graph_view, cx));
             }
             el.into_any_element()
         }
@@ -407,7 +478,7 @@ pub fn render_node(
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .child(render_node(child, origin, theme, graph_view, cx)),
+                            .child(render_node(child, origin, ui, theme, graph_view, cx)),
                     );
                 }
                 for _ in chunk.len()..columns {
@@ -522,6 +593,141 @@ pub fn render_node(
                     }))
                     .into_any_element()
             }
+        }
+        UiNode::TextInput {
+            id,
+            label,
+            placeholder,
+            value,
+            action,
+            change_action,
+            payload,
+            disabled,
+        } => {
+            let key = element_key_for(origin, id);
+            let declared = value.clone();
+            let current = ui.input_text(&key, declared.as_deref());
+            let cursor = ui.input_cursor(&key, &current);
+            let marked = ui.input_marked(&key);
+            let focused = !*disabled && ui.is_input_focused(&key);
+            let mut outer = div().flex().flex_col().gap(px(4.)).min_w(px(0.)).w_full();
+            if let Some(label) = label {
+                outer = outer.child(
+                    div()
+                        .text_size(rems(0.6875))
+                        .font_stack(UI_FONT)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_muted())
+                        .child(SharedString::from(label.clone())),
+                );
+            }
+            let background = if *disabled {
+                theme.surface_bg()
+            } else {
+                theme.field_bg()
+            };
+            let foreground = if *disabled {
+                theme.text_faint()
+            } else {
+                theme.text_primary()
+            };
+            let mut field = div()
+                .relative()
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(34.))
+                .px(px(10.))
+                .rounded_md()
+                .bg(background)
+                .border_1()
+                .border_color(if focused {
+                    theme.accent()
+                } else {
+                    theme.divider()
+                })
+                .text_size(rems(0.8125))
+                .font_stack(UI_FONT)
+                .text_color(foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .id(SharedString::from(format!(
+                    "ui-text-input:{}:{}",
+                    origin_key(origin),
+                    id
+                )));
+            if current.is_empty() {
+                if focused {
+                    field = field.child(caret_element(theme));
+                }
+                if let Some(placeholder) = placeholder {
+                    field = field.child(
+                        div()
+                            .text_size(rems(0.8125))
+                            .font_stack(UI_FONT)
+                            .text_color(theme.text_faint())
+                            .whitespace_nowrap()
+                            .child(SharedString::from(placeholder.clone())),
+                    );
+                }
+            } else {
+                for segment in
+                    text_input_segments(theme, &current, cursor, marked, focused, foreground)
+                {
+                    field = field.child(segment);
+                }
+            }
+            if focused {
+                let view = cx.entity();
+                let focus_handle = ui.input_focus.clone();
+                field = field.child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            window.handle_input(
+                                &focus_handle,
+                                gpui::ElementInputHandler::new(bounds, view.clone()),
+                                cx,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .size_full(),
+                );
+            }
+            if !*disabled {
+                let origin = origin.clone();
+                let node_id = id.clone();
+                let action = action.clone();
+                let change_action = change_action.clone();
+                let payload = payload.clone();
+                let declared_for_click = declared.clone();
+                let key_for_click = key.clone();
+                field = field.cursor_text().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                        this.focus_text_input(
+                            crate::input::FocusedInput {
+                                key: key_for_click.clone(),
+                                origin: origin.clone(),
+                                node_id: node_id.clone(),
+                                action: action.clone(),
+                                change_action: change_action.clone(),
+                                payload: payload.clone(),
+                            },
+                            declared_for_click.clone(),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
+            }
+            outer = outer.child(field);
+            outer.into_any_element()
         }
         UiNode::ListItem {
             id,

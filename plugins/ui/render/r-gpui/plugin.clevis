@@ -1,13 +1,14 @@
 plugin ui-renderer 0.1.0
-description Optional embedded GPUI control-plane renderer with screenshot, element exposure and click interaction services
+description Optional embedded GPUI control-plane renderer with screenshot, element exposure, click and text input dispatch services
 mount /ui/render/r-gpui
 concurrency 1
 
 provide /ui/render/r-gpui 1 {
-  description Embedded GPUI renderer service: screenshot, interactive elements listing and click dispatch
+  description Embedded GPUI renderer service: screenshot, interactive elements listing, click and text input dispatch
   rpc screenshot(bytes) -> bytes
   rpc info(bytes) -> bytes
   rpc activate(bytes) -> bytes
   rpc elements(bytes) -> bytes
   rpc click(bytes) -> bytes
+  rpc type_text(bytes) -> bytes
 }

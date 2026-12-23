@@ -10,7 +10,7 @@ crates/
     clevis-manifest/      # .clevis DSL（plugin.clevis / bundle.clevis）解析、结构校验、bundle 解析校验、effective 路由计算、interface hash
     clevis-codegen/       # IDL IR JSON、Rust/C/TypeScript/Python/Go 生成器与 SDK 校验
     clevis-trust/         # SHA-256、Ed25519 密钥/签名、permissive/strict 信任策略
-    clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 settings surface 可选 category、list_item.depth/icon、graph 依赖图）、校验、快照排序、桥 API 消息
+    clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 settings surface 可选 category、list_item.depth/icon、graph 依赖图、向后兼容的 text_input 单行文本输入与 find_text_input/validate_text_input_value）、校验、快照排序、桥 API 消息
   runtime/                # 运行时实现、插件 SDK 与构建后端
     clevis-core/          # lib.rs（公共类型/错误）、runtime.rs（generation/路由/热重载/async/stream/事件/共享内存）
                           # loader.rs（dlopen/descriptor 校验/实例池）、host_api/（HostApi v8 回调，含 caller_id/caller_mount）
@@ -23,8 +23,8 @@ crates/
                           # commands/(serve,demo,state_demo).rs
     clevis-cli/           # main.rs（CLI 控制面命令）与 tui/（model.rs、app.rs、ui.rs、ui/overlay.rs）
     clevis-ui-gpui/       # GPUI 渲染库（供可选 ui-renderer 插件内嵌）：control.rs（控制面客户端）、worker.rs（后台轮询）
-                          # admin.rs（本地管理 UI 文档：逐级文件夹导航与紧凑面包屑/带根节点有向依赖图/动态 Inspector/多级详情页/Activity 显隐）、render.rs（UI 节点渲染、图缩放拖拽与聚焦高亮、CJK 字体 fallback 栈）、i18n.rs（UI chrome 本地化：按 CLEVIS_UI_LANG/系统 locale 选中英文/简体中文并转换动态标签）
-                          # graph.rs（有向依赖图自上而下分层布局、箭头、相邻同层直连与循环绕线）、app.rs（组合与事件）、model.rs（设置中心状态机/分类发现与动画转换 generation）、interaction.rs（可交互元素快照与点击队列）、screenshot.rs（X11 自截屏）
+                          # admin.rs（本地管理 UI 文档：逐级文件夹导航与紧凑面包屑/带根节点有向依赖图/动态 Inspector/多级详情页/Activity 显隐）、render.rs（UI 节点渲染、text_input 的 label/placeholder/值/焦点/caret/IME marked 展示、图缩放拖拽与聚焦高亮、CJK 字体 fallback 栈）、input.rs（text_input 编辑状态/光标/IME marked、单行控制字符过滤与 8 KiB 截断、EntityInputHandler/ElementInputHandler 键盘/粘贴/IME 集成）、i18n.rs（UI chrome 本地化：按 CLEVIS_UI_LANG/系统 locale 选中英文/简体中文并转换动态标签）
+                          # graph.rs（有向依赖图自上而下分层布局、箭头、相邻同层直连与循环绕线）、app.rs（组合与事件、文本输入聚焦/Enter 提交/失焦 change_action 与声明值同步）、model.rs（设置中心状态机/分类发现与动画转换 generation）、interaction.rs（可交互元素快照与点击队列、text_input 元素 value/change_action/editable 字段与 type_text 文本注入命令）、screenshot.rs（X11 自截屏）
                           # 设置中心壳层：左侧 Core 默认选中的动态分类边栏 + 右侧当前分类内容区，支持多 settings surface 按 category 分组、统一 220ms 打开/关闭动画并遵守 GPUI reduce_motion（CLEVIS_UI_REDUCE_MOTION）
 plugins/
   example/                # 演示与测试夹具（/demo/* 命名空间）
@@ -38,10 +38,10 @@ plugins/
     storage/              # /common/storage 路径映射存储抽象，bootstrap 授权调用 /system/nexusdb/record
     registry/             # /common/registry 命名空间隔离注册表（owner 写入隔离、launch intent resolve、经 storage 持久化）
   ui/                     # UI 插件（/ui/* 命名空间）
-    ui-bridge/            # /ui/bridge UI 组合中继：发布、订阅游标、动作回调、所有权/角色校验
-    ui-demo/              # /ui/ui-demo UI 贡献者示例与 ui_action 回调
+    ui-bridge/            # /ui/bridge UI 组合中继：发布、订阅游标、动作回调（含 text_input 的 action/change_action 与字符串 value 校验）、所有权/角色校验
+    ui-demo/              # /ui/ui-demo UI 贡献者示例与 ui_action 回调（含 ui-demo.query 文本输入提交/变更与结果展示）
     render/
-      r-gpui/             # /ui/render/r-gpui（/ui/render/* 命名空间）可选内嵌 GPUI 渲染插件（screenshot/info/elements/click 服务）
+      r-gpui/             # /ui/render/r-gpui（/ui/render/* 命名空间）可选内嵌 GPUI 渲染插件（screenshot/info/elements/click/type_text 服务）
 ```
 
 依赖方向只能从下往上：`foundation -> runtime -> app`。系统存储插件的 SQL 实现只链接在该插件 crate 内，宿主通过 `clevis_core::StateStore` 抽象与控制面 RPC 访问，不直接链接 NexusDB。
@@ -54,7 +54,7 @@ plugins/
 - `clevis-host/src/control.rs` + `control/`：snapshot/lifecycle/config/audit/call/migrate/trust/backend/grant/scope/`plugin.admit` 等控制方法、聚合授权校验、快照历史与 restore、安装/更新。
 - `clevis-host/src/apply.rs`：声明式资源调和、多命名空间、dry-run、prune、Delete 与 applied_resources 持久化。
 - `clevis-cli/src/main.rs` 与 `tui/`：操作型 CLI 与可交互 TUI；TUI 浮层保持既有深色分层视觉风格。
-- `plugins/ui/ui-bridge` 与 `clevis-ui`：UI 组合协议与中继（协议 v1 的 settings surface 支持可选 `category`，缺省归入 `core`，settings 挂载冲突按分类隔离）；`clevis-ui-gpui` 提供渲染库（设置中心默认 Core 分类边栏与内容区、统一打开/关闭壳层动画、`admin.rs` 按插件路径逐级进入/返回的文件夹导航与面包屑、由快照 imports/provides 实时生成且以 Clevis Host 为根的有向依赖图、点击插件后展示的 Overview/Services/Access/Interfaces/History 多级页签与接口详情，`graph.rs` 自上而下分层布局、箭头与循环依赖绕线，`interaction.rs` 收集排序可交互元素（含 graph_node 与分类项）并处理稳定 ID 点击），由可选插件 `plugins/ui/render/r-gpui` 内嵌到宿主，消费同一协议渲染本地管理面板与远端插件 surface，并通过 `/ui/render/r-gpui` 暴露自截屏（screenshot）、信息（info）、可交互元素（elements）与点击（click）接口。
+- `plugins/ui/ui-bridge` 与 `clevis-ui`：UI 组合协议与中继（协议 v1 新增向后兼容的 `text_input` 单行文本输入节点，支持提交 `action`、可选失焦 `change_action` 与静态 payload，桥校验声明动作与字符串 value；settings surface 支持可选 `category`，缺省归入 `core`，settings 挂载冲突按分类隔离）；`clevis-ui-gpui` 提供渲染库（设置中心默认 Core 分类边栏与内容区、统一打开/关闭壳层动画、`admin.rs` 按插件路径逐级进入/返回的文件夹导航与面包屑、由快照 imports/provides 实时生成且以 Clevis Host 为根的有向依赖图、点击插件后展示的 Overview/Services/Access/Interfaces/History 多级页签与接口详情，`render.rs` 渲染 text_input 并集成 `EntityInputHandler`/`ElementInputHandler` 支持键盘、粘贴与 CJK IME，`graph.rs` 自上而下分层布局、箭头与循环依赖绕线，`interaction.rs` 收集排序可交互元素（含 graph_node、text_input 与分类项）并处理稳定 ID 点击与 type_text 文本注入），由可选插件 `plugins/ui/render/r-gpui` 内嵌到宿主，消费同一协议渲染本地管理面板与远端插件 surface，并通过 `/ui/render/r-gpui` 暴露自截屏（screenshot）、信息（info）、可交互元素（elements）、点击（click）与文本输入（type_text）接口。
 - `clevis-core/src/host_api/caller.rs`：HostApi v7/v8 `caller_id` 调用方身份作用域（同步/异步/流式与嵌套调用栈）与 `caller_mount` 调用方生效挂载路径。
 - `clevis-core/src/runtime/retire.rs`：卸载/重载/回滚退役流程；活跃调用排空后在独立线程向 `/common/close/<plugin_id>::close` 发送优雅关闭信号并受 `drain_timeout_ms` 限制，超时保留 `resident_retired`。
 - `plugins/common/storage` 与 `doc/common-storage.md`：`/common` 共享命名空间、path→namespace 无碰撞映射、`initial`/`close` 生命周期接口与 storage-demo 示例。

@@ -1,10 +1,11 @@
 use clevis_rpc::RpcError;
 use clevis_ui::{
-    sort_surfaces, validate_contribution, validate_identifier, ActionCallbackRequest,
-    ActionRequest, ActionResponse, MountCheckResponse, MountConflict, PublishRequest,
-    PublishResponse, RemoveRequest, RemoveResponse, SyncRequest, SyncResponse, UiContribution,
-    UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
+    sort_surfaces, validate_contribution, validate_identifier, validate_text_input_value,
+    ActionCallbackRequest, ActionRequest, ActionResponse, MountCheckResponse, MountConflict,
+    PublishRequest, PublishResponse, RemoveRequest, RemoveResponse, SyncRequest, SyncResponse,
+    UiContribution, UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
 };
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -222,6 +223,52 @@ impl BridgeCore {
                     request.seq, stored.seq
                 ),
             ));
+        }
+        if let Some(input) = stored.contribution.root.find_text_input(&request.node_id) {
+            let action_matches = request.action == input.action
+                || input.change_action == Some(request.action.as_str());
+            if !action_matches {
+                let message = match input.change_action {
+                    Some(change_action) => format!(
+                        "node {} declares text input actions {} or {change_action}, not {}",
+                        request.node_id, input.action, request.action
+                    ),
+                    None => format!(
+                        "node {} declares text input action {}, not {}",
+                        request.node_id, input.action, request.action
+                    ),
+                };
+                return Err(RpcError::new("INVALID_ACTION", message));
+            }
+            let text = match &request.value {
+                Some(Value::String(text)) => text,
+                Some(_) => {
+                    return Err(RpcError::new(
+                        "BAD_REQUEST",
+                        "text input action value must be a string",
+                    ))
+                }
+                None => {
+                    return Err(RpcError::new(
+                        "BAD_REQUEST",
+                        "text input action requires a string value",
+                    ))
+                }
+            };
+            validate_text_input_value(text)
+                .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+            return Ok(PreparedAction {
+                owner: request.owner.clone(),
+                surface_id: request.surface_id.clone(),
+                callback: ActionCallbackRequest {
+                    surface_id: request.surface_id.clone(),
+                    seq: stored.seq,
+                    node_id: request.node_id.clone(),
+                    action: request.action.clone(),
+                    payload: input.payload.cloned(),
+                    value: Some(Value::String(text.clone())),
+                },
+            });
         }
         let (action, payload) = stored
             .contribution
@@ -616,5 +663,275 @@ mod tests {
                 .code,
             "INVALID_RESPONSE"
         );
+    }
+
+    fn text_input_node(id: &str, action: &str, change_action: Option<&str>) -> UiNode {
+        UiNode::TextInput {
+            id: id.into(),
+            label: Some("Query".into()),
+            placeholder: Some("Type to filter".into()),
+            value: Some("draft".into()),
+            action: action.into(),
+            change_action: change_action.map(str::to_string),
+            payload: Some(serde_json::json!({"scope": "all"})),
+            disabled: false,
+        }
+    }
+
+    fn text_input_contribution(surface_id: &str, node: UiNode) -> UiContribution {
+        UiContribution {
+            protocol: UI_PROTOCOL_VERSION,
+            surface_id: surface_id.into(),
+            title: Some("Demo".into()),
+            window: "main".into(),
+            category: None,
+            slot: UiSlot::Center,
+            order: 0,
+            root: UiNode::Panel {
+                id: "root".into(),
+                title: Some("Panel".into()),
+                tone: Some(UiTone::Neutral),
+                grow: false,
+                children: vec![node],
+            },
+        }
+    }
+
+    fn text_input_request(seq: u64, value: Option<serde_json::Value>) -> ActionRequest {
+        ActionRequest {
+            bridge_id: "bridge-1".into(),
+            owner: "plugin-a".into(),
+            surface_id: "panel".into(),
+            seq,
+            node_id: "q".into(),
+            action: "query.submit".into(),
+            value,
+        }
+    }
+
+    #[test]
+    fn text_input_submit_action_returns_string_value_and_static_payload() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        let published = core
+            .publish(
+                "plugin-a",
+                PublishRequest {
+                    contribution: text_input_contribution(
+                        "panel",
+                        text_input_node("q", "query.submit", Some("query.change")),
+                    ),
+                    instance_token: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(published.seq, 1);
+
+        let prepared = core
+            .prepare_action(&text_input_request(1, Some(serde_json::json!("hello"))))
+            .unwrap();
+        assert_eq!(prepared.owner, "plugin-a");
+        assert_eq!(prepared.surface_id, "panel");
+        assert_eq!(prepared.callback.surface_id, "panel");
+        assert_eq!(prepared.callback.seq, 1);
+        assert_eq!(prepared.callback.node_id, "q");
+        assert_eq!(prepared.callback.action, "query.submit");
+        assert_eq!(
+            prepared.callback.payload,
+            Some(serde_json::json!({"scope": "all"}))
+        );
+        assert_eq!(prepared.callback.value, Some(serde_json::json!("hello")));
+    }
+
+    #[test]
+    fn text_input_change_action_is_accepted_when_declared() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish(
+            "plugin-a",
+            PublishRequest {
+                contribution: text_input_contribution(
+                    "panel",
+                    text_input_node("q", "query.submit", Some("query.change")),
+                ),
+                instance_token: None,
+            },
+        )
+        .unwrap();
+        let mut request = text_input_request(1, Some(serde_json::json!("refreshed")));
+        request.action = "query.change".into();
+        let prepared = core.prepare_action(&request).unwrap();
+        assert_eq!(prepared.callback.action, "query.change");
+        assert_eq!(
+            prepared.callback.payload,
+            Some(serde_json::json!({"scope": "all"}))
+        );
+        assert_eq!(
+            prepared.callback.value,
+            Some(serde_json::json!("refreshed"))
+        );
+    }
+
+    #[test]
+    fn text_input_rejects_undeclared_actions() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish(
+            "plugin-a",
+            PublishRequest {
+                contribution: text_input_contribution(
+                    "panel",
+                    text_input_node("q", "query.submit", Some("query.change")),
+                ),
+                instance_token: None,
+            },
+        )
+        .unwrap();
+        let mut request = text_input_request(1, Some(serde_json::json!("x")));
+        request.action = "delete_all".into();
+        let error = core.prepare_action(&request).unwrap_err();
+        assert_eq!(error.code, "INVALID_ACTION");
+        assert!(error.message.contains("query.submit"));
+        assert!(error.message.contains("query.change"));
+
+        // A text input without a declared change action rejects change-style actions.
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish(
+            "plugin-a",
+            PublishRequest {
+                contribution: text_input_contribution(
+                    "panel",
+                    text_input_node("q", "query.submit", None),
+                ),
+                instance_token: None,
+            },
+        )
+        .unwrap();
+        let mut request = text_input_request(1, Some(serde_json::json!("x")));
+        request.action = "query.change".into();
+        let error = core.prepare_action(&request).unwrap_err();
+        assert_eq!(error.code, "INVALID_ACTION");
+        assert!(error.message.contains("query.submit"));
+    }
+
+    #[test]
+    fn text_input_rejects_missing_invalid_and_oversized_values() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish(
+            "plugin-a",
+            PublishRequest {
+                contribution: text_input_contribution(
+                    "panel",
+                    text_input_node("q", "query.submit", None),
+                ),
+                instance_token: None,
+            },
+        )
+        .unwrap();
+
+        let missing = core
+            .prepare_action(&text_input_request(1, None))
+            .unwrap_err();
+        assert_eq!(missing.code, "BAD_REQUEST");
+        assert!(missing.message.contains("string value"));
+
+        let non_string = core
+            .prepare_action(&text_input_request(1, Some(serde_json::json!(42))))
+            .unwrap_err();
+        assert_eq!(non_string.code, "BAD_REQUEST");
+        assert!(non_string.message.contains("must be a string"));
+
+        for bad in ["line\nbreak", "tab\there", "nul\0byte"] {
+            let error = core
+                .prepare_action(&text_input_request(1, Some(serde_json::json!(bad))))
+                .unwrap_err();
+            assert_eq!(error.code, "BAD_REQUEST");
+            assert!(error.message.contains("text input value"));
+        }
+
+        let too_long = "x".repeat(clevis_ui::MAX_INPUT_VALUE_BYTES + 1);
+        let error = core
+            .prepare_action(&text_input_request(1, Some(serde_json::json!(too_long))))
+            .unwrap_err();
+        assert_eq!(error.code, "BAD_REQUEST");
+        assert!(error.message.contains("text input value"));
+    }
+
+    #[test]
+    fn text_input_actions_enforce_bridge_surface_and_owner_checks() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish(
+            "plugin-a",
+            PublishRequest {
+                contribution: text_input_contribution(
+                    "panel",
+                    text_input_node("q", "query.submit", None),
+                ),
+                instance_token: None,
+            },
+        )
+        .unwrap();
+
+        let stale_surface = core
+            .prepare_action(&text_input_request(0, Some(serde_json::json!("x"))))
+            .unwrap_err();
+        assert_eq!(stale_surface.code, "STALE_SURFACE");
+
+        let mut stale_bridge = text_input_request(1, Some(serde_json::json!("x")));
+        stale_bridge.bridge_id = "bridge-2".into();
+        assert_eq!(
+            core.prepare_action(&stale_bridge).unwrap_err().code,
+            "STALE_BRIDGE"
+        );
+
+        let mut missing_surface = text_input_request(1, Some(serde_json::json!("x")));
+        missing_surface.surface_id = "missing".into();
+        assert_eq!(
+            core.prepare_action(&missing_surface).unwrap_err().code,
+            "NOT_FOUND"
+        );
+
+        let mut wrong_owner = text_input_request(1, Some(serde_json::json!("x")));
+        wrong_owner.owner = "plugin-b".into();
+        assert_eq!(
+            core.prepare_action(&wrong_owner).unwrap_err().code,
+            "NOT_FOUND"
+        );
+
+        let mut missing_node = text_input_request(1, Some(serde_json::json!("x")));
+        missing_node.node_id = "missing".into();
+        assert_eq!(
+            core.prepare_action(&missing_node).unwrap_err().code,
+            "INVALID_ACTION"
+        );
+    }
+
+    #[test]
+    fn button_actions_keep_value_passthrough_and_payload() {
+        let mut core = BridgeCore::new("bridge-1".into());
+        core.publish("plugin-a", publish_request("panel", "one"))
+            .unwrap();
+        // Buttons still pass arbitrary JSON values through untouched.
+        let request = ActionRequest {
+            bridge_id: "bridge-1".into(),
+            owner: "plugin-a".into(),
+            surface_id: "panel".into(),
+            seq: 1,
+            node_id: "go".into(),
+            action: "increment".into(),
+            value: Some(serde_json::json!({"by": [1, 2]})),
+        };
+        let prepared = core.prepare_action(&request).unwrap();
+        assert_eq!(prepared.callback.action, "increment");
+        assert_eq!(
+            prepared.callback.payload,
+            Some(serde_json::json!({"step": 1}))
+        );
+        assert_eq!(
+            prepared.callback.value,
+            Some(serde_json::json!({"by": [1, 2]}))
+        );
+
+        let mut without_value = request;
+        without_value.value = None;
+        let prepared = core.prepare_action(&without_value).unwrap();
+        assert_eq!(prepared.callback.value, None);
     }
 }

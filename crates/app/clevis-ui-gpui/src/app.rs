@@ -2,7 +2,7 @@ use crate::admin::{self, AdminView};
 use crate::control::ControlClient;
 use crate::interaction::{
     collect_surface_elements, sort_elements, InteractiveElement as UiInteractiveElement,
-    SharedInteraction,
+    SharedInteraction, TextInputError,
 };
 use crate::model::{
     category_label, effective_settings_category, settings_categories, ActionOrigin, DetailPage,
@@ -14,11 +14,11 @@ use clevis_rpc::{AuditEvent, ControlSnapshot};
 use clevis_ui::{UiSlot, UiSurface, UiTone};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rems, Animation, AnimationExt, AnyElement, Context, FontWeight, MouseButton,
-    MouseMoveEvent, Pixels, Render, SharedString, Task, Window,
+    div, px, rems, Animation, AnimationExt, AnyElement, Context, FontWeight, KeyDownEvent,
+    MouseButton, MouseMoveEvent, Pixels, Render, SharedString, Task, Window,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -50,6 +50,9 @@ pub struct ClevisUi {
     settings_close_task: Option<Task<()>>,
     pending: Option<PendingAction>,
     notice: Option<Notice>,
+    pub(crate) input_focus: gpui::FocusHandle,
+    pub(crate) input_states: BTreeMap<String, crate::input::TextInputState>,
+    pub(crate) focused_input: Option<crate::input::FocusedInput>,
     _poll_task: Task<()>,
 }
 
@@ -63,6 +66,7 @@ impl ClevisUi {
     ) -> Self {
         let worker_stop = stop.clone();
         let (cmd_tx, event_rx, worker_handle) = spawn_worker(client, worker_stop);
+        let input_focus = cx.focus_handle();
         let poll_stop = stop.clone();
         let poll_interaction = interaction.clone();
         let poll_task = cx.spawn(async move |this, cx| loop {
@@ -76,6 +80,11 @@ impl ClevisUi {
                     }
                     for command in state.pending_activations.drain(..) {
                         let _ = command.respond.send(Err("UI is shutting down".to_string()));
+                    }
+                    for command in state.pending_text_inputs.drain(..) {
+                        let _ = command.respond.send(Err(TextInputError::NotRunning(
+                            "UI is shutting down".into(),
+                        )));
                     }
                 }
                 let _ = this.update(cx, |_this, cx| cx.quit());
@@ -94,6 +103,48 @@ impl ClevisUi {
                 let updated = this.update(cx, |this, cx| {
                     for command in commands {
                         let result = this.handle_interaction_click(&command.id, cx);
+                        this.sync_interaction_elements();
+                        results.push((command.respond, result));
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+                let mut attempts = 0;
+                loop {
+                    let current = poll_interaction
+                        .lock()
+                        .map(|state| state.render_generation)
+                        .unwrap_or(0);
+                    if current >= target_generation || attempts >= 50 {
+                        break;
+                    }
+                    attempts += 1;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+                for (respond, result) in results {
+                    let _ = respond.send(result);
+                }
+            }
+            let text_inputs = poll_interaction
+                .lock()
+                .map(|mut state| std::mem::take(&mut state.pending_text_inputs))
+                .unwrap_or_default();
+            if !text_inputs.is_empty() {
+                let target_generation = poll_interaction
+                    .lock()
+                    .map(|state| state.render_generation.wrapping_add(1))
+                    .unwrap_or(0);
+                let mut results = Vec::new();
+                let updated = this.update(cx, |this, cx| {
+                    for command in text_inputs {
+                        let result = this.handle_text_input_command(&command.id, &command.text, cx);
                         this.sync_interaction_elements();
                         results.push((command.respond, result));
                     }
@@ -158,7 +209,7 @@ impl ClevisUi {
                 break;
             }
         });
-        let ui = Self {
+        let mut ui = Self {
             theme,
             stop,
             worker_handle: Some(worker_handle),
@@ -183,6 +234,9 @@ impl ClevisUi {
             settings_close_task: None,
             pending: None,
             notice: None,
+            input_focus,
+            input_states: BTreeMap::new(),
+            focused_input: None,
             _poll_task: poll_task,
         };
         ui.sync_interaction_elements();
@@ -282,6 +336,9 @@ impl ClevisUi {
             slot: "bottom".into(),
             order: 0,
             depth: None,
+            value: None,
+            change_action: None,
+            editable: None,
         }];
         if self.settings.is_visible() {
             let local = {
@@ -309,6 +366,9 @@ impl ClevisUi {
                     slot: "left".into(),
                     order: 0,
                     depth: None,
+                    value: None,
+                    change_action: None,
+                    editable: None,
                 });
             }
             for surface in local
@@ -356,8 +416,53 @@ impl ClevisUi {
         elements
     }
 
-    fn sync_interaction_elements(&self) {
-        let elements = self.collect_interaction_elements();
+    pub(crate) fn sync_interaction_elements(&mut self) {
+        let mut elements = self.collect_interaction_elements();
+        let declared: Vec<(String, Option<String>, bool)> = elements
+            .iter()
+            .filter(|element| element.kind == "text_input")
+            .map(|element| (element.id.clone(), element.value.clone(), element.disabled))
+            .collect();
+        for (key, value, _disabled) in &declared {
+            if let Some(state) = self.input_states.get_mut(key) {
+                if state.last_declared != *value {
+                    let text = value.clone().unwrap_or_default();
+                    state.text = text.clone();
+                    state.cursor = crate::input::utf16_len(&state.text);
+                    state.marked = None;
+                    state.last_declared = value.clone();
+                    state.last_committed = Some(text);
+                }
+            }
+        }
+        if let Some(focused) = self.focused_input.clone() {
+            match elements.iter().find(|element| element.id == focused.key) {
+                Some(element) if element.kind == "text_input" && !element.disabled => {
+                    if let Some(current) = self.focused_input.as_mut() {
+                        current.origin = element_origin(element);
+                        current.action = element.action.clone();
+                        current.change_action = element.change_action.clone();
+                        current.payload = element.payload.clone();
+                    }
+                }
+                _ => {
+                    self.focused_input = None;
+                }
+            }
+        }
+        let valid: BTreeSet<String> = declared.iter().map(|(key, _, _)| key.clone()).collect();
+        self.input_states.retain(|key, _| valid.contains(key));
+        for element in elements.iter_mut() {
+            if element.kind == "text_input" {
+                let text = self
+                    .input_states
+                    .get(&element.id)
+                    .map(|state| state.text.clone())
+                    .unwrap_or_else(|| element.value.clone().unwrap_or_default());
+                element.value = Some(text);
+            }
+        }
+        sort_elements(&mut elements);
         if let Ok(mut state) = self.interaction.lock() {
             state.elements = elements;
         }
@@ -369,23 +474,85 @@ impl ClevisUi {
             .into_iter()
             .find(|element| element.id == id)
             .ok_or_else(|| format!("unknown or stale interactive element: {id}"))?;
+        if element.kind == "text_input" {
+            return Err(format!(
+                "interactive element is not clickable (use type_text): {id}"
+            ));
+        }
         if element.disabled {
             return Err(format!("interactive element is disabled: {id}"));
         }
-        let origin = if element.origin == "remote" {
-            match (&element.owner, &element.surface_id) {
-                (Some(owner), Some(surface_id)) => ActionOrigin::Remote {
-                    owner: owner.clone(),
-                    surface_id: surface_id.clone(),
-                    seq: element.seq.unwrap_or(0),
-                },
-                _ => ActionOrigin::Local,
-            }
-        } else {
-            ActionOrigin::Local
-        };
+        let origin = element_origin(&element);
         self.on_node_action(origin, element.node_id, element.action, element.payload, cx);
         Ok(())
+    }
+
+    fn handle_text_input_command(
+        &mut self,
+        id: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<UiInteractiveElement, TextInputError> {
+        let elements = self.collect_interaction_elements();
+        let element = elements
+            .iter()
+            .find(|element| element.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                TextInputError::NotFound(format!("unknown interactive element: {id}"))
+            })?;
+        if element.kind != "text_input" {
+            return Err(TextInputError::NotEditable(format!(
+                "interactive element is not editable: {id} (kind: {})",
+                element.kind
+            )));
+        }
+        if element.disabled {
+            return Err(TextInputError::Disabled(format!(
+                "interactive element is disabled: {id}"
+            )));
+        }
+        let declared = element.value.clone();
+        {
+            let state = self.input_states.entry(id.to_string()).or_insert_with(|| {
+                crate::input::TextInputState {
+                    text: String::new(),
+                    cursor: 0,
+                    marked: None,
+                    last_declared: declared.clone(),
+                    last_committed: Some(declared.clone().unwrap_or_default()),
+                }
+            });
+            state.text = text.to_string();
+            state.cursor = crate::input::utf16_len(text);
+            state.marked = None;
+            state.last_declared = declared;
+        }
+        if self
+            .focused_input
+            .as_ref()
+            .map(|focused| focused.key == id)
+            .unwrap_or(false)
+        {
+            if let Some(focused) = self.focused_input.as_mut() {
+                focused.origin = element_origin(&element);
+                focused.action = element.action.clone();
+                focused.change_action = element.change_action.clone();
+                focused.payload = element.payload.clone();
+            }
+        }
+        self.sync_interaction_elements();
+        cx.notify();
+        let live = self
+            .interaction
+            .lock()
+            .ok()
+            .and_then(|state| state.elements.iter().find(|entry| entry.id == id).cloned());
+        Ok(live.unwrap_or_else(|| {
+            let mut updated = element;
+            updated.value = Some(text.to_string());
+            updated
+        }))
     }
 
     fn apply_events(&mut self, events: Vec<WorkerEvent>) {
@@ -535,6 +702,18 @@ impl ClevisUi {
         payload: Option<Value>,
         cx: &mut Context<Self>,
     ) {
+        self.on_node_action_with_value(origin, node_id, action, payload, None, cx);
+    }
+
+    pub(crate) fn on_node_action_with_value(
+        &mut self,
+        origin: ActionOrigin,
+        node_id: String,
+        action: String,
+        payload: Option<Value>,
+        value: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
         match origin {
             ActionOrigin::Local => self.on_local_action(&action, payload, cx),
             ActionOrigin::Remote {
@@ -548,6 +727,7 @@ impl ClevisUi {
                     seq,
                     node_id,
                     action: action.clone(),
+                    value,
                 });
                 self.notice = Some(Notice {
                     text: format!("Dispatched {action} to {owner}"),
@@ -736,6 +916,21 @@ impl Drop for ClevisUi {
     }
 }
 
+fn element_origin(element: &UiInteractiveElement) -> ActionOrigin {
+    if element.origin == "remote" {
+        match (&element.owner, &element.surface_id) {
+            (Some(owner), Some(surface_id)) => ActionOrigin::Remote {
+                owner: owner.clone(),
+                surface_id: surface_id.clone(),
+                seq: element.seq.unwrap_or(0),
+            },
+            _ => ActionOrigin::Local,
+        }
+    } else {
+        ActionOrigin::Local
+    }
+}
+
 fn sort_remote_surfaces(surfaces: &mut Vec<&UiSurface>) {
     surfaces.sort_by(|left, right| {
         left.contribution
@@ -753,12 +948,20 @@ fn sort_remote_surfaces(surfaces: &mut Vec<&UiSurface>) {
 fn render_surface(
     surface: &UiSurface,
     origin: &ActionOrigin,
+    ui: &ClevisUi,
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
-    let content = render::render_node(&surface.contribution.root, origin, theme, graph_view, cx);
+    let content = render::render_node(
+        &surface.contribution.root,
+        origin,
+        ui,
+        theme,
+        graph_view,
+        cx,
+    );
     match origin {
         ActionOrigin::Local => content,
         ActionOrigin::Remote { owner, .. } => {
@@ -833,6 +1036,7 @@ fn render_slot_column(
     id: &'static str,
     width: Option<Pixels>,
     entries: &[(UiSurface, ActionOrigin)],
+    ui: &ClevisUi,
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
@@ -855,6 +1059,7 @@ fn render_slot_column(
         el = el.child(render_surface(
             surface,
             origin,
+            ui,
             theme,
             graph_view,
             constrain_remote,
@@ -866,6 +1071,7 @@ fn render_slot_column(
 
 fn render_slot_full_width(
     entries: &[(UiSurface, ActionOrigin)],
+    ui: &ClevisUi,
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
@@ -876,6 +1082,7 @@ fn render_slot_full_width(
         el = el.child(render_surface(
             surface,
             origin,
+            ui,
             theme,
             graph_view,
             constrain_remote,
@@ -887,6 +1094,7 @@ fn render_slot_full_width(
 
 fn render_slot_layout(
     entries: Vec<(UiSurface, ActionOrigin)>,
+    ui: &ClevisUi,
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
@@ -933,6 +1141,7 @@ fn render_slot_layout(
     if !top.is_empty() {
         layout = layout.child(render_slot_full_width(
             &top,
+            ui,
             theme,
             graph_view,
             constrain_remote,
@@ -952,6 +1161,7 @@ fn render_slot_layout(
             "clevis-ui-slot-left",
             Some(px(272.)),
             &left,
+            ui,
             theme,
             graph_view,
             constrain_remote,
@@ -963,6 +1173,7 @@ fn render_slot_layout(
             "clevis-ui-slot-center",
             None,
             &center,
+            ui,
             theme,
             graph_view,
             constrain_remote,
@@ -976,6 +1187,7 @@ fn render_slot_layout(
             "clevis-ui-slot-right",
             Some(px(340.)),
             &right,
+            ui,
             theme,
             graph_view,
             constrain_remote,
@@ -986,6 +1198,7 @@ fn render_slot_layout(
     if !bottom.is_empty() {
         layout = layout.child(render_slot_full_width(
             &bottom,
+            ui,
             theme,
             graph_view,
             constrain_remote,
@@ -1302,6 +1515,10 @@ impl Render for ClevisUi {
             .p(px(16.))
             .pb(px(72.))
             .font_stack(UI_FONT)
+            .track_focus(&self.input_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_input_key_down(event, window, cx);
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 if this.graph_drag.is_none() {
                     return;
@@ -1362,7 +1579,7 @@ impl Render for ClevisUi {
             let category_content = if entries.is_empty() {
                 render_settings_empty(theme)
             } else {
-                render_slot_layout(entries, theme, graph_view, true, cx)
+                render_slot_layout(entries, &*self, theme, graph_view, true, cx)
             };
             let shell = render_settings_shell(
                 &categories,
@@ -1392,7 +1609,9 @@ impl Render for ClevisUi {
                 };
                 entries.push((surface, origin));
             }
-            content = content.child(render_slot_layout(entries, theme, graph_view, false, cx));
+            content = content.child(render_slot_layout(
+                entries, &*self, theme, graph_view, false, cx,
+            ));
         }
         if let Ok(mut state) = self.interaction.lock() {
             state.render_generation = state.render_generation.wrapping_add(1);
