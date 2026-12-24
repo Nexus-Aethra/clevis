@@ -21,6 +21,7 @@ members = [
   "plugins/common/storage",
   "plugins/common/clevis-gateway",
   "plugins/common/registry",
+  "plugins/common/plugins-repo",
   "plugins/sys/cli-control",
   "plugins/sys/nexusdb",
   "plugins/ui/ui-bridge",

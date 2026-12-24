@@ -1,0 +1,60 @@
+plugin plugins-repo 0.1.0
+description Plugin repository manager over the host plugin directory: installed inventory, enable intent, external import and remote sources
+mount /common/plugins-repo
+state 1
+concurrency 2
+backend native
+build cargo
+artifact libclevis_common_plugins_repo.so
+
+struct StoragePutRequest {
+  path: string
+  key: string
+  payload: bytes
+}
+
+struct StorageGetRequest {
+  path: string
+  key: string
+}
+
+struct StorageGetResponse {
+  found: bool
+  payload: bytes
+}
+
+struct StorageDeleteRequest {
+  path: string
+  key: string
+}
+
+struct StorageListRequest {
+  path: string
+  prefix: string
+}
+
+struct StorageListResponse {
+  keys: list<string>
+}
+
+import /common/storage 1 {
+  description Shared path-mapped storage used to persist repository entry and remote source metadata
+  rpc put(StoragePutRequest) -> bool
+  rpc get(StorageGetRequest) -> StorageGetResponse
+  rpc delete(StorageDeleteRequest) -> bool
+  rpc list(StorageListRequest) -> StorageListResponse
+}
+
+provide /common/plugins-repo 1 {
+  description Plugin repository manager with JSON payloads: inventory, enable intent, external inspection/import and file remote sources
+  rpc status(bytes) -> bytes
+  rpc list(bytes) -> bytes
+  rpc set_enabled(bytes) -> bytes
+  rpc inspect(bytes) -> bytes
+  rpc import_path(bytes) -> bytes
+  rpc sources_list(bytes) -> bytes
+  rpc source_add(bytes) -> bytes
+  rpc source_remove(bytes) -> bytes
+  rpc remote_list(bytes) -> bytes
+  rpc remote_install(bytes) -> bytes
+}

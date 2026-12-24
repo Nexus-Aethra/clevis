@@ -882,6 +882,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-common-plugins-repo"
+version = "0.1.0"
+dependencies = [
+ "clevis-manifest",
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+ "clevis-trust",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clevis-common-registry"
 version = "0.2.0"
 dependencies = [
