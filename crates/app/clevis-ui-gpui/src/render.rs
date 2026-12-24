@@ -556,7 +556,10 @@ fn text_input_segments(
             .text_color(color)
             .child(SharedString::from(segment.to_string()));
         if wrap {
-            el = el.whitespace_normal();
+            // Let the segment shrink to the field width so the platform text
+            // shaper wraps CJK text inside the composer instead of expanding
+            // the flex row past the shell's frame.
+            el = el.min_w(px(0.)).whitespace_normal();
         } else {
             el = el.whitespace_nowrap();
         }

@@ -236,8 +236,11 @@ if best is None or best[2] < 800 or best[3] < 500:
 window = best[1]
 print(f"  window {window} {best[2]}x{best[3]}")
 run("xdotool", "windowfocus", "--sync", window, delay=0.1)
-run("xdotool", "mousemove", "--window", window, "1450", "357", delay=0.1)
-run("xdotool", "click", "1", delay=0.3)
+# The ui-demo Markdown fixture sits above the Message field, so the field is
+# now in the lower half of the right-hand remote surface panel.
+run("xdotool", "mousemove", "--window", window, "1450", "630", delay=0.15)
+run("xdotool", "click", "1", delay=0.25)
+run("xdotool", "click", "1", delay=0.35)
 
 print("== real keyboard input, backspace and CJK ==")
 type_text("hello")
@@ -283,6 +286,10 @@ fail("/ui/render/r-gpui", "type_text", {"id": input_id, "text": "a\tb"}, "BAD_RE
 fail("/ui/render/r-gpui", "click", {"id": input_id}, "CLICK_FAILED")
 
 print("== clipboard select all / copy / cut / paste via real keys ==")
+# Escape above blurred the input; click it again so real key events below
+# exercise selection and clipboard shortcuts on a focused field.
+run("xdotool", "mousemove", "--window", window, "1450", "630", delay=0.15)
+run("xdotool", "click", "1", delay=0.35)
 call("/ui/render/r-gpui", "type_text", {"id": input_id, "text": "abc 中文 def"})
 # Shift+Left extends a real selection; typing replaces it.
 key("shift+Left")
