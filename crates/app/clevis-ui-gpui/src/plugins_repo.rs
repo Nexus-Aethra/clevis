@@ -211,8 +211,44 @@ pub struct RemoteListView {
     pub entries: Vec<RemoteEntryView>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepoView {
+    #[default]
+    Repository,
+    External,
+    Remote,
+}
+
+impl RepoView {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Repository => "repository",
+            Self::External => "external",
+            Self::Remote => "remote",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Repository => "Repository",
+            Self::External => "External import",
+            Self::Remote => "Remote sources",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "repository" => Some(Self::Repository),
+            "external" => Some(Self::External),
+            "remote" => Some(Self::Remote),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PluginsRepoState {
+    pub view: RepoView,
     pub loaded: bool,
     pub status: RepoStatusView,
     pub list: RepoListView,
@@ -283,7 +319,31 @@ fn button(
     }
 }
 
-fn input(id: &str, label: &str, placeholder: &str, value: &str, action: &str) -> UiNode {
+fn tab_button(id: &str, view: RepoView, current: RepoView) -> UiNode {
+    UiNode::Button {
+        id: id.into(),
+        label: i18n::localize(view.label()),
+        action: "plugins.repo.view".into(),
+        payload: Some(json!({"view": view.key()})),
+        tone: if view == current {
+            UiTone::Info
+        } else {
+            UiTone::Neutral
+        },
+        selected: view == current,
+        disabled: false,
+        compact: true,
+    }
+}
+
+fn input(
+    id: &str,
+    label: &str,
+    placeholder: &str,
+    value: &str,
+    action: &str,
+    change_action: &str,
+) -> UiNode {
     UiNode::TextInput {
         id: id.into(),
         label: Some(i18n::localize(label)),
@@ -294,7 +354,7 @@ fn input(id: &str, label: &str, placeholder: &str, value: &str, action: &str) ->
             Some(value.to_string())
         },
         action: action.into(),
-        change_action: None,
+        change_action: Some(change_action.into()),
         payload: None,
         disabled: false,
         autofocus: false,
@@ -429,7 +489,7 @@ fn plugin_entry_panel(entry: &RepoPluginView, host: Option<&HostState>) -> UiNod
         id: format!("{prefix}.summary"),
         title: clip(&display, 120),
         subtitle: Some(clip(&subtitle, 150)),
-        badge: Some(badge_label.to_string()),
+        badge: Some(i18n::localize(badge_label)),
         badge_tone,
         icon: None,
         action: "plugins.repo.refresh".to_string(),
@@ -583,8 +643,21 @@ fn inspect_panel(state: &PluginsRepoState) -> UiNode {
             "/absolute/path/to/plugin-dir",
             &state.path_input,
             "plugins.repo.inspect",
+            "plugins.repo.store.path",
         ),
     ];
+    children.push(row(
+        "plugins.repo.inspect.actions.top",
+        2,
+        vec![button(
+            "plugins.repo.inspect.run",
+            "Inspect",
+            "plugins.repo.inspect",
+            None,
+            UiTone::Info,
+            false,
+        )],
+    ));
     if let Some(error) = &state.inspect_error {
         children.push(row(
             "plugins.repo.inspect.error.row",
@@ -734,6 +807,7 @@ fn remote_panel(state: &PluginsRepoState) -> UiNode {
                     "team-index",
                     &state.source_name_input,
                     "plugins.repo.source.name",
+                    "plugins.repo.store.name",
                 ),
                 input(
                     "plugins.repo.remote.location",
@@ -741,6 +815,7 @@ fn remote_panel(state: &PluginsRepoState) -> UiNode {
                     "/absolute/path/to/index.json",
                     &state.source_location_input,
                     "plugins.repo.source.location",
+                    "plugins.repo.store.location",
                 ),
             ],
         ),
@@ -1051,28 +1126,43 @@ pub fn plugins_repo_surface(
             *tone,
         ));
     }
-    children.push(divider("plugins.repo.divider.list"));
-    if state.list.plugins.is_empty() {
-        children.push(text(
-            "plugins.repo.empty.title",
-            if state.loaded {
-                "No plugins found in the repository."
+    children.push(divider("plugins.repo.divider.views"));
+    children.push(row(
+        "plugins.repo.tabs",
+        2,
+        vec![
+            tab_button(
+                "plugins.repo.view.repository",
+                RepoView::Repository,
+                state.view,
+            ),
+            tab_button("plugins.repo.view.external", RepoView::External, state.view),
+            tab_button("plugins.repo.view.remote", RepoView::Remote, state.view),
+        ],
+    ));
+    match state.view {
+        RepoView::Repository => {
+            if state.list.plugins.is_empty() {
+                children.push(text(
+                    "plugins.repo.empty.title",
+                    if state.loaded {
+                        "No plugins found in the repository."
+                    } else {
+                        "Loading the plugin repository inventory..."
+                    },
+                    UiTextStyle::Muted,
+                ));
             } else {
-                "Loading the plugin repository inventory..."
-            },
-            UiTextStyle::Muted,
-        ));
-    } else {
-        let start = page * PAGE_SIZE;
-        let end = (start + PAGE_SIZE).min(total);
-        for entry in state.list.plugins.iter().take(end).skip(start) {
-            children.push(plugin_entry_panel(entry, hosts.get(&entry.plugin_id)));
+                let start = page * PAGE_SIZE;
+                let end = (start + PAGE_SIZE).min(total);
+                for entry in state.list.plugins.iter().take(end).skip(start) {
+                    children.push(plugin_entry_panel(entry, hosts.get(&entry.plugin_id)));
+                }
+            }
         }
+        RepoView::External => children.push(inspect_panel(state)),
+        RepoView::Remote => children.push(remote_panel(state)),
     }
-    children.push(divider("plugins.repo.divider.inspect"));
-    children.push(inspect_panel(state));
-    children.push(divider("plugins.repo.divider.remote"));
-    children.push(remote_panel(state));
     UiSurface {
         owner: "renderer".into(),
         seq: 0,
@@ -1142,23 +1232,60 @@ mod tests {
         state
     }
 
-    #[test]
-    fn surface_renders_inventory_import_and_remote_sections() {
-        let state = state();
+    fn surface_json(view: RepoView) -> String {
+        let mut state = state();
+        state.view = view;
         let surface = plugins_repo_surface(&state, &BTreeMap::new());
         validate_contribution(&surface.contribution).unwrap();
         assert_eq!(surface.contribution.category.as_deref(), Some("plugins"));
         assert_eq!(surface.contribution.window, "settings");
-        let json = serde_json::to_string(&surface.contribution).unwrap();
+        serde_json::to_string(&surface.contribution).unwrap()
+    }
+
+    #[test]
+    fn repository_view_lists_inventory_with_source_and_host_state() {
+        let json = surface_json(RepoView::Repository);
+        let external_label = i18n::localize("External import");
         for needle in [
             "plugins.repo.entry.demo-plugin.summary",
-            "External import",
-            "plugins.repo.inspect.path",
-            "plugins.repo.remote.add",
+            external_label.as_str(),
             "plugins.repo.root",
+            "plugins.repo.view.external",
+            "plugins.repo.view.remote",
         ] {
             assert!(json.contains(needle), "missing {needle}");
         }
+        assert!(!json.contains("plugins.repo.inspect.path"));
+        assert!(!json.contains("plugins.repo.remote.add"));
+    }
+
+    #[test]
+    fn external_view_renders_inspect_and_import_controls() {
+        let json = surface_json(RepoView::External);
+        let title = i18n::localize("External plugin detection and import");
+        for needle in [
+            "plugins.repo.inspect.path",
+            "plugins.repo.inspect.run",
+            title.as_str(),
+        ] {
+            assert!(json.contains(needle), "missing {needle}");
+        }
+        assert!(!json.contains("plugins.repo.entry.demo-plugin.summary"));
+    }
+
+    #[test]
+    fn remote_view_renders_source_controls() {
+        let json = surface_json(RepoView::Remote);
+        let title = i18n::localize("Remote sources");
+        for needle in [
+            "plugins.repo.remote.name",
+            "plugins.repo.remote.location",
+            "plugins.repo.remote.add",
+            title.as_str(),
+        ] {
+            assert!(json.contains(needle), "missing {needle}");
+        }
+        assert!(!json.contains("plugins.repo.inspect.path"));
     }
 
     #[test]

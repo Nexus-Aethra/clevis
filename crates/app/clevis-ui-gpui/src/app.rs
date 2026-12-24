@@ -1377,9 +1377,11 @@ impl ClevisUi {
     ) {
         if let Some(Value::String(text)) = &value {
             match action {
-                "plugins.repo.inspect.path" => self.plugins_repo.path_input = text.clone(),
-                "plugins.repo.source.name" => self.plugins_repo.source_name_input = text.clone(),
-                "plugins.repo.source.location" => {
+                "plugins.repo.inspect.path" | "plugins.repo.store.path" => {
+                    self.plugins_repo.path_input = text.clone()
+                }
+                "plugins.repo.store.name" => self.plugins_repo.source_name_input = text.clone(),
+                "plugins.repo.store.location" => {
                     self.plugins_repo.source_location_input = text.clone()
                 }
                 _ => {}
@@ -1647,6 +1649,16 @@ impl ClevisUi {
             }
             "plugins.repo.refresh" => {
                 let _ = self.cmd_tx.send(WorkerCommand::RefreshRepo);
+            }
+            "plugins.repo.view" => {
+                if let Some(view) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("view"))
+                    .and_then(Value::as_str)
+                    .and_then(crate::plugins_repo::RepoView::parse)
+                {
+                    self.plugins_repo.view = view;
+                }
             }
             "plugins.repo.page.prev" => {
                 self.plugins_repo.page = self.plugins_repo.page.saturating_sub(1);
