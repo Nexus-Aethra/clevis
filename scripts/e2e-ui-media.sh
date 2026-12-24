@@ -472,6 +472,32 @@ assert overlay_el["slot"] == "center", overlay_el
 assert overlay_el["label"] == "demo.pet.overlay", overlay_el
 print("  elements ok: left list_item, center text_input, right image+svg, overlay pet")
 
+print("== design-system component elements ==")
+search = find_element("remote:ui-demo/demo.codex.left:codex.toolbar.search")
+assert search["kind"] == "icon_button", search
+assert search["action"] == "codex.search", search
+assert search["slot"] == "left", search
+
+avatar = find_element("remote:ui-demo/demo.codex.left:codex.avatar.workspace")
+assert avatar["kind"] == "avatar", avatar
+assert avatar["slot"] == "left", avatar
+
+send = find_element("remote:ui-demo/demo.codex.center:codex.send")
+assert send["kind"] == "icon_button", send
+assert send["action"] == "codex.send", send
+assert send["slot"] == "center", send
+
+tab = find_element("remote:ui-demo/demo.codex.right:codex.tabs.assets")
+assert tab["kind"] == "tab", tab
+assert tab["action"] == "codex.tab.assets", tab
+assert tab["selected"] is False, tab
+assert tab["slot"] == "right", tab
+
+tool_card = find_element("remote:ui-demo/demo.codex.center:codex.tool.call")
+assert tool_card["kind"] == "tool_call_card", tool_card
+assert tool_card["action"] == "codex.tool.open", tool_card
+print("  icon_button/avatar/tab/tool_call_card elements exposed")
+
 print("== type_text into center composer ==")
 result = call("/ui/render/r-gpui", "type_text", {"id": COMPOSER_ID, "text": "hello"})
 assert result.get("ok") is True, result
@@ -517,6 +543,26 @@ print(f"  pet-a.png {shot.get('width')}x{shot.get('height')}")
 time.sleep(0.55)
 shot = screenshot(pet_b_path)
 print(f"  pet-b.png {shot.get('width')}x{shot.get('height')}")
+
+print("== dark palette and accent token assertions ==")
+width, height, channels, pixels = decode_png(codex_path)
+
+
+def pixel_at(x, y):
+    offset = (y * width + x) * channels
+    return pixels[offset], pixels[offset + 1], pixels[offset + 2]
+
+
+corner = pixel_at(2, 2)
+assert sum(corner) < 90, f"expected a dark canvas corner, got {corner}"
+
+accent_count = count_near_colors(
+    width, height, channels, pixels, [(0x8E, 0xA2, 0xFF)], 26
+)[0]
+assert accent_count > 200, (
+    f"expected the default blue accent on the send button/selection, got {accent_count} px"
+)
+print(f"  corner={corner} accent_px={accent_count}")
 
 print("== PNG pixel assertions (stdlib decoder) ==")
 width, height, channels, pixels = decode_png(codex_path)
