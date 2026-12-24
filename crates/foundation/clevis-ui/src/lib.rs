@@ -4,6 +4,7 @@ pub mod api;
 pub mod compose;
 pub mod media;
 pub mod protocol;
+pub mod tokens;
 pub mod validate;
 
 pub use api::*;

@@ -528,6 +528,347 @@ fn validate_node(
                 validate_node(child, depth + 1, in_overlay, stats)?;
             }
         }
+        UiNode::Icon {
+            size,
+            action,
+            payload,
+            ..
+        } => {
+            if let Some(size) = size {
+                if !(8..=96).contains(size) {
+                    return Err("icon size must be 8..=96".into());
+                }
+            }
+            if let Some(action) = action {
+                validate_identifier(action, "icon action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "icon payload")?;
+            }
+        }
+        UiNode::IconButton {
+            label,
+            action,
+            payload,
+            size,
+            ..
+        } => {
+            if label.is_empty() {
+                return Err("icon button label must not be empty".into());
+            }
+            validate_text(label, "icon button label", 160, false)?;
+            add_text(stats, label)?;
+            validate_identifier(action, "icon button action", 64)?;
+            if let Some(payload) = payload {
+                validate_payload(payload, "icon button payload")?;
+            }
+            if let Some(size) = size {
+                if !(16..=96).contains(size) {
+                    return Err("icon button size must be 16..=96".into());
+                }
+            }
+        }
+        UiNode::Avatar {
+            src,
+            initials,
+            size,
+            action,
+            payload,
+            ..
+        } => {
+            if let Some(src) = src {
+                decode_media_data_uri(src, UiMediaKind::Png)
+                    .map_err(|err| format!("avatar node {id}: {err}"))?;
+            }
+            if let Some(initials) = initials {
+                if initials.is_empty() || initials.chars().count() > 3 {
+                    return Err("avatar initials must be 1..=3 characters".into());
+                }
+                validate_text(initials, "avatar initials", 12, false)?;
+                add_text(stats, initials)?;
+            }
+            if src.is_none() && initials.is_none() {
+                return Err("avatar requires src or initials".into());
+            }
+            if let Some(size) = size {
+                if !(16..=128).contains(size) {
+                    return Err("avatar size must be 16..=128".into());
+                }
+            }
+            if let Some(action) = action {
+                validate_identifier(action, "avatar action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "avatar payload")?;
+            }
+        }
+        UiNode::SectionHeader {
+            title,
+            trailing,
+            action,
+            payload,
+            ..
+        } => {
+            if title.is_empty() {
+                return Err("section header title must not be empty".into());
+            }
+            validate_text(title, "section header title", 120, false)?;
+            add_text(stats, title)?;
+            if let Some(trailing) = trailing {
+                if trailing.is_empty() {
+                    return Err("section header trailing must not be empty when present".into());
+                }
+                validate_text(trailing, "section header trailing", 80, false)?;
+                add_text(stats, trailing)?;
+            }
+            if let Some(action) = action {
+                validate_identifier(action, "section header action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "section header payload")?;
+            }
+        }
+        UiNode::ListRow {
+            title,
+            subtitle,
+            trailing,
+            action,
+            payload,
+            depth,
+            ..
+        } => {
+            if title.is_empty() {
+                return Err("list row title must not be empty".into());
+            }
+            validate_text(title, "list row title", 120, false)?;
+            add_text(stats, title)?;
+            if let Some(subtitle) = subtitle {
+                if subtitle.is_empty() {
+                    return Err("list row subtitle must not be empty when present".into());
+                }
+                validate_text(subtitle, "list row subtitle", 160, false)?;
+                add_text(stats, subtitle)?;
+            }
+            if let Some(trailing) = trailing {
+                if trailing.is_empty() {
+                    return Err("list row trailing must not be empty when present".into());
+                }
+                validate_text(trailing, "list row trailing", 80, false)?;
+                add_text(stats, trailing)?;
+            }
+            validate_identifier(action, "list row action", 64)?;
+            if let Some(payload) = payload {
+                validate_payload(payload, "list row payload")?;
+            }
+            if let Some(depth) = depth {
+                if *depth > 8 {
+                    return Err("list row depth must be 0..=8".into());
+                }
+            }
+        }
+        UiNode::Toolbar { gap, children, .. } => {
+            validate_gap(*gap, "toolbar")?;
+            for child in children {
+                validate_node(child, depth + 1, in_overlay, stats)?;
+            }
+        }
+        UiNode::Tabs { tabs, .. } => {
+            if tabs.len() > 8 {
+                return Err("tabs exceed max 8 entries".into());
+            }
+            let mut tab_ids = HashSet::new();
+            for tab in tabs {
+                stats.nodes = stats.nodes.saturating_add(1);
+                if stats.nodes > MAX_NODES {
+                    return Err(format!("contribution exceeds max node count {MAX_NODES}"));
+                }
+                validate_identifier(&tab.id, "tab id", 64)?;
+                if !tab_ids.insert(tab.id.clone()) {
+                    return Err(format!("duplicate tab id: {}", tab.id));
+                }
+                if tab.label.is_empty() {
+                    return Err("tab label must not be empty".into());
+                }
+                validate_text(&tab.label, "tab label", 80, false)?;
+                add_text(stats, &tab.label)?;
+                validate_identifier(&tab.action, "tab action", 64)?;
+                if let Some(payload) = &tab.payload {
+                    validate_payload(payload, "tab payload")?;
+                }
+                if let Some(badge) = &tab.badge {
+                    if badge.is_empty() {
+                        return Err("tab badge must not be empty when present".into());
+                    }
+                    validate_text(badge, "tab badge", 32, false)?;
+                    add_text(stats, badge)?;
+                }
+            }
+        }
+        UiNode::Card {
+            title,
+            subtitle,
+            padding,
+            max_width,
+            action,
+            payload,
+            children,
+            ..
+        } => {
+            if let Some(padding) = padding {
+                if *padding > 64 {
+                    return Err("card padding must be 0..=64".into());
+                }
+            }
+            if let Some(max_width) = max_width {
+                if !(1..=2048).contains(max_width) {
+                    return Err("card max_width must be 1..=2048".into());
+                }
+            }
+            if let Some(title) = title {
+                if title.is_empty() {
+                    return Err("card title must not be empty when present".into());
+                }
+                validate_text(title, "card title", 160, false)?;
+                add_text(stats, title)?;
+            }
+            if let Some(subtitle) = subtitle {
+                if subtitle.is_empty() {
+                    return Err("card subtitle must not be empty when present".into());
+                }
+                validate_text(subtitle, "card subtitle", 200, false)?;
+                add_text(stats, subtitle)?;
+            }
+            if let Some(action) = action {
+                validate_identifier(action, "card action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "card payload")?;
+            }
+            for child in children {
+                validate_node(child, depth + 1, in_overlay, stats)?;
+            }
+        }
+        UiNode::CodeBlock {
+            code,
+            language,
+            max_lines,
+            ..
+        } => {
+            if code.is_empty() {
+                return Err("code block must not be empty".into());
+            }
+            validate_text(code, "code block", MAX_NODE_TEXT_BYTES, true)?;
+            add_text(stats, code)?;
+            if let Some(language) = language {
+                if language.is_empty() {
+                    return Err("code block language must not be empty when present".into());
+                }
+                validate_text(language, "code block language", 40, false)?;
+                add_text(stats, language)?;
+            }
+            if let Some(max_lines) = max_lines {
+                if !(1..=64).contains(max_lines) {
+                    return Err("code block max_lines must be 1..=64".into());
+                }
+            }
+        }
+        UiNode::ToolCallCard {
+            name,
+            summary,
+            duration_ms,
+            detail,
+            action,
+            payload,
+            ..
+        } => {
+            if name.is_empty() {
+                return Err("tool call name must not be empty".into());
+            }
+            validate_text(name, "tool call name", 120, false)?;
+            add_text(stats, name)?;
+            validate_text(summary, "tool call summary", MAX_NODE_TEXT_BYTES, true)?;
+            add_text(stats, summary)?;
+            if let Some(duration_ms) = duration_ms {
+                if *duration_ms > 3_600_000 {
+                    return Err("tool call duration_ms must be <= 3600000".into());
+                }
+            }
+            if let Some(detail) = detail {
+                validate_text(detail, "tool call detail", MAX_NODE_TEXT_BYTES, true)?;
+                add_text(stats, detail)?;
+            }
+            if let Some(action) = action {
+                validate_identifier(action, "tool call action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "tool call payload")?;
+            }
+        }
+        UiNode::EmptyState {
+            title,
+            description,
+            action_label,
+            action,
+            payload,
+            ..
+        } => {
+            if title.is_empty() {
+                return Err("empty state title must not be empty".into());
+            }
+            validate_text(title, "empty state title", 160, false)?;
+            add_text(stats, title)?;
+            if let Some(description) = description {
+                validate_text(description, "empty state description", 480, false)?;
+                add_text(stats, description)?;
+            }
+            if let Some(action_label) = action_label {
+                if action_label.is_empty() {
+                    return Err("empty state action label must not be empty when present".into());
+                }
+                validate_text(action_label, "empty state action label", 80, false)?;
+                add_text(stats, action_label)?;
+            }
+            if action_label.is_some() && action.is_none() {
+                return Err("empty state action label requires an action".into());
+            }
+            if let Some(action) = action {
+                validate_identifier(action, "empty state action", 64)?;
+            }
+            if let Some(payload) = payload {
+                validate_payload(payload, "empty state payload")?;
+            }
+        }
+        UiNode::Spinner { size, .. } => {
+            if let Some(size) = size {
+                if !(8..=96).contains(size) {
+                    return Err("spinner size must be 8..=96".into());
+                }
+            }
+        }
+        UiNode::Composer {
+            model,
+            hint,
+            children,
+            ..
+        } => {
+            if let Some(model) = model {
+                if model.is_empty() {
+                    return Err("composer model must not be empty when present".into());
+                }
+                validate_text(model, "composer model", 80, false)?;
+                add_text(stats, model)?;
+            }
+            if let Some(hint) = hint {
+                if hint.is_empty() {
+                    return Err("composer hint must not be empty when present".into());
+                }
+                validate_text(hint, "composer hint", 120, false)?;
+                add_text(stats, hint)?;
+            }
+            for child in children {
+                validate_node(child, depth + 1, in_overlay, stats)?;
+            }
+        }
     }
     Ok(())
 }

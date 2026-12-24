@@ -74,6 +74,73 @@ impl UiSlot {
 pub enum UiIcon {
     Folder,
     FolderOpen,
+    Send,
+    Plus,
+    Paperclip,
+    Gear,
+    Chat,
+    ChevronRight,
+    ChevronDown,
+    Check,
+    Close,
+    Terminal,
+    File,
+    Search,
+    More,
+    Sparkle,
+    Clock,
+    Alert,
+    Info,
+}
+
+/// Semantic surface elevation used by cards and floating panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiElevation {
+    #[default]
+    Flat,
+    Low,
+    Medium,
+    High,
+}
+
+/// Shape treatment for icon-only controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiButtonShape {
+    #[default]
+    Rounded,
+    Circle,
+}
+
+/// Lifecycle status of a tool invocation rendered as a tool card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiToolStatus {
+    #[default]
+    Pending,
+    Running,
+    Success,
+    Error,
+}
+
+/// A single tab inside a [`UiNode::Tabs`] strip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiTab {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<UiIcon>,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Value>,
+    #[serde(default)]
+    pub selected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub badge_tone: UiTone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -435,6 +502,190 @@ pub enum UiNode {
         #[serde(default)]
         children: Vec<UiNode>,
     },
+    /// Decorative or clickable vector icon from the built-in icon set.
+    Icon {
+        id: String,
+        icon: UiIcon,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u8>,
+        #[serde(default)]
+        tone: UiTone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    /// Icon-only button for toolbars, composer actions and compact controls.
+    IconButton {
+        id: String,
+        icon: UiIcon,
+        label: String,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+        #[serde(default)]
+        tone: UiTone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u8>,
+        #[serde(default)]
+        shape: UiButtonShape,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        disabled: bool,
+    },
+    /// Round avatar with an embedded PNG or initials fallback and presence dot.
+    Avatar {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initials: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u8>,
+        #[serde(default)]
+        tone: UiTone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<UiTone>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    /// Small uppercase section label with optional leading icon and trailing text.
+    SectionHeader {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<UiIcon>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trailing: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    /// Sidebar/navigation row with leading icon, trailing metadata and states.
+    ListRow {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<UiIcon>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trailing: Option<String>,
+        #[serde(default)]
+        trailing_tone: UiTone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<UiTone>,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        disabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<u8>,
+    },
+    /// Compact horizontal action strip.
+    Toolbar {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gap: Option<u8>,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
+    /// Segmented tab strip; each tab dispatches its own action.
+    Tabs {
+        id: String,
+        #[serde(default)]
+        tabs: Vec<UiTab>,
+    },
+    /// Elevated rounded surface with an optional header and click action.
+    Card {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<UiTone>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<u8>,
+        #[serde(default)]
+        elevation: UiElevation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_width: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<UiAlign>,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
+    /// Monospaced read-only code snippet with an optional language header.
+    CodeBlock {
+        id: String,
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_lines: Option<u8>,
+    },
+    /// Structured tool invocation card (name, argument summary, status, timing).
+    ToolCallCard {
+        id: String,
+        name: String,
+        summary: String,
+        #[serde(default)]
+        status: UiToolStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    /// Centered placeholder for empty lists, loading failures or first runs.
+    EmptyState {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<UiIcon>,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Value>,
+    },
+    /// Indeterminate activity spinner drawn by the renderer.
+    Spinner {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u8>,
+    },
+    /// Rounded elevated composer shell. Children carry the input and toolbar
+    /// buttons; the shell itself renders the model pill and shortcut hint.
+    Composer {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
 }
 
 impl UiNode {
@@ -456,7 +707,20 @@ impl UiNode {
             | Self::Image { id, .. }
             | Self::Svg { id, .. }
             | Self::Overlay { id, .. }
-            | Self::Scroll { id, .. } => id,
+            | Self::Scroll { id, .. }
+            | Self::Icon { id, .. }
+            | Self::IconButton { id, .. }
+            | Self::Avatar { id, .. }
+            | Self::SectionHeader { id, .. }
+            | Self::ListRow { id, .. }
+            | Self::Toolbar { id, .. }
+            | Self::Tabs { id, .. }
+            | Self::Card { id, .. }
+            | Self::CodeBlock { id, .. }
+            | Self::ToolCallCard { id, .. }
+            | Self::EmptyState { id, .. }
+            | Self::Spinner { id, .. }
+            | Self::Composer { id, .. } => id,
         }
     }
 
@@ -467,7 +731,10 @@ impl UiNode {
             | Self::Column { children, .. }
             | Self::Grid { children, .. }
             | Self::Overlay { children, .. }
-            | Self::Scroll { children, .. } => children,
+            | Self::Scroll { children, .. }
+            | Self::Toolbar { children, .. }
+            | Self::Card { children, .. }
+            | Self::Composer { children, .. } => children,
             _ => &[],
         }
     }
@@ -487,6 +754,12 @@ impl UiNode {
                 }
                 | Self::ListItem {
                     action, payload, ..
+                }
+                | Self::IconButton {
+                    action, payload, ..
+                }
+                | Self::ListRow {
+                    action, payload, ..
                 } => Some((action.as_str(), payload.as_ref())),
                 Self::Image {
                     action: Some(action),
@@ -502,9 +775,44 @@ impl UiNode {
                     action: Some(action),
                     payload,
                     ..
+                }
+                | Self::Icon {
+                    action: Some(action),
+                    payload,
+                    ..
+                }
+                | Self::Avatar {
+                    action: Some(action),
+                    payload,
+                    ..
+                }
+                | Self::SectionHeader {
+                    action: Some(action),
+                    payload,
+                    ..
+                }
+                | Self::Card {
+                    action: Some(action),
+                    payload,
+                    ..
+                }
+                | Self::ToolCallCard {
+                    action: Some(action),
+                    payload,
+                    ..
+                }
+                | Self::EmptyState {
+                    action: Some(action),
+                    payload,
+                    ..
                 } => Some((action.as_str(), payload.as_ref())),
                 _ => None,
             };
+        }
+        if let Self::Tabs { tabs, .. } = self {
+            if let Some(tab) = tabs.iter().find(|tab| tab.id == node_id) {
+                return Some((tab.action.as_str(), tab.payload.as_ref()));
+            }
         }
         if let Self::Graph { nodes, .. } = self {
             if let Some(node) = nodes.iter().find(|node| node.id == node_id) {

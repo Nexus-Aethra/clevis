@@ -1617,3 +1617,179 @@ fn contribution_total_bytes_limit_is_enforced() {
     );
     validate_contribution(&two).unwrap();
 }
+
+#[test]
+fn design_system_nodes_validate_round_trip_and_reject_invalid_values() {
+    let doc = contribution(
+        UiSlot::Center,
+        vec![
+            UiNode::Icon {
+                id: "icon.send".into(),
+                icon: UiIcon::Send,
+                size: Some(16),
+                tone: UiTone::Info,
+                action: Some("send".into()),
+                payload: None,
+            },
+            UiNode::IconButton {
+                id: "send".into(),
+                icon: UiIcon::Send,
+                label: "Send".into(),
+                action: "send".into(),
+                payload: None,
+                tone: UiTone::Info,
+                size: Some(34),
+                shape: UiButtonShape::Circle,
+                selected: false,
+                disabled: false,
+            },
+            UiNode::Avatar {
+                id: "avatar".into(),
+                src: None,
+                initials: Some("BA".into()),
+                size: Some(28),
+                tone: UiTone::Info,
+                status: Some(UiTone::Success),
+                action: None,
+                payload: None,
+            },
+            UiNode::SectionHeader {
+                id: "header".into(),
+                title: "Sessions".into(),
+                icon: Some(UiIcon::Chat),
+                trailing: Some("3".into()),
+                action: None,
+                payload: None,
+            },
+            UiNode::ListRow {
+                id: "row".into(),
+                title: "Design review".into(),
+                subtitle: Some("banana-singleton".into()),
+                icon: Some(UiIcon::Chat),
+                trailing: Some("active".into()),
+                trailing_tone: UiTone::Success,
+                status: None,
+                action: "select".into(),
+                payload: None,
+                selected: true,
+                disabled: false,
+                depth: None,
+            },
+            UiNode::Toolbar {
+                id: "toolbar".into(),
+                gap: Some(4),
+                children: vec![],
+            },
+            UiNode::Tabs {
+                id: "tabs".into(),
+                tabs: vec![UiTab {
+                    id: "tab.session".into(),
+                    label: "Session".into(),
+                    icon: Some(UiIcon::Chat),
+                    action: "tab.session".into(),
+                    payload: None,
+                    selected: true,
+                    badge: Some("2".into()),
+                    badge_tone: UiTone::Info,
+                }],
+            },
+            UiNode::Card {
+                id: "card".into(),
+                title: Some("Session".into()),
+                subtitle: None,
+                tone: None,
+                padding: Some(12),
+                elevation: UiElevation::Low,
+                max_width: None,
+                align: None,
+                selected: false,
+                action: None,
+                payload: None,
+                children: vec![],
+            },
+            UiNode::CodeBlock {
+                id: "code".into(),
+                code: "clevis call /ui/bridge sync".into(),
+                language: Some("shell".into()),
+                max_lines: Some(4),
+            },
+            UiNode::ToolCallCard {
+                id: "tool.call".into(),
+                name: "click".into(),
+                summary: "clicked banana.send".into(),
+                status: UiToolStatus::Success,
+                duration_ms: Some(120),
+                detail: None,
+                action: None,
+                payload: None,
+            },
+            UiNode::EmptyState {
+                id: "empty".into(),
+                icon: Some(UiIcon::Check),
+                title: "No pending confirmations".into(),
+                description: None,
+                action_label: None,
+                action: None,
+                payload: None,
+            },
+            UiNode::Spinner {
+                id: "spinner".into(),
+                size: Some(16),
+            },
+            UiNode::Composer {
+                id: "composer".into(),
+                model: Some("person-deepseek-v4-1-flash".into()),
+                hint: Some("Enter to send".into()),
+                children: vec![],
+            },
+        ],
+    );
+    validate_contribution(&doc).unwrap();
+    let encoded = serde_json::to_vec(&doc).unwrap();
+    let decoded: UiContribution = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(decoded, doc);
+    assert_eq!(
+        doc.root.find_action("tab.session"),
+        Some(("tab.session", None))
+    );
+    assert_eq!(doc.root.find_action("send"), Some(("send", None)));
+    assert_eq!(doc.root.find_action("row"), Some(("select", None)));
+
+    // An avatar needs either an inline PNG or initials.
+    let anonymous = contribution(
+        UiSlot::Center,
+        vec![UiNode::Avatar {
+            id: "avatar".into(),
+            src: None,
+            initials: None,
+            size: None,
+            tone: UiTone::Neutral,
+            status: None,
+            action: None,
+            payload: None,
+        }],
+    );
+    let error = validate_contribution(&anonymous).unwrap_err();
+    assert!(error.contains("avatar requires"), "{error}");
+
+    // Duplicate tab ids are rejected.
+    let tab = UiTab {
+        id: "tab.dup".into(),
+        label: "Session".into(),
+        icon: None,
+        action: "tab.session".into(),
+        payload: None,
+        selected: false,
+        badge: None,
+        badge_tone: UiTone::Neutral,
+    };
+    let duplicates = contribution(
+        UiSlot::Center,
+        vec![UiNode::Tabs {
+            id: "tabs".into(),
+            tabs: vec![tab.clone(), tab],
+        }],
+    );
+    let error = validate_contribution(&duplicates).unwrap_err();
+    assert!(error.contains("duplicate tab id"), "{error}");
+}
