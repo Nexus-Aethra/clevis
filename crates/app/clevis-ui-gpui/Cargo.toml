@@ -12,6 +12,7 @@ clevis-rpc = { path = "../../foundation/clevis-rpc" }
 clevis-ui = { path = "../../foundation/clevis-ui" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "pnm"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

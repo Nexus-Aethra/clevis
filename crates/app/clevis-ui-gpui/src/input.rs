@@ -1,18 +1,27 @@
 use crate::app::ClevisUi;
 use crate::model::ActionOrigin;
+use crate::worker::WorkerCommand;
 use clevis_ui::MAX_INPUT_VALUE_BYTES;
 use gpui::{
-    Bounds, Context, EntityInputHandler, KeyDownEvent, Pixels, Point, TextInputAction,
-    TextInputConfiguration, UTF16Selection, Window,
+    Bounds, ClipboardEntry, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Pixels,
+    Point, TextInputAction, TextInputConfiguration, UTF16Selection, Window,
 };
 use serde_json::Value;
 use std::ops::Range;
 
+/// Largest PNG we accept for a single pasted image (kept in line with the
+/// protocol media limit so the composer can render a preview data URI).
+pub(crate) const MAX_PASTED_IMAGE_BYTES: usize = 92 * 1024;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TextInputState {
     pub text: String,
-    /// Cursor position as a UTF-16 offset.
+    /// Cursor position as a UTF-16 offset (the active selection edge).
     pub cursor: usize,
+    /// Selection anchor as a UTF-16 offset. A selection exists while this is
+    /// set and different from `cursor`. Reversed selections are represented by
+    /// an anchor after the cursor.
+    pub anchor: Option<usize>,
     /// IME pre-edit range as UTF-16 offsets.
     pub marked: Option<Range<usize>>,
     /// Declared value from the UI protocol that was last synchronized.
@@ -30,6 +39,7 @@ pub(crate) struct FocusedInput {
     pub change_action: Option<String>,
     pub payload: Option<Value>,
     pub escape_action: Option<String>,
+    pub image_paste_action: Option<String>,
 }
 
 pub(crate) fn utf16_len(text: &str) -> usize {
@@ -71,6 +81,46 @@ pub(crate) fn normalize_utf16_range(text: &str, range: Range<usize>) -> Range<us
     }
 }
 
+fn normalize_cursor(state: &TextInputState, cursor: usize) -> usize {
+    normalize_utf16_range(&state.text, cursor..cursor).start
+}
+
+/// Returns the active normalized UTF-16 selection range, if any.
+pub(crate) fn selection_range(state: &TextInputState) -> Option<Range<usize>> {
+    let anchor = state.anchor?;
+    let anchor = normalize_cursor(state, anchor);
+    let cursor = normalize_cursor(state, state.cursor);
+    if anchor == cursor {
+        None
+    } else if anchor < cursor {
+        Some(anchor..cursor)
+    } else {
+        Some(cursor..anchor)
+    }
+}
+
+fn selection_reversed(state: &TextInputState) -> bool {
+    match state.anchor {
+        Some(anchor) => anchor > state.cursor,
+        None => false,
+    }
+}
+
+pub(crate) fn selected_text(state: &TextInputState) -> Option<String> {
+    let range = selection_range(state)?;
+    let start = utf16_to_byte(&state.text, range.start);
+    let end = utf16_to_byte(&state.text, range.end);
+    Some(state.text[start..end].to_string())
+}
+
+fn collapse_if_empty(state: &mut TextInputState) {
+    if let Some(anchor) = state.anchor {
+        if normalize_cursor(state, anchor) == normalize_cursor(state, state.cursor) {
+            state.anchor = None;
+        }
+    }
+}
+
 /// Drops control characters (including newlines, tabs and NUL) and truncates
 /// the result to at most `max_bytes` bytes on a character boundary.
 pub(crate) fn sanitize_input_text(text: &str, max_bytes: usize) -> String {
@@ -108,12 +158,23 @@ fn replace_range_raw(
     (range.start, inserted)
 }
 
-fn snapshot_state(state: &TextInputState) -> (String, usize, Option<Range<usize>>) {
-    (state.text.clone(), state.cursor, state.marked.clone())
+fn snapshot_state(state: &TextInputState) -> (String, usize, Option<usize>, Option<Range<usize>>) {
+    (
+        state.text.clone(),
+        state.cursor,
+        state.anchor,
+        state.marked.clone(),
+    )
 }
 
-fn state_changed(state: &TextInputState, before: &(String, usize, Option<Range<usize>>)) -> bool {
-    state.text != before.0 || state.cursor != before.1 || state.marked != before.2
+fn state_changed(
+    state: &TextInputState,
+    before: &(String, usize, Option<usize>, Option<Range<usize>>),
+) -> bool {
+    state.text != before.0
+        || state.cursor != before.1
+        || state.anchor != before.2
+        || state.marked != before.3
 }
 
 pub(crate) fn replace_range(
@@ -125,6 +186,7 @@ pub(crate) fn replace_range(
     let before = snapshot_state(state);
     let (start, inserted) = replace_range_raw(state, range, text, max_bytes);
     state.cursor = start + inserted;
+    state.anchor = None;
     state.marked = None;
     state_changed(state, &before)
 }
@@ -138,6 +200,7 @@ pub(crate) fn replace_and_mark_range(
 ) -> bool {
     let before = snapshot_state(state);
     let (start, inserted) = replace_range_raw(state, range, text, max_bytes);
+    state.anchor = None;
     if inserted == 0 {
         state.marked = None;
         state.cursor = start;
@@ -149,6 +212,20 @@ pub(crate) fn replace_and_mark_range(
         };
     }
     state_changed(state, &before)
+}
+
+/// Replaces the active selection, IME marked range, or inserts at the cursor.
+pub(crate) fn replace_selection_or_cursor(
+    state: &mut TextInputState,
+    text: &str,
+    max_bytes: usize,
+) -> bool {
+    let range = state
+        .marked
+        .clone()
+        .or_else(|| selection_range(state))
+        .unwrap_or(state.cursor..state.cursor);
+    replace_range(state, range, text, max_bytes)
 }
 
 fn prev_char_boundary_utf16(text: &str, cursor: usize) -> usize {
@@ -184,17 +261,27 @@ pub(crate) fn backspace(state: &mut TextInputState) -> bool {
         let range = normalize_utf16_range(&state.text, marked);
         let (start, _) = replace_range_raw(state, range, "", MAX_INPUT_VALUE_BYTES);
         state.cursor = start;
+        state.anchor = None;
         state.marked = None;
         return state_changed(state, &before);
     }
-    let cursor = normalize_utf16_range(&state.text, state.cursor..state.cursor).start;
+    if let Some(selection) = selection_range(state) {
+        let (start, _) = replace_range_raw(state, selection, "", MAX_INPUT_VALUE_BYTES);
+        state.cursor = start;
+        state.anchor = None;
+        state.marked = None;
+        return state_changed(state, &before);
+    }
+    let cursor = normalize_cursor(state, state.cursor);
     if cursor == 0 {
         state.cursor = 0;
+        state.anchor = None;
         return state_changed(state, &before);
     }
     let start = prev_char_boundary_utf16(&state.text, cursor);
     let (range_start, _) = replace_range_raw(state, start..cursor, "", MAX_INPUT_VALUE_BYTES);
     state.cursor = range_start;
+    state.anchor = None;
     state.marked = None;
     state_changed(state, &before)
 }
@@ -205,49 +292,142 @@ pub(crate) fn delete_forward(state: &mut TextInputState) -> bool {
         let range = normalize_utf16_range(&state.text, marked);
         let (start, _) = replace_range_raw(state, range, "", MAX_INPUT_VALUE_BYTES);
         state.cursor = start;
+        state.anchor = None;
         state.marked = None;
         return state_changed(state, &before);
     }
-    let cursor = normalize_utf16_range(&state.text, state.cursor..state.cursor).start;
+    if let Some(selection) = selection_range(state) {
+        let (start, _) = replace_range_raw(state, selection, "", MAX_INPUT_VALUE_BYTES);
+        state.cursor = start;
+        state.anchor = None;
+        state.marked = None;
+        return state_changed(state, &before);
+    }
+    let cursor = normalize_cursor(state, state.cursor);
     if cursor >= utf16_len(&state.text) {
         state.cursor = cursor;
+        state.anchor = None;
         return state_changed(state, &before);
     }
     let end = next_char_boundary_utf16(&state.text, cursor);
     let (range_start, _) = replace_range_raw(state, cursor..end, "", MAX_INPUT_VALUE_BYTES);
     state.cursor = range_start;
+    state.anchor = None;
     state.marked = None;
     state_changed(state, &before)
 }
 
-pub(crate) fn move_cursor_left(state: &mut TextInputState) -> bool {
+fn apply_cursor_move(state: &mut TextInputState, target: usize, extend: bool) -> bool {
     let before = snapshot_state(state);
-    let cursor = normalize_utf16_range(&state.text, state.cursor..state.cursor).start;
-    state.cursor = prev_char_boundary_utf16(&state.text, cursor);
+    let target = normalize_cursor(state, target);
+    if extend {
+        if state.anchor.is_none() {
+            state.anchor = Some(normalize_cursor(state, state.cursor));
+        }
+        state.cursor = target;
+        state.marked = None;
+        collapse_if_empty(state);
+    } else {
+        state.cursor = target;
+        state.anchor = None;
+        state.marked = None;
+    }
+    state_changed(state, &before)
+}
+
+pub(crate) fn move_cursor_left(state: &mut TextInputState, extend: bool) -> bool {
+    let target = prev_char_boundary_utf16(&state.text, normalize_cursor(state, state.cursor));
+    apply_cursor_move(state, target, extend)
+}
+
+pub(crate) fn move_cursor_right(state: &mut TextInputState, extend: bool) -> bool {
+    let target = next_char_boundary_utf16(&state.text, normalize_cursor(state, state.cursor));
+    apply_cursor_move(state, target, extend)
+}
+
+pub(crate) fn move_cursor_home(state: &mut TextInputState, extend: bool) -> bool {
+    apply_cursor_move(state, 0, extend)
+}
+
+pub(crate) fn move_cursor_end(state: &mut TextInputState, extend: bool) -> bool {
+    let end = utf16_len(&state.text);
+    apply_cursor_move(state, end, extend)
+}
+
+pub(crate) fn select_all(state: &mut TextInputState) -> bool {
+    let before = snapshot_state(state);
+    let end = utf16_len(&state.text);
+    if end == 0 {
+        state.cursor = 0;
+        state.anchor = None;
+    } else {
+        state.anchor = Some(0);
+        state.cursor = end;
+    }
     state.marked = None;
     state_changed(state, &before)
 }
 
-pub(crate) fn move_cursor_right(state: &mut TextInputState) -> bool {
-    let before = snapshot_state(state);
-    let cursor = normalize_utf16_range(&state.text, state.cursor..state.cursor).start;
-    state.cursor = next_char_boundary_utf16(&state.text, cursor);
-    state.marked = None;
-    state_changed(state, &before)
+/// Normalizes a clipboard image to a PNG that fits the protocol media budget.
+/// Returns `(png_bytes, width, height)`. Oversized screenshots are downscaled
+/// until the encoded PNG fits.
+pub(crate) fn normalize_clipboard_png(image: &gpui::Image) -> Result<(Vec<u8>, u32, u32), String> {
+    let format = match image.format {
+        gpui::ImageFormat::Png => image::ImageFormat::Png,
+        gpui::ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        gpui::ImageFormat::Webp => image::ImageFormat::WebP,
+        gpui::ImageFormat::Gif => image::ImageFormat::Gif,
+        gpui::ImageFormat::Bmp => image::ImageFormat::Bmp,
+        gpui::ImageFormat::Tiff => image::ImageFormat::Tiff,
+        gpui::ImageFormat::Ico => image::ImageFormat::Ico,
+        gpui::ImageFormat::Pnm => image::ImageFormat::Pnm,
+        _ => return Err("clipboard image format is not supported".into()),
+    };
+    let decoded = image::load_from_memory_with_format(&image.bytes, format)
+        .map_err(|error| format!("decode clipboard image: {error}"))?;
+    let (width, height) = (decoded.width(), decoded.height());
+    if width == 0 || height == 0 {
+        return Err("clipboard image has no pixels".into());
+    }
+    if image.format == gpui::ImageFormat::Png && image.bytes.len() <= MAX_PASTED_IMAGE_BYTES {
+        return Ok((image.bytes.clone(), width, height));
+    }
+    let rgba = decoded.to_rgba8();
+    for max_dimension in [1920u32, 1280, 960, 720, 512, 384, 256, 192, 128, 96, 64] {
+        let scaled = if width.max(height) > max_dimension {
+            let scale = max_dimension as f32 / width.max(height) as f32;
+            let target_w = ((width as f32 * scale).round() as u32).max(1);
+            let target_h = ((height as f32 * scale).round() as u32).max(1);
+            image::imageops::resize(
+                &rgba,
+                target_w,
+                target_h,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            rgba.clone()
+        };
+        let (scaled_w, scaled_h) = (scaled.width(), scaled.height());
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(scaled)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|error| format!("encode clipboard image: {error}"))?;
+        if png.len() <= MAX_PASTED_IMAGE_BYTES {
+            return Ok((png, scaled_w, scaled_h));
+        }
+    }
+    Err("clipboard image exceeds the 92 KiB preview limit".into())
 }
 
-pub(crate) fn move_cursor_home(state: &mut TextInputState) -> bool {
-    let before = snapshot_state(state);
-    state.cursor = 0;
-    state.marked = None;
-    state_changed(state, &before)
-}
-
-pub(crate) fn move_cursor_end(state: &mut TextInputState) -> bool {
-    let before = snapshot_state(state);
-    state.cursor = utf16_len(&state.text);
-    state.marked = None;
-    state_changed(state, &before)
+fn short_image_key(png: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    png.hash(&mut hasher);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("img-{:x}-{:x}.png", hasher.finish(), nanos & 0xffff_ffff)
 }
 
 impl ClevisUi {
@@ -285,6 +465,11 @@ impl ClevisUi {
         } else {
             Some(range)
         }
+    }
+
+    pub(crate) fn input_selection(&self, key: &str) -> Option<Range<usize>> {
+        let state = self.input_states.get(key)?;
+        selection_range(state)
     }
 
     pub(crate) fn is_input_focused(&self, key: &str) -> bool {
@@ -342,6 +527,7 @@ impl ClevisUi {
             .or_insert_with(|| TextInputState {
                 text: initial.clone(),
                 cursor: utf16_len(&initial),
+                anchor: None,
                 marked: None,
                 last_declared: declared.clone(),
                 last_committed: Some(initial),
@@ -349,6 +535,108 @@ impl ClevisUi {
         self.focused_input = Some(meta);
         let handle = self.input_focus.clone();
         window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn notify_input_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.input_focus.clone();
+        cx.notify();
+        window.notify_text_input_changed(&handle);
+        self.sync_interaction_elements();
+    }
+
+    fn notify_selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.input_focus.clone();
+        cx.notify();
+        window.notify_text_selection_changed(&handle);
+    }
+
+    fn focused_selected_text(&self) -> Option<String> {
+        let state = self.focused_state()?;
+        selected_text(state)
+    }
+
+    fn delete_focused_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.focused_state_mut() else {
+            return false;
+        };
+        let Some(range) = selection_range(state) else {
+            return false;
+        };
+        let changed = replace_range(state, range, "", MAX_INPUT_VALUE_BYTES);
+        if changed {
+            self.notify_input_changed(window, cx);
+        }
+        changed
+    }
+
+    fn paste_clipboard_item(
+        &mut self,
+        item: ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let supports_image = self
+            .focused_input
+            .as_ref()
+            .and_then(|focused| focused.image_paste_action.clone())
+            .is_some();
+        let image = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image.clone()),
+            _ => None,
+        });
+        if supports_image {
+            if let Some(image) = image {
+                self.handle_pasted_image(&image, cx);
+                return;
+            }
+        }
+        if let Some(text) = item.text() {
+            self.replace_text_in_range(None, &text, window, cx);
+        }
+    }
+
+    fn handle_pasted_image(&mut self, image: &gpui::Image, cx: &mut Context<Self>) {
+        let Some(focused) = self.focused_input.clone() else {
+            return;
+        };
+        let Some(action) = focused.image_paste_action.clone() else {
+            self.set_input_notice("Image paste is not enabled for this input.", false);
+            cx.notify();
+            return;
+        };
+        let ActionOrigin::Remote {
+            owner,
+            surface_id,
+            seq,
+        } = focused.origin.clone()
+        else {
+            return;
+        };
+        let (png, width, height) = match normalize_clipboard_png(image) {
+            Ok(result) => result,
+            Err(message) => {
+                self.set_input_notice(&message, false);
+                cx.notify();
+                return;
+            }
+        };
+        let mount = self.storage_mount_for_owner(&owner);
+        let key = short_image_key(&png);
+        let path = format!("{}/images", mount.trim_end_matches('/'));
+        let _ = self.cmd_tx.send(WorkerCommand::PasteImage {
+            owner,
+            surface_id,
+            seq,
+            node_id: focused.node_id,
+            action,
+            payload: focused.payload,
+            path,
+            key,
+            png,
+            width,
+            height,
+        });
         cx.notify();
     }
 
@@ -361,14 +649,54 @@ impl ClevisUi {
         if self.focused_input.is_none() {
             return;
         }
-        if event.keystroke.key_char.is_some() {
-            return;
-        }
-        let modifiers = &event.keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.platform {
-            return;
-        }
         let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let primary = modifiers.control || modifiers.platform;
+        if primary {
+            match key.to_ascii_lowercase().as_str() {
+                "a" => {
+                    let changed = self.focused_state_mut().map(select_all).unwrap_or(false);
+                    if changed {
+                        self.notify_selection_changed(window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                "c" => {
+                    if let Some(text) = self.focused_selected_text() {
+                        if !text.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    }
+                    cx.stop_propagation();
+                }
+                "x" => {
+                    if let Some(text) = self.focused_selected_text() {
+                        if !text.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            let deleted = self.delete_focused_selection(window, cx);
+                            let _ = deleted;
+                        }
+                    }
+                    cx.stop_propagation();
+                }
+                "v" => {
+                    if let Some(item) = cx.read_from_clipboard() {
+                        self.paste_clipboard_item(item, window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if modifiers.alt {
+            return;
+        }
+        if event.keystroke.key_char.is_some() {
+            // Printable characters and IME commits are inserted by the
+            // platform input handler through EntityInputHandler.
+            return;
+        }
         match key {
             "enter" => {
                 let has_marked = self
@@ -388,6 +716,7 @@ impl ClevisUi {
                         .unwrap_or_default();
                     if let Some(state) = self.input_states.get_mut(&focused.key) {
                         state.last_committed = Some(text.clone());
+                        state.anchor = None;
                     }
                     self.on_node_action_with_value(
                         focused.origin,
@@ -421,19 +750,20 @@ impl ClevisUi {
                 let Some(focused) = self.focused_input.clone() else {
                     return;
                 };
+                let extend = modifiers.shift;
                 if let Some(state) = self.input_states.get_mut(&focused.key) {
                     match key {
                         "left" => {
-                            move_cursor_left(state);
+                            move_cursor_left(state, extend);
                         }
                         "right" => {
-                            move_cursor_right(state);
+                            move_cursor_right(state, extend);
                         }
                         "home" => {
-                            move_cursor_home(state);
+                            move_cursor_home(state, extend);
                         }
                         _ => {
-                            move_cursor_end(state);
+                            move_cursor_end(state, extend);
                         }
                     }
                 }
@@ -494,10 +824,12 @@ impl EntityInputHandler for ClevisUi {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         let state = self.focused_state()?;
-        Some(UTF16Selection {
-            range: state.cursor..state.cursor,
-            reversed: false,
-        })
+        let range = selection_range(state).unwrap_or_else(|| {
+            let cursor = normalize_cursor(state, state.cursor);
+            cursor..cursor
+        });
+        let reversed = selection_range(state).is_some() && selection_reversed(state);
+        Some(UTF16Selection { range, reversed })
     }
 
     fn marked_text_range(
@@ -516,6 +848,10 @@ impl EntityInputHandler for ClevisUi {
         }
     }
 
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard_item(item, window, cx);
+    }
+
     fn replace_text_in_range(
         &mut self,
         range: Option<Range<usize>>,
@@ -527,9 +863,14 @@ impl EntityInputHandler for ClevisUi {
             return;
         };
         if let Some(state) = self.input_states.get_mut(&focused.key) {
-            let range =
-                range.unwrap_or_else(|| state.marked.clone().unwrap_or(state.cursor..state.cursor));
-            replace_range(state, range, text, MAX_INPUT_VALUE_BYTES);
+            match range {
+                Some(range) => {
+                    replace_range(state, range, text, MAX_INPUT_VALUE_BYTES);
+                }
+                None => {
+                    replace_selection_or_cursor(state, text, MAX_INPUT_VALUE_BYTES);
+                }
+            }
         }
         self.sync_interaction_elements();
         cx.notify();
@@ -547,8 +888,10 @@ impl EntityInputHandler for ClevisUi {
             return;
         };
         if let Some(state) = self.input_states.get_mut(&focused.key) {
-            let range =
-                range.unwrap_or_else(|| state.marked.clone().unwrap_or(state.cursor..state.cursor));
+            let range = range
+                .or_else(|| state.marked.clone())
+                .or_else(|| selection_range(state))
+                .unwrap_or(state.cursor..state.cursor);
             replace_and_mark_range(
                 state,
                 range,
@@ -588,7 +931,13 @@ impl EntityInputHandler for ClevisUi {
     ) {
         if let Some(state) = self.focused_state_mut() {
             let range = normalize_utf16_range(&state.text, range_utf16);
-            state.cursor = range.end;
+            if range.start == range.end {
+                state.cursor = range.end;
+                state.anchor = None;
+            } else {
+                state.anchor = Some(range.start);
+                state.cursor = range.end;
+            }
             cx.notify();
         }
     }
@@ -625,6 +974,7 @@ mod tests {
         TextInputState {
             text: text.to_string(),
             cursor,
+            anchor: None,
             marked: None,
             last_declared: Some(text.to_string()),
             last_committed: Some(text.to_string()),
@@ -640,7 +990,6 @@ mod tests {
         assert_eq!(utf16_to_byte(text, 0), 0);
         assert_eq!(utf16_to_byte(text, 1), 1);
         assert_eq!(utf16_to_byte(text, 2), 4);
-        // Inside the surrogate pair snaps to the start of the emoji.
         assert_eq!(utf16_to_byte(text, 3), 4);
         assert_eq!(utf16_to_byte(text, 4), 8);
         assert_eq!(utf16_to_byte(text, 5), 9);
@@ -651,7 +1000,6 @@ mod tests {
         assert_eq!(byte_to_utf16(text, 4), 2);
         assert_eq!(byte_to_utf16(text, 8), 4);
         assert_eq!(byte_to_utf16(text, 9), 5);
-        // Byte offsets inside a multi-byte character snap down safely.
         assert_eq!(byte_to_utf16(text, 2), 1);
         assert_eq!(byte_to_utf16(text, 6), 2);
         assert_eq!(byte_to_utf16(text, 100), 5);
@@ -672,27 +1020,22 @@ mod tests {
     #[test]
     fn insert_and_delete_respect_utf16_ranges_and_emoji() {
         let mut state = state_with("a😀b", 1);
-        // Insert before the emoji.
         assert!(replace_range(&mut state, 1..1, "中", MAX_INPUT_VALUE_BYTES));
         assert_eq!(state.text, "a中😀b");
         assert_eq!(state.cursor, 2);
 
-        // Backspace removes the whole CJK character.
         assert!(backspace(&mut state));
         assert_eq!(state.text, "a😀b");
         assert_eq!(state.cursor, 1);
 
-        // Forward delete removes the emoji as a single character.
         assert!(delete_forward(&mut state));
         assert_eq!(state.text, "ab");
         assert_eq!(state.cursor, 1);
 
-        // Backspace at the start is a no-op.
         let mut start = state_with("😀", 0);
         assert!(!backspace(&mut start));
         assert_eq!(start.text, "😀");
 
-        // Deleting past the end is a no-op.
         let mut end = state_with("😀", 2);
         assert!(!delete_forward(&mut end));
         assert_eq!(end.text, "😀");
@@ -701,7 +1044,6 @@ mod tests {
     #[test]
     fn range_insert_sanitizes_and_snaps_mid_surrogate_ranges() {
         let mut state = state_with("a😀b", 0);
-        // Offset 2 is inside the surrogate pair; it snaps to the emoji start.
         replace_range(&mut state, 2..2, "x\ny", MAX_INPUT_VALUE_BYTES);
         assert_eq!(state.text, "axy😀b");
         assert_eq!(state.cursor, 3);
@@ -713,7 +1055,6 @@ mod tests {
 
         let mut truncated = state_with("ab", 1);
         replace_range(&mut truncated, 0..2, "中文", 4);
-        // The CJK insert is truncated on a character boundary to fit 4 bytes.
         assert_eq!(truncated.text, "中");
         assert_eq!(truncated.cursor, 1);
     }
@@ -721,32 +1062,81 @@ mod tests {
     #[test]
     fn cursor_movement_steps_over_chars_and_clamps() {
         let mut state = state_with("a😀b", 0);
-        assert!(move_cursor_right(&mut state));
+        assert!(move_cursor_right(&mut state, false));
         assert_eq!(state.cursor, 1);
-        assert!(move_cursor_right(&mut state));
+        assert!(move_cursor_right(&mut state, false));
         assert_eq!(state.cursor, 3);
-        assert!(move_cursor_right(&mut state));
+        assert!(move_cursor_right(&mut state, false));
         assert_eq!(state.cursor, 4);
-        assert!(!move_cursor_right(&mut state));
+        assert!(!move_cursor_right(&mut state, false));
         assert_eq!(state.cursor, 4);
-        assert!(move_cursor_left(&mut state));
+        assert!(move_cursor_left(&mut state, false));
         assert_eq!(state.cursor, 3);
-        assert!(move_cursor_left(&mut state));
+        assert!(move_cursor_left(&mut state, false));
         assert_eq!(state.cursor, 1);
-        assert!(move_cursor_left(&mut state));
+        assert!(move_cursor_left(&mut state, false));
         assert_eq!(state.cursor, 0);
-        assert!(!move_cursor_left(&mut state));
+        assert!(!move_cursor_left(&mut state, false));
 
-        assert!(move_cursor_end(&mut state));
+        assert!(move_cursor_end(&mut state, false));
         assert_eq!(state.cursor, 4);
-        assert!(move_cursor_home(&mut state));
+        assert!(move_cursor_home(&mut state, false));
         assert_eq!(state.cursor, 0);
+    }
+
+    #[test]
+    fn selection_extends_with_shift_and_replaces_on_edit() {
+        let mut state = state_with("hello world", 0);
+        assert!(move_cursor_right(&mut state, true));
+        assert!(move_cursor_right(&mut state, true));
+        assert!(move_cursor_right(&mut state, true));
+        assert!(move_cursor_right(&mut state, true));
+        assert!(move_cursor_right(&mut state, true));
+        assert_eq!(selection_range(&state), Some(0..5));
+        assert_eq!(selected_text(&state).as_deref(), Some("hello"));
+        assert!(!selection_reversed(&state));
+
+        // Reversed selection (anchor after cursor) is reported.
+        let mut reversed = state_with("hello", 5);
+        assert!(move_cursor_left(&mut reversed, true));
+        assert!(move_cursor_left(&mut reversed, true));
+        assert_eq!(selection_range(&reversed), Some(3..5));
+        assert!(selection_reversed(&reversed));
+
+        // Replacing the selection removes it and collapses the anchor.
+        let mut state = state_with("hello world", 0);
+        for _ in 0..5 {
+            move_cursor_right(&mut state, true);
+        }
+        assert!(replace_selection_or_cursor(
+            &mut state,
+            "hi",
+            MAX_INPUT_VALUE_BYTES
+        ));
+        assert_eq!(state.text, "hi world");
+        assert_eq!(state.anchor, None);
+        assert_eq!(state.cursor, 2);
+
+        // Backspace deletes the selection first.
+        let mut state = state_with("hello world", 0);
+        for _ in 0..5 {
+            move_cursor_right(&mut state, true);
+        }
+        assert!(backspace(&mut state));
+        assert_eq!(state.text, " world");
+        assert_eq!(state.anchor, None);
+        assert_eq!(state.cursor, 0);
+
+        // Select all covers the whole text in UTF-16 units.
+        let mut state = state_with("a中😀", 0);
+        assert!(select_all(&mut state));
+        assert_eq!(selection_range(&state), Some(0..4));
+        assert_eq!(selected_text(&state).as_deref(), Some("a中😀"));
     }
 
     #[test]
     fn ime_preedit_marking_and_commit_flow() {
         let mut state = state_with("a", 1);
-        // Start preedit at cursor: "ni" marked at 1..3.
         assert!(replace_and_mark_range(
             &mut state,
             1..1,
@@ -758,7 +1148,6 @@ mod tests {
         assert_eq!(state.marked, Some(1..3));
         assert_eq!(state.cursor, 3);
 
-        // Update preedit in place to a CJK character.
         assert!(replace_and_mark_range(
             &mut state,
             1..3,
@@ -770,7 +1159,6 @@ mod tests {
         assert_eq!(state.marked, Some(1..2));
         assert_eq!(state.cursor, 2);
 
-        // Clearing preedit with empty text removes it and clears marked.
         assert!(replace_and_mark_range(
             &mut state,
             1..2,
@@ -782,7 +1170,6 @@ mod tests {
         assert_eq!(state.marked, None);
         assert_eq!(state.cursor, 1);
 
-        // Committing preedit via replace_range clears marked and moves cursor.
         let mut state = state_with("", 0);
         replace_and_mark_range(&mut state, 0..0, "ni", None, MAX_INPUT_VALUE_BYTES);
         assert!(replace_range(&mut state, 0..2, "你", MAX_INPUT_VALUE_BYTES));

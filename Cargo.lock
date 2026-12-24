@@ -1074,6 +1074,7 @@ dependencies = [
  "clevis-ui",
  "gpui",
  "gpui_platform",
+ "image",
  "png",
  "serde",
  "serde_json",

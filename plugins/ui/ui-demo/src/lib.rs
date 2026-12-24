@@ -155,6 +155,13 @@ fn build_contribution(
                             text: "Another plugin can drop its own surface into the same window without owning the renderer.".into(),
                             style: UiTextStyle::Muted,
                         },
+                        UiNode::Markdown {
+                            id: "ui-demo.markdown".into(),
+                            text: "# Markdown fixture\n\nRestricted **bold**, *italic*, `inline code` and a [safe link](https://example.com/docs).\n\n- first item\n  - nested item\n1. ordered item\n\n> quoted line\n\n```rust\nfn main() { println!(\"ok\"); }\n```\n\n---".into(),
+                            compact: true,
+                            reasoning: Some("real reasoning content only shows when provided".into()),
+                            reasoning_ms: Some(1250),
+                        },
                         UiNode::Divider {
                             id: "ui-demo.divider".into(),
                         },
@@ -181,6 +188,7 @@ fn build_contribution(
                             disabled: false,
                             autofocus: false,
                             escape_action: None,
+                            image_paste_action: None,
                         },
                         UiNode::KeyValue {
                             id: "ui-demo.input_result".into(),
@@ -647,6 +655,7 @@ mod tests {
                 disabled,
                 autofocus,
                 escape_action: _,
+                image_paste_action: _,
             } => {
                 assert!(!autofocus);
                 assert_eq!(id, "ui-demo.query");

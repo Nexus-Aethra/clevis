@@ -501,21 +501,27 @@ fn text_input_segments(
     theme: Theme,
     text: &str,
     cursor: usize,
+    selection: Option<std::ops::Range<usize>>,
     marked: Option<std::ops::Range<usize>>,
     focused: bool,
     color: Rgba,
+    wrap: bool,
 ) -> Vec<AnyElement> {
     let len = crate::input::utf16_len(text);
     let cursor = cursor.min(len);
+    let normalize = |range: std::ops::Range<usize>| {
+        let start = range.start.min(len);
+        let end = range.end.min(len).max(start);
+        start..end
+    };
     let marked = marked
-        .map(|range| {
-            let start = range.start.min(len);
-            let end = range.end.min(len).max(start);
-            start..end
-        })
+        .map(&normalize)
+        .filter(|range| range.start < range.end);
+    let selection = selection
+        .map(&normalize)
         .filter(|range| range.start < range.end);
     let mut cuts = vec![0usize, len, cursor];
-    if let Some(range) = &marked {
+    for range in [&marked, &selection].into_iter().flatten() {
         cuts.push(range.start);
         cuts.push(range.end);
     }
@@ -540,14 +546,25 @@ fn text_input_segments(
             .as_ref()
             .map(|range| start >= range.start && end <= range.end)
             .unwrap_or(false);
+        let selected = selection
+            .as_ref()
+            .map(|range| start >= range.start && end <= range.end)
+            .unwrap_or(false);
         let mut el = div()
             .text_size(rems(0.8125))
             .font_stack(UI_FONT)
             .text_color(color)
-            .whitespace_nowrap()
             .child(SharedString::from(segment.to_string()));
+        if wrap {
+            el = el.whitespace_normal();
+        } else {
+            el = el.whitespace_nowrap();
+        }
         if underlined {
             el = el.underline();
+        }
+        if selected {
+            el = el.bg(theme.accent().opacity(0.28));
         }
         segments.push(el.into_any_element());
     }
@@ -563,6 +580,21 @@ pub fn render_node(
     ui: &ClevisUi,
     theme: Theme,
     graph_view: GraphView,
+    cx: &mut Context<ClevisUi>,
+) -> AnyElement {
+    render_node_scoped(node, origin, ui, theme, graph_view, false, cx)
+}
+
+/// Renders a node with an explicit layout scope. When in_composer is true the
+/// node lives inside a UiNode::Composer shell, which owns the single outer
+/// border and focus ring for its inputs.
+pub(crate) fn render_node_scoped(
+    node: &UiNode,
+    origin: &ActionOrigin,
+    ui: &ClevisUi,
+    theme: Theme,
+    graph_view: GraphView,
+    in_composer: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
     match node {
@@ -640,7 +672,15 @@ pub fn render_node(
                 );
             }
             for child in children {
-                el = el.child(render_node(child, origin, ui, theme, graph_view, cx));
+                el = el.child(render_node_scoped(
+                    child,
+                    origin,
+                    ui,
+                    theme,
+                    graph_view,
+                    in_composer,
+                    cx,
+                ));
             }
             el.into_any_element()
         }
@@ -652,14 +692,30 @@ pub fn render_node(
                 .items_center()
                 .gap(gap_for(*gap, 2));
             for child in children {
-                el = el.child(render_node(child, origin, ui, theme, graph_view, cx));
+                el = el.child(render_node_scoped(
+                    child,
+                    origin,
+                    ui,
+                    theme,
+                    graph_view,
+                    in_composer,
+                    cx,
+                ));
             }
             el.into_any_element()
         }
         UiNode::Column { gap, children, .. } => {
             let mut el = div().flex().flex_col().gap(gap_for(*gap, 2)).min_w(px(0.));
             for child in children {
-                el = el.child(render_node(child, origin, ui, theme, graph_view, cx));
+                el = el.child(render_node_scoped(
+                    child,
+                    origin,
+                    ui,
+                    theme,
+                    graph_view,
+                    in_composer,
+                    cx,
+                ));
             }
             el.into_any_element()
         }
@@ -671,12 +727,15 @@ pub fn render_node(
             for chunk in children.chunks(columns) {
                 let mut row = div().flex().flex_row().items_start().gap(px(18.)).w_full();
                 for child in chunk {
-                    row = row.child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(render_node(child, origin, ui, theme, graph_view, cx)),
-                    );
+                    row = row.child(div().flex_1().min_w(px(0.)).child(render_node_scoped(
+                        child,
+                        origin,
+                        ui,
+                        theme,
+                        graph_view,
+                        in_composer,
+                        cx,
+                    )));
                 }
                 for _ in chunk.len()..columns {
                     row = row.child(div().flex_1().min_w(px(0.)));
@@ -802,14 +861,21 @@ pub fn render_node(
             disabled,
             autofocus: _,
             escape_action,
+            image_paste_action,
         } => {
             let key = element_key_for(origin, id);
             let declared = value.clone();
             let current = ui.input_text(&key, declared.as_deref());
             let cursor = ui.input_cursor(&key, &current);
+            let selection = ui.input_selection(&key);
             let marked = ui.input_marked(&key);
             let focused = !*disabled && ui.is_input_focused(&key);
-            let mut outer = div().flex().flex_col().gap(px(5.)).min_w(px(0.)).w_full();
+            let mut outer = div()
+                .flex()
+                .flex_col()
+                .gap(px(if in_composer { 0. } else { 5. }))
+                .min_w(px(0.))
+                .w_full();
             if let Some(label) = label {
                 outer = outer.child(
                     div()
@@ -832,49 +898,68 @@ pub fn render_node(
             } else {
                 theme.text_primary()
             };
-            let mut field = div()
+            // The input itself never draws a border or focus outline: inside a
+            // Composer the outer shell owns the single frame and focus color;
+            // standalone inputs are flat tonal fields without a nested box.
+            let base_field = div()
                 .relative()
                 .flex()
                 .flex_row()
-                .items_center()
-                .h(px(40.))
-                .px(px(12.))
-                .rounded_lg()
-                .bg(background)
-                .border_1()
-                .border_color(if focused {
-                    theme.accent()
-                } else {
-                    theme.divider()
-                })
+                .min_w(px(0.))
                 .text_size(rems(0.8125))
                 .font_stack(UI_FONT)
-                .text_color(foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .id(SharedString::from(format!(
-                    "ui-text-input:{}:{}",
-                    origin_key(origin),
-                    id
-                )));
+                .text_color(foreground);
+            let styled_field = if in_composer {
+                base_field
+                    .w_full()
+                    .items_start()
+                    .flex_wrap()
+                    .min_h(px(24.))
+                    .py(px(2.))
+                    .whitespace_normal()
+            } else {
+                base_field
+                    .items_center()
+                    .min_h(px(40.))
+                    .px(px(12.))
+                    .rounded_lg()
+                    .bg(background)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+            };
+            let mut field = styled_field.id(SharedString::from(format!(
+                "ui-text-input:{}:{}",
+                origin_key(origin),
+                id
+            )));
             if current.is_empty() {
                 if focused {
                     field = field.child(caret_element(theme));
                 }
                 if let Some(placeholder) = placeholder {
-                    field = field.child(
-                        div()
-                            .text_size(rems(0.8125))
-                            .font_stack(UI_FONT)
-                            .text_color(theme.text_faint())
-                            .whitespace_nowrap()
-                            .child(SharedString::from(placeholder.clone())),
-                    );
+                    let mut hint = div()
+                        .text_size(rems(0.8125))
+                        .font_stack(UI_FONT)
+                        .text_color(theme.text_faint())
+                        .child(SharedString::from(placeholder.clone()));
+                    if in_composer {
+                        hint = hint.whitespace_normal();
+                    } else {
+                        hint = hint.whitespace_nowrap();
+                    }
+                    field = field.child(hint);
                 }
             } else {
-                for segment in
-                    text_input_segments(theme, &current, cursor, marked, focused, foreground)
-                {
+                for segment in text_input_segments(
+                    theme,
+                    &current,
+                    cursor,
+                    selection,
+                    marked,
+                    focused,
+                    foreground,
+                    in_composer,
+                ) {
                     field = field.child(segment);
                 }
             }
@@ -905,6 +990,7 @@ pub fn render_node(
                 let change_action = change_action.clone();
                 let payload = payload.clone();
                 let escape_action = escape_action.clone();
+                let image_paste_action = image_paste_action.clone();
                 let declared_for_click = declared.clone();
                 let key_for_click = key.clone();
                 field = field.cursor_text().on_mouse_down(
@@ -919,6 +1005,7 @@ pub fn render_node(
                                 change_action: change_action.clone(),
                                 payload: payload.clone(),
                                 escape_action: escape_action.clone(),
+                                image_paste_action: image_paste_action.clone(),
                             },
                             declared_for_click.clone(),
                             window,
@@ -1169,11 +1256,19 @@ pub fn render_node(
                 if *axis == UiScrollAxis::Vertical {
                     item = item.w_full().min_w(px(0.));
                 }
-                el = el.child(item.child(render_node(child, origin, ui, theme, graph_view, cx)));
+                el = el.child(item.child(render_node_scoped(
+                    child,
+                    origin,
+                    ui,
+                    theme,
+                    graph_view,
+                    in_composer,
+                    cx,
+                )));
             }
             el.into_any_element()
         }
-        _ => crate::components::render(node, origin, ui, theme, graph_view, cx)
+        _ => crate::components::render(node, origin, ui, theme, graph_view, in_composer, cx)
             .unwrap_or_else(|| div().hidden().into_any_element()),
     }
 }

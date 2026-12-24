@@ -308,6 +308,18 @@ fn icon_element(
     }
 }
 
+fn has_focused_input(node: &UiNode, origin: &ActionOrigin, ui: &ClevisUi) -> bool {
+    match node {
+        UiNode::TextInput { id, disabled, .. } => {
+            !*disabled && ui.is_input_focused(&crate::interaction::element_key_for(origin, id))
+        }
+        _ => node
+            .children()
+            .iter()
+            .any(|child| has_focused_input(child, origin, ui)),
+    }
+}
+
 // --- component renderers --------------------------------------------------
 
 pub(crate) fn render(
@@ -316,9 +328,27 @@ pub(crate) fn render(
     ui: &ClevisUi,
     theme: Theme,
     graph_view: GraphView,
+    in_composer: bool,
     cx: &mut Context<ClevisUi>,
 ) -> Option<AnyElement> {
     match node {
+        UiNode::Markdown {
+            id,
+            text,
+            compact,
+            reasoning,
+            reasoning_ms,
+        } => Some(crate::markdown::render_markdown(
+            id,
+            text,
+            *compact,
+            reasoning.as_deref(),
+            *reasoning_ms,
+            origin,
+            ui,
+            theme,
+            cx,
+        )),
         UiNode::Icon {
             id,
             icon,
@@ -653,8 +683,14 @@ pub(crate) fn render(
                 .w_full()
                 .min_w(px(0.));
             for child in children {
-                el = el.child(crate::render::render_node(
-                    child, origin, ui, theme, graph_view, cx,
+                el = el.child(crate::render::render_node_scoped(
+                    child,
+                    origin,
+                    ui,
+                    theme,
+                    graph_view,
+                    in_composer,
+                    cx,
                 ));
             }
             Some(el.into_any_element())
@@ -818,8 +854,14 @@ pub(crate) fn render(
                 card = card.child(header);
             }
             for child in children {
-                card = card.child(crate::render::render_node(
-                    child, origin, ui, theme, graph_view, cx,
+                card = card.child(crate::render::render_node_scoped(
+                    child,
+                    origin,
+                    ui,
+                    theme,
+                    graph_view,
+                    in_composer,
+                    cx,
                 ));
             }
             if let Some(action) = action {
@@ -1106,6 +1148,9 @@ pub(crate) fn render(
             children,
         } => {
             let _ = id;
+            let composer_focused = children
+                .iter()
+                .any(|child| has_focused_input(child, origin, ui));
             let mut shell = div()
                 .flex()
                 .flex_col()
@@ -1116,12 +1161,16 @@ pub(crate) fn render(
                 .rounded(px(radius::XL))
                 .bg(theme.surface_2())
                 .border_1()
-                .border_color(theme.border_strong())
+                .border_color(if composer_focused {
+                    theme.accent()
+                } else {
+                    theme.border_strong()
+                })
                 .shadow_md();
             let mut body = div().flex().flex_col().gap(px(6.0)).w_full().min_w(px(0.));
             for child in children {
-                body = body.child(crate::render::render_node(
-                    child, origin, ui, theme, graph_view, cx,
+                body = body.child(crate::render::render_node_scoped(
+                    child, origin, ui, theme, graph_view, true, cx,
                 ));
             }
             shell = shell.child(body);
@@ -1200,8 +1249,14 @@ pub(crate) fn render(
                 el = el.flex_1().min_h(px(0.));
             }
             for child in children {
-                el = el.child(crate::render::render_node(
-                    child, origin, ui, theme, graph_view, cx,
+                el = el.child(crate::render::render_node_scoped(
+                    child,
+                    origin,
+                    ui,
+                    theme,
+                    graph_view,
+                    in_composer,
+                    cx,
                 ));
             }
             Some(el.into_any_element())

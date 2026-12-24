@@ -392,6 +392,7 @@ pub(crate) fn center() -> UiNode {
                         disabled: false,
                         autofocus: false,
                         escape_action: None,
+                        image_paste_action: None,
                     },
                     row(
                         "codex.composer.toolbar",

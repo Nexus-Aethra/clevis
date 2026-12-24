@@ -68,6 +68,25 @@ pub fn validate_text_input_value(value: &str) -> Result<(), String> {
     validate_text(value, "text input value", MAX_INPUT_VALUE_BYTES, false)
 }
 
+/// Validates restricted Markdown source: bounded length, no control
+/// characters (newlines and tabs are allowed) and no raw HTML tags. Renderers
+/// still escape any markup as literal text as defence in depth.
+pub fn validate_markdown_text(value: &str, label: &str, max_bytes: usize) -> Result<(), String> {
+    validate_text(value, label, max_bytes, true)?;
+    let bytes = value.as_bytes();
+    for index in 0..bytes.len() {
+        if bytes[index] != b'<' {
+            continue;
+        }
+        if let Some(next) = bytes.get(index + 1) {
+            if next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?') {
+                return Err(format!("{label} must not contain raw HTML"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_payload(payload: &Value, label: &str) -> Result<(), String> {
     let bytes =
         serde_json::to_vec(payload).map_err(|e| format!("{label} is not serializable: {e}"))?;
@@ -188,6 +207,28 @@ fn validate_node(
             validate_text(text, "text", MAX_NODE_TEXT_BYTES, true)?;
             add_text(stats, text)?;
         }
+        UiNode::Markdown {
+            text,
+            reasoning,
+            reasoning_ms,
+            ..
+        } => {
+            validate_markdown_text(text, "markdown text", MAX_MARKDOWN_BYTES)?;
+            add_text(stats, text)?;
+            if let Some(reasoning) = reasoning {
+                validate_markdown_text(
+                    reasoning,
+                    "markdown reasoning",
+                    MAX_MARKDOWN_REASONING_BYTES,
+                )?;
+                add_text(stats, reasoning)?;
+            }
+            if let Some(reasoning_ms) = reasoning_ms {
+                if *reasoning_ms > 3_600_000 {
+                    return Err("markdown reasoning_ms must be <= 3600000".into());
+                }
+            }
+        }
         UiNode::Badge { text, .. } => {
             if text.is_empty() {
                 return Err("badge text must not be empty".into());
@@ -228,6 +269,7 @@ fn validate_node(
             change_action,
             payload,
             escape_action,
+            image_paste_action,
             ..
         } => {
             if let Some(label) = label {
@@ -254,6 +296,9 @@ fn validate_node(
             }
             if let Some(escape_action) = escape_action {
                 validate_identifier(escape_action, "text input escape action", 64)?;
+            }
+            if let Some(image_paste_action) = image_paste_action {
+                validate_identifier(image_paste_action, "text input image paste action", 64)?;
             }
             if let Some(payload) = payload {
                 validate_payload(payload, "text input payload")?;

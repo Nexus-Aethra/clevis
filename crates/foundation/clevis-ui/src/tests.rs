@@ -450,6 +450,7 @@ fn text_input(id: &str, action: &str) -> UiNode {
         disabled: false,
         autofocus: false,
         escape_action: None,
+        image_paste_action: None,
     }
 }
 
@@ -526,6 +527,7 @@ fn minimal_text_input_passes_validation_and_defaults() {
             disabled: false,
             autofocus: false,
             escape_action: None,
+            image_paste_action: None,
         }
     );
     let doc = contribution(UiSlot::Center, vec![node]);
@@ -1878,4 +1880,95 @@ fn full_bleed_pane_nodes_validate_round_trip_and_reject_invalid_values() {
         let error = validate_contribution(&invalid).unwrap_err();
         assert!(error.contains(needle), "{error}");
     }
+}
+
+#[test]
+fn markdown_node_validates_round_trips_and_rejects_unsafe_content() {
+    let markdown = |text: &str| UiNode::Markdown {
+        id: "md".into(),
+        text: text.into(),
+        compact: false,
+        reasoning: Some("checked the renderer".into()),
+        reasoning_ms: Some(1250),
+    };
+    let valid = contribution(
+        UiSlot::Center,
+        vec![UiNode::Markdown {
+            id: "md".into(),
+            text: "# Title\n\n- item\n\n```rust\nfn main() {}\n```".into(),
+            compact: true,
+            reasoning: Some("thinking...".into()),
+            reasoning_ms: Some(420),
+        }],
+    );
+    validate_contribution(&valid).unwrap();
+    let encoded = serde_json::to_value(&valid).unwrap();
+    assert_eq!(encoded["root"]["children"][0]["type"], json!("markdown"));
+    assert_eq!(encoded["root"]["children"][0]["compact"], json!(true));
+    assert_eq!(encoded["root"]["children"][0]["reasoning_ms"], json!(420));
+    let decoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, valid);
+    assert_eq!(valid.root.children()[0].id(), "md");
+
+    // Overlong markdown source is rejected.
+    let overlong = contribution(
+        UiSlot::Center,
+        vec![markdown(&"a".repeat(MAX_MARKDOWN_BYTES + 1))],
+    );
+    let error = validate_contribution(&overlong).unwrap_err();
+    assert!(error.contains("markdown text exceeds"), "{error}");
+
+    // Control characters are rejected (newlines and tabs stay allowed).
+    let control = contribution(UiSlot::Center, vec![markdown("ok\u{0007}bad")]);
+    let error = validate_contribution(&control).unwrap_err();
+    assert!(error.contains("control character"), "{error}");
+
+    // Raw HTML injection is rejected in both source and reasoning.
+    for injected in [
+        "<script>alert(1)</script>",
+        "<img src=x onerror=alert(1)>",
+        "<b>bold</b>",
+    ] {
+        let html = contribution(UiSlot::Center, vec![markdown(injected)]);
+        let error = validate_contribution(&html).unwrap_err();
+        assert!(error.contains("raw HTML"), "{error}");
+    }
+    let reasoning_html = contribution(
+        UiSlot::Center,
+        vec![UiNode::Markdown {
+            id: "md".into(),
+            text: "safe".into(),
+            compact: false,
+            reasoning: Some("<iframe src=evil></iframe>".into()),
+            reasoning_ms: None,
+        }],
+    );
+    let error = validate_contribution(&reasoning_html).unwrap_err();
+    assert!(error.contains("raw HTML"), "{error}");
+
+    // Overlong reasoning and oversized duration are rejected.
+    let reasoning_long = contribution(
+        UiSlot::Center,
+        vec![UiNode::Markdown {
+            id: "md".into(),
+            text: "safe".into(),
+            compact: false,
+            reasoning: Some("r".repeat(MAX_MARKDOWN_REASONING_BYTES + 1)),
+            reasoning_ms: None,
+        }],
+    );
+    let error = validate_contribution(&reasoning_long).unwrap_err();
+    assert!(error.contains("markdown reasoning exceeds"), "{error}");
+    let bad_ms = contribution(
+        UiSlot::Center,
+        vec![UiNode::Markdown {
+            id: "md".into(),
+            text: "safe".into(),
+            compact: false,
+            reasoning: None,
+            reasoning_ms: Some(3_600_001),
+        }],
+    );
+    let error = validate_contribution(&bad_ms).unwrap_err();
+    assert!(error.contains("reasoning_ms"), "{error}");
 }

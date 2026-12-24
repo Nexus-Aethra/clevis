@@ -79,7 +79,7 @@ pub struct ClevisUi {
     stop: Arc<AtomicBool>,
     worker_handle: Option<JoinHandle<()>>,
     interaction: SharedInteraction,
-    cmd_tx: Sender<WorkerCommand>,
+    pub(crate) cmd_tx: Sender<WorkerCommand>,
     snapshot: Option<ControlSnapshot>,
     audit: Vec<AuditEvent>,
     admin_error: Option<String>,
@@ -106,6 +106,8 @@ pub struct ClevisUi {
     pub(crate) input_focus: gpui::FocusHandle,
     pub(crate) input_states: BTreeMap<String, crate::input::TextInputState>,
     pub(crate) focused_input: Option<crate::input::FocusedInput>,
+    /// Expanded collapsible reasoning blocks keyed by element key.
+    markdown_reasoning_open: BTreeSet<String>,
     media_cache: RefCell<BTreeMap<u64, Arc<gpui::Image>>>,
     overlay_states: BTreeMap<String, OverlayTween>,
     overlay_manual_positions: BTreeMap<String, (f32, f32)>,
@@ -306,6 +308,7 @@ impl ClevisUi {
             input_focus,
             input_states: BTreeMap::new(),
             focused_input: None,
+            markdown_reasoning_open: BTreeSet::new(),
             media_cache: RefCell::new(BTreeMap::new()),
             overlay_states: BTreeMap::new(),
             overlay_manual_positions: BTreeMap::new(),
@@ -714,6 +717,7 @@ impl ClevisUi {
                     let text = value.clone().unwrap_or_default();
                     state.text = text.clone();
                     state.cursor = crate::input::utf16_len(&state.text);
+                    state.anchor = None;
                     state.marked = None;
                     state.last_declared = value.clone();
                     state.last_committed = Some(text);
@@ -803,6 +807,7 @@ impl ClevisUi {
                 crate::input::TextInputState {
                     text: String::new(),
                     cursor: 0,
+                    anchor: None,
                     marked: None,
                     last_declared: declared.clone(),
                     last_committed: Some(declared.clone().unwrap_or_default()),
@@ -810,6 +815,7 @@ impl ClevisUi {
             });
             state.text = text.to_string();
             state.cursor = crate::input::utf16_len(text);
+            state.anchor = None;
             state.marked = None;
             state.last_declared = declared;
         }
@@ -1044,6 +1050,7 @@ impl ClevisUi {
             Option<String>,
             Option<Value>,
             Option<String>,
+            Option<String>,
         );
         fn find_autofocus(node: &UiNode) -> Option<AutoFocus> {
             match node {
@@ -1056,6 +1063,7 @@ impl ClevisUi {
                     disabled,
                     autofocus,
                     escape_action,
+                    image_paste_action,
                     ..
                 } if *autofocus && !*disabled => Some((
                     id.clone(),
@@ -1064,6 +1072,7 @@ impl ClevisUi {
                     change_action.clone(),
                     payload.clone(),
                     escape_action.clone(),
+                    image_paste_action.clone(),
                 )),
                 _ => node.children().iter().find_map(find_autofocus),
             }
@@ -1089,7 +1098,10 @@ impl ClevisUi {
                 }
             }
         }
-        let Some((origin, (id, value, action, change_action, payload, escape_action))) = target
+        let Some((
+            origin,
+            (id, value, action, change_action, payload, escape_action, image_paste_action),
+        )) = target
         else {
             return;
         };
@@ -1111,6 +1123,7 @@ impl ClevisUi {
                 change_action,
                 payload,
                 escape_action,
+                image_paste_action,
             },
             value,
             window,
@@ -1155,6 +1168,49 @@ impl ClevisUi {
             }
         }
         self.sync_interaction_elements();
+    }
+
+    /// Whether a collapsible Markdown reasoning block is expanded.
+    pub(crate) fn markdown_reasoning_open(&self, key: &str) -> bool {
+        self.markdown_reasoning_open.contains(key)
+    }
+
+    pub(crate) fn toggle_markdown_reasoning(&mut self, key: &str) {
+        if !self.markdown_reasoning_open.remove(key) {
+            self.markdown_reasoning_open.insert(key.to_string());
+        }
+    }
+
+    /// Resolves the /common/storage mount for a UI owner plugin so pasted
+    /// clipboard images can be stored under its isolated namespace.
+    pub(crate) fn storage_mount_for_owner(&self, owner: &str) -> String {
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| {
+                snapshot
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.plugin_id == owner)
+            })
+            .and_then(|plugin| {
+                plugin
+                    .manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.mount.clone())
+                    .or_else(|| plugin.declared_mount.clone())
+            })
+            .unwrap_or_else(|| format!("/ui/{owner}"))
+    }
+
+    pub(crate) fn set_input_notice(&mut self, text: &str, success: bool) {
+        self.notice = Some(Notice {
+            text: text.to_string(),
+            tone: if success {
+                UiTone::Success
+            } else {
+                UiTone::Danger
+            },
+        });
     }
 
     fn apply_appearance(&mut self, cx: &mut Context<Self>) {

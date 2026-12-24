@@ -21,6 +21,21 @@ fn find_text_input_escape_action<'a>(node: &'a UiNode, node_id: &str) -> Option<
         .find_map(|child| find_text_input_escape_action(child, node_id))
 }
 
+fn find_text_input_image_paste_action<'a>(node: &'a UiNode, node_id: &str) -> Option<&'a str> {
+    if node.id() == node_id {
+        if let UiNode::TextInput {
+            image_paste_action: Some(action),
+            ..
+        } = node
+        {
+            return Some(action.as_str());
+        }
+    }
+    node.children()
+        .iter()
+        .find_map(|child| find_text_input_image_paste_action(child, node_id))
+}
+
 fn find_dismiss_action<'a>(node: &'a UiNode, node_id: &str) -> Option<&'a str> {
     if node.id() == node_id {
         if let UiNode::Overlay {
@@ -257,9 +272,13 @@ impl BridgeCore {
         if let Some(input) = stored.contribution.root.find_text_input(&request.node_id) {
             let escape_action =
                 find_text_input_escape_action(&stored.contribution.root, &request.node_id);
+            let image_paste_action =
+                find_text_input_image_paste_action(&stored.contribution.root, &request.node_id);
+            let is_image_paste = image_paste_action == Some(request.action.as_str());
             let action_matches = request.action == input.action
                 || input.change_action == Some(request.action.as_str())
-                || escape_action == Some(request.action.as_str());
+                || escape_action == Some(request.action.as_str())
+                || is_image_paste;
             if !action_matches {
                 let message = match input.change_action {
                     Some(change_action) => format!(
@@ -272,6 +291,32 @@ impl BridgeCore {
                     ),
                 };
                 return Err(RpcError::new("INVALID_ACTION", message));
+            }
+            if is_image_paste {
+                let value = request.value.clone().ok_or_else(|| {
+                    RpcError::new(
+                        "BAD_REQUEST",
+                        "image paste action requires a storage reference value",
+                    )
+                })?;
+                if !value.is_object() {
+                    return Err(RpcError::new(
+                        "BAD_REQUEST",
+                        "image paste action value must be an object",
+                    ));
+                }
+                return Ok(PreparedAction {
+                    owner: request.owner.clone(),
+                    surface_id: request.surface_id.clone(),
+                    callback: ActionCallbackRequest {
+                        surface_id: request.surface_id.clone(),
+                        seq: stored.seq,
+                        node_id: request.node_id.clone(),
+                        action: request.action.clone(),
+                        payload: input.payload.cloned(),
+                        value: Some(value),
+                    },
+                });
             }
             let text = match &request.value {
                 Some(Value::String(text)) => text,
@@ -732,6 +777,7 @@ mod tests {
             disabled: false,
             autofocus: false,
             escape_action: None,
+            image_paste_action: None,
         }
     }
 

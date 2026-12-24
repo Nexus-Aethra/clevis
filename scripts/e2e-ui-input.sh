@@ -282,6 +282,36 @@ fail("/ui/render/r-gpui", "type_text", {"id": "", "text": "x"}, "BAD_REQUEST")
 fail("/ui/render/r-gpui", "type_text", {"id": input_id, "text": "a\tb"}, "BAD_REQUEST")
 fail("/ui/render/r-gpui", "click", {"id": input_id}, "CLICK_FAILED")
 
+print("== clipboard select all / copy / cut / paste via real keys ==")
+call("/ui/render/r-gpui", "type_text", {"id": input_id, "text": "abc 中文 def"})
+# Shift+Left extends a real selection; typing replaces it.
+key("shift+Left")
+key("shift+Left")
+key("shift+Left")
+type_text("X")
+assert input_element()["value"] == "abc 中文 X", input_element()["value"]
+# Ctrl+A selects all, typing replaces the selection.
+key("ctrl+a")
+type_text("替换")
+assert input_element()["value"] == "替换", input_element()["value"]
+# Ctrl+C copies the selection; BackSpace clears; Ctrl+V pastes the clipboard text.
+key("ctrl+a")
+key("ctrl+c")
+key("BackSpace")
+assert input_element()["value"] == "", input_element()["value"]
+key("ctrl+v")
+time.sleep(0.3)
+assert input_element()["value"] == "替换", input_element()["value"]
+# Ctrl+X cuts the selection; Ctrl+V restores it.
+key("ctrl+a")
+key("ctrl+x")
+time.sleep(0.3)
+assert input_element()["value"] == "", input_element()["value"]
+key("ctrl+v")
+time.sleep(0.3)
+assert input_element()["value"] == "替换", input_element()["value"]
+print("  selection + Ctrl+A/C/V/X verified")
+
 print("== settings close/reopen clears live input state ==")
 call("/ui/render/r-gpui", "type_text", {"id": input_id, "text": "temporary"})
 call("/ui/render/r-gpui", "click", {"id": "shell.settings.orb"})

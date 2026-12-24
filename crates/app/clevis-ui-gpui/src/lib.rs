@@ -8,6 +8,7 @@ mod i18n;
 mod input;
 mod interaction;
 mod launch;
+mod markdown;
 mod model;
 mod overlay;
 mod render;

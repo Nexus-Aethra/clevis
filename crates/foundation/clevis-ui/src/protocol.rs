@@ -11,6 +11,10 @@ pub const MAX_NODE_DEPTH: usize = 24;
 pub const MAX_CONTRIBUTION_BYTES: usize = 256 * 1024;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_NODE_TEXT_BYTES: usize = 8 * 1024;
+/// Maximum UTF-8 byte length of a Markdown node's restricted Markdown source.
+pub const MAX_MARKDOWN_BYTES: usize = 16 * 1024;
+/// Maximum UTF-8 byte length of a Markdown node's real reasoning text.
+pub const MAX_MARKDOWN_REASONING_BYTES: usize = 16 * 1024;
 pub const MAX_INPUT_VALUE_BYTES: usize = 8 * 1024;
 pub const MAX_ACTION_PAYLOAD_BYTES: usize = 16 * 1024;
 pub const MAX_RENDERER_REQUEST_BYTES: usize = 384 * 1024;
@@ -324,6 +328,21 @@ pub enum UiNode {
         #[serde(default)]
         style: UiTextStyle,
     },
+    /// Restricted Markdown document (headings H1-H3, emphasis, ordered and
+    /// unordered lists, quotes, inline code, fenced code blocks, http(s)
+    /// links, horizontal rules). Renderers must never interpret raw HTML: it
+    /// is escaped and shown as literal text. Optional real reasoning text or
+    /// duration is shown in a collapsible thinking block only when present.
+    Markdown {
+        id: String,
+        text: String,
+        #[serde(default)]
+        compact: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_ms: Option<u32>,
+    },
     Badge {
         id: String,
         text: String,
@@ -379,6 +398,12 @@ pub enum UiNode {
         /// Optional action dispatched on Escape after change_action commit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         escape_action: Option<String>,
+        /// Optional action dispatched when a clipboard image is pasted into
+        /// this input. The renderer stores PNG bytes in `/common/storage`
+        /// under the owning plugin's mount and passes `{storage_path, key,
+        /// mime, width, height}` as the action value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image_paste_action: Option<String>,
     },
     /// Navigation/list row: title, optional subtitle, trailing badge and action.
     ListItem {
@@ -713,6 +738,7 @@ impl UiNode {
             | Self::Column { id, .. }
             | Self::Grid { id, .. }
             | Self::Text { id, .. }
+            | Self::Markdown { id, .. }
             | Self::Badge { id, .. }
             | Self::KeyValue { id, .. }
             | Self::Button { id, .. }

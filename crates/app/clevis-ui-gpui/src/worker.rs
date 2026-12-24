@@ -29,6 +29,22 @@ pub enum WorkerCommand {
         action: String,
         value: Option<Value>,
     },
+    /// Stores a pasted clipboard image in /common/storage under the owner
+    /// plugin's mount and dispatches the image paste action callback with a
+    /// storage reference (never the image bytes).
+    PasteImage {
+        owner: String,
+        surface_id: String,
+        seq: u64,
+        node_id: String,
+        action: String,
+        payload: Option<Value>,
+        path: String,
+        key: String,
+        png: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
     SaveAppearance {
         mode: String,
         accent: String,
@@ -210,6 +226,121 @@ fn run_worker(
                         return;
                     }
                     next_admin_poll = Instant::now();
+                }
+                WorkerCommand::PasteImage {
+                    owner,
+                    surface_id,
+                    seq,
+                    node_id,
+                    action,
+                    payload,
+                    path,
+                    key,
+                    png,
+                    width,
+                    height,
+                } => {
+                    #[derive(serde::Serialize)]
+                    struct StoragePutRequest {
+                        path: String,
+                        key: String,
+                        payload: Vec<u8>,
+                    }
+                    let Some(current_bridge) = bridge_id.clone() else {
+                        if !notice(
+                            &event_tx,
+                            "UI bridge is not connected yet".into(),
+                            UiTone::Warning,
+                        ) {
+                            return;
+                        }
+                        next_remote_poll = Instant::now();
+                        continue;
+                    };
+                    let request = StoragePutRequest {
+                        path: path.clone(),
+                        key: key.clone(),
+                        payload: png.clone(),
+                    };
+                    let encoded = match clevis_rpc::encode_typed(&request) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            if !notice(
+                                &event_tx,
+                                format!("Paste image encode failed: {error}"),
+                                UiTone::Danger,
+                            ) {
+                                return;
+                            }
+                            continue;
+                        }
+                    };
+                    let mut hex = String::with_capacity(encoded.len() * 2);
+                    for byte in &encoded {
+                        use std::fmt::Write as _;
+                        let _ = write!(&mut hex, "{byte:02x}");
+                    }
+                    let stored = client.control_json_timeout(
+                        "call",
+                        &json!({
+                            "service": "/common/storage",
+                            "method": "put",
+                            "payload_hex": hex,
+                            "caller": "cli",
+                        }),
+                        Duration::from_secs(10),
+                    );
+                    if let Err(error) = stored {
+                        if !notice(
+                            &event_tx,
+                            format!("Paste image storage failed: {}", shorten(error, 200)),
+                            UiTone::Danger,
+                        ) {
+                            return;
+                        }
+                        next_remote_poll = Instant::now();
+                        continue;
+                    }
+                    let action_payload = json!({
+                        "bridge_id": current_bridge,
+                        "owner": owner,
+                        "surface_id": surface_id,
+                        "seq": seq,
+                        "node_id": node_id,
+                        "action": action,
+                        "value": {
+                            "storage_path": path,
+                            "key": key,
+                            "mime": "image/png",
+                            "bytes": png.len(),
+                            "width": width,
+                            "height": height,
+                        },
+                    });
+                    let _ = payload;
+                    match client.ui_json("action", &action_payload) {
+                        Ok(value) => {
+                            if let Err(error) = serde_json::from_value::<ActionResponse>(value) {
+                                if !notice(
+                                    &event_tx,
+                                    format!("action response decode failed: {error}"),
+                                    UiTone::Danger,
+                                ) {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if !notice(
+                                &event_tx,
+                                shorten(format!("paste image action: {error}"), 240),
+                                UiTone::Danger,
+                            ) {
+                                return;
+                            }
+                        }
+                    }
+                    next_remote_poll = Instant::now();
                 }
                 WorkerCommand::RemoteAction {
                     owner,
