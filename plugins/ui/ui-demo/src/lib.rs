@@ -5,9 +5,9 @@ mod rpc;
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 use clevis_ui::{
-    png_data_uri, svg_data_uri, ActionCallbackRequest, ActionCallbackResponse, PublishRequest,
-    UiAnchor, UiAnimation, UiChrome, UiContribution, UiEasing, UiImageFit, UiMotion, UiNode,
-    UiScrollAxis, UiSlot, UiTextStyle, UiTone, UI_PROTOCOL_VERSION,
+    svg_data_uri, ActionCallbackRequest, ActionCallbackResponse, PublishRequest, UiAnchor,
+    UiAnimation, UiChrome, UiContribution, UiEasing, UiImageFit, UiMotion, UiNode, UiSlot,
+    UiTextStyle, UiTone, UI_PROTOCOL_VERSION,
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,9 +18,9 @@ const FIXTURE_LEFT: &str = "demo.codex.left";
 const FIXTURE_CENTER: &str = "demo.codex.center";
 const FIXTURE_RIGHT: &str = "demo.codex.right";
 const FIXTURE_PET: &str = "demo.pet";
-const FIXTURE_SURFACES: [&str; 4] = [FIXTURE_LEFT, FIXTURE_CENTER, FIXTURE_RIGHT, FIXTURE_PET];
 
-const LONG_MESSAGE: &str = "I reviewed the media, overlay and scroll rendering path end to end. The embedded PNG is decoded once and cached by payload hash, the SVG is rasterized at its declared 96x96 box, and both sit inside the context panel without shifting the rest of the column. The message list is a real vertical scroll container: each message is a panel whose tone alternates between neutral and info, so the conversation overflows the center column and scrolls independently of the composer at the bottom. The floating banana pet is anchored to the bottom-right corner, fades in with its tween and keeps drifting with a looping motion while the status text reflects every click it receives.";
+mod codex_page;
+const FIXTURE_SURFACES: [&str; 4] = [FIXTURE_LEFT, FIXTURE_CENTER, FIXTURE_RIGHT, FIXTURE_PET];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InputKind {
@@ -245,338 +245,19 @@ fn fixture_contribution(
 }
 
 fn build_codex_left() -> UiContribution {
-    fixture_contribution(
-        FIXTURE_LEFT,
-        UiSlot::Left,
-        0,
-        UiNode::Panel {
-            id: "codex.left.root".into(),
-            title: None,
-            tone: None,
-            grow: true,
-            padding: None,
-            max_width: None,
-            align: None,
-            elevated: false,
-            children: vec![
-                UiNode::Text {
-                    id: "codex.left.title".into(),
-                    text: "Banana Workspace".into(),
-                    style: UiTextStyle::Heading,
-                },
-                UiNode::Text {
-                    id: "codex.left.subtitle".into(),
-                    text: "3 sessions · local workspace".into(),
-                    style: UiTextStyle::Muted,
-                },
-                UiNode::Divider {
-                    id: "codex.left.divider".into(),
-                },
-                UiNode::Text {
-                    id: "codex.left.label".into(),
-                    text: "SESSIONS".into(),
-                    style: UiTextStyle::Label,
-                },
-                UiNode::ListItem {
-                    id: "codex.session.1".into(),
-                    title: "Design review".into(),
-                    subtitle: Some("banana-singleton".into()),
-                    badge: Some("active".into()),
-                    badge_tone: UiTone::Info,
-                    icon: None,
-                    action: "codex.select".into(),
-                    payload: Some(json!({"session": "1"})),
-                    selected: true,
-                    disabled: false,
-                    depth: None,
-                },
-                UiNode::ListItem {
-                    id: "codex.session.2".into(),
-                    title: "Release checklist".into(),
-                    subtitle: Some("clevis-banana".into()),
-                    badge: Some("idle".into()),
-                    badge_tone: UiTone::Neutral,
-                    icon: None,
-                    action: "codex.select".into(),
-                    payload: Some(json!({"session": "2"})),
-                    selected: false,
-                    disabled: false,
-                    depth: None,
-                },
-                UiNode::ListItem {
-                    id: "codex.session.3".into(),
-                    title: "UI capability audit".into(),
-                    subtitle: Some("clevis".into()),
-                    badge: Some("idle".into()),
-                    badge_tone: UiTone::Neutral,
-                    icon: None,
-                    action: "codex.select".into(),
-                    payload: Some(json!({"session": "3"})),
-                    selected: false,
-                    disabled: false,
-                    depth: None,
-                },
-                UiNode::Spacer {
-                    id: "codex.left.spacer".into(),
-                    size: None,
-                    grow: true,
-                },
-                UiNode::Text {
-                    id: "codex.left.footer".into(),
-                    text: "Clevis local agent shell".into(),
-                    style: UiTextStyle::Small,
-                },
-            ],
-        },
-    )
+    fixture_contribution(FIXTURE_LEFT, UiSlot::Left, 0, codex_page::left())
 }
-
-fn message_panel(index: usize, title: &str, text: &str, tone: Option<UiTone>) -> UiNode {
-    UiNode::Panel {
-        id: format!("codex.msg.{index}"),
-        title: Some(title.into()),
-        tone,
-        grow: false,
-        padding: None,
-        max_width: None,
-        align: None,
-        elevated: false,
-        children: vec![UiNode::Text {
-            id: format!("codex.msg.{index}.text"),
-            text: text.into(),
-            style: UiTextStyle::Body,
-        }],
-    }
-}
-
 fn build_codex_center() -> UiContribution {
-    let messages = vec![
-        message_panel(
-            1,
-            "You",
-            "Can you audit the new media, overlay and scroll rendering path before the release cut?",
-            None,
-        ),
-        message_panel(
-            2,
-            "Banana Agent",
-            LONG_MESSAGE,
-            Some(UiTone::Info),
-        ),
-        message_panel(
-            3,
-            "You",
-            "Show me the embedded PNG and SVG fixtures side by side in the context panel.",
-            None,
-        ),
-        message_panel(
-            4,
-            "Banana Agent",
-            "Both assets sit in the right column. The PNG is a four-quadrant color grid and the SVG is a purple-to-teal gradient, so any decoding or rasterization regression is visible immediately.",
-            Some(UiTone::Info),
-        ),
-        message_panel(
-            5,
-            "You",
-            "What happens when I click the floating banana pet?",
-            None,
-        ),
-        message_panel(
-            6,
-            "Banana Agent",
-            "Each click runs the pet.click action, increments the counter stored by ui-demo and republishes the pet surface so the label under the banana updates in place.",
-            Some(UiTone::Info),
-        ),
-        message_panel(
-            7,
-            "You",
-            "Also verify the message list keeps scrolling when the conversation grows.",
-            None,
-        ),
-        message_panel(
-            8,
-            "Banana Agent",
-            "Scrolling stays inside the center column while the composer and the left and right slots remain pinned, and the long message above wraps instead of clipping.",
-            Some(UiTone::Info),
-        ),
-    ];
-    fixture_contribution(
-        FIXTURE_CENTER,
-        UiSlot::Center,
-        0,
-        UiNode::Panel {
-            id: "codex.center.root".into(),
-            title: None,
-            tone: None,
-            grow: true,
-            padding: None,
-            max_width: None,
-            align: None,
-            elevated: false,
-            children: vec![
-                UiNode::Row {
-                    id: "codex.center.header".into(),
-                    gap: Some(2),
-                    children: vec![
-                        UiNode::Text {
-                            id: "codex.center.title".into(),
-                            text: "Banana Agent".into(),
-                            style: UiTextStyle::Strong,
-                        },
-                        UiNode::Badge {
-                            id: "codex.center.badge".into(),
-                            text: "ready".into(),
-                            tone: UiTone::Success,
-                        },
-                        UiNode::Spacer {
-                            id: "codex.center.header.spacer".into(),
-                            size: None,
-                            grow: true,
-                        },
-                        UiNode::Button {
-                            id: "codex.center.new".into(),
-                            label: "New chat".into(),
-                            action: "codex.new".into(),
-                            payload: None,
-                            tone: UiTone::Neutral,
-                            selected: false,
-                            disabled: false,
-                            compact: true,
-                        },
-                    ],
-                },
-                UiNode::Divider {
-                    id: "codex.center.divider.top".into(),
-                },
-                UiNode::Scroll {
-                    id: "codex.messages".into(),
-                    axis: UiScrollAxis::Vertical,
-                    grow: true,
-                    children: vec![UiNode::Column {
-                        id: "codex.messages.col".into(),
-                        gap: Some(3),
-                        children: messages,
-                    }],
-                },
-                UiNode::Divider {
-                    id: "codex.center.divider.bottom".into(),
-                },
-                UiNode::Row {
-                    id: "codex.composer.row".into(),
-                    gap: Some(2),
-                    children: vec![
-                        UiNode::TextInput {
-                            id: "codex.composer".into(),
-                            label: None,
-                            placeholder: Some("Message Banana…".into()),
-                            value: None,
-                            action: "codex.send".into(),
-                            change_action: None,
-                            payload: None,
-                            disabled: false,
-                            autofocus: false,
-                            escape_action: None,
-                        },
-                        UiNode::Button {
-                            id: "codex.send".into(),
-                            label: "Send".into(),
-                            action: "codex.send".into(),
-                            payload: None,
-                            tone: UiTone::Info,
-                            selected: false,
-                            disabled: false,
-                            compact: false,
-                        },
-                    ],
-                },
-            ],
-        },
-    )
+    fixture_contribution(FIXTURE_CENTER, UiSlot::Center, 0, codex_page::center())
 }
-
 fn build_codex_right(last_media: Option<&str>) -> UiContribution {
     fixture_contribution(
         FIXTURE_RIGHT,
         UiSlot::Right,
         0,
-        UiNode::Panel {
-            id: "codex.right.root".into(),
-            title: None,
-            tone: None,
-            grow: true,
-            padding: None,
-            max_width: None,
-            align: None,
-            elevated: false,
-            children: vec![
-                UiNode::Text {
-                    id: "codex.right.title".into(),
-                    text: "Context".into(),
-                    style: UiTextStyle::Heading,
-                },
-                UiNode::Text {
-                    id: "codex.right.subtitle".into(),
-                    text: "Session details and embedded assets".into(),
-                    style: UiTextStyle::Muted,
-                },
-                UiNode::Row {
-                    id: "codex.media.row".into(),
-                    gap: Some(2),
-                    children: vec![
-                        UiNode::Image {
-                            id: "codex.png".into(),
-                            src: png_data_uri(include_bytes!("../assets/fixture.png")),
-                            alt: Some("PNG test fixture".into()),
-                            fit: UiImageFit::Contain,
-                            width: Some(96),
-                            height: Some(96),
-                            action: Some("media.png".into()),
-                            payload: Some(json!({"asset": "png"})),
-                        },
-                        UiNode::Svg {
-                            id: "codex.svg".into(),
-                            src: svg_data_uri(include_bytes!("../assets/fixture.svg")),
-                            alt: Some("SVG test fixture".into()),
-                            fit: UiImageFit::Contain,
-                            width: Some(96),
-                            height: Some(96),
-                            action: Some("media.svg".into()),
-                            payload: Some(json!({"asset": "svg"})),
-                        },
-                    ],
-                },
-                UiNode::Divider {
-                    id: "codex.right.divider".into(),
-                },
-                UiNode::KeyValue {
-                    id: "codex.kv.model".into(),
-                    label: "Model".into(),
-                    value: "person-deepseek-v4-1-flash".into(),
-                    tone: UiTone::Info,
-                },
-                UiNode::KeyValue {
-                    id: "codex.kv.workspace".into(),
-                    label: "Workspace".into(),
-                    value: "clevis-banana".into(),
-                    tone: UiTone::Neutral,
-                },
-                UiNode::KeyValue {
-                    id: "codex.kv.last_media".into(),
-                    label: "Last media".into(),
-                    value: last_media.unwrap_or("(none)").into(),
-                    tone: UiTone::Info,
-                },
-                UiNode::Text {
-                    id: "codex.right.hint".into(),
-                    text: "Click the floating pet or the fixtures to verify overlay/media actions."
-                        .into(),
-                    style: UiTextStyle::Small,
-                },
-            ],
-        },
+        codex_page::right(last_media),
     )
 }
-
 fn build_pet(pet_clicks: u64) -> UiContribution {
     fixture_contribution(
         FIXTURE_PET,
