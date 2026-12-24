@@ -1173,6 +1173,8 @@ pub fn render_node(
             }
             el.into_any_element()
         }
+        _ => crate::components::render(node, origin, ui, theme, graph_view, cx)
+            .unwrap_or_else(|| div().hidden().into_any_element()),
     }
 }
 

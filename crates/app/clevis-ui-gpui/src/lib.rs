@@ -1,5 +1,6 @@
 mod admin;
 mod app;
+mod components;
 mod control;
 mod general;
 mod graph;
@@ -11,6 +12,7 @@ mod model;
 mod overlay;
 mod render;
 mod screenshot;
+mod semantics;
 mod worker;
 
 pub use interaction::{InteractiveElement, TextInputError};
