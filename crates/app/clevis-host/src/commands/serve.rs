@@ -27,6 +27,9 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     // Let optional embedded renderer plugins (ui-renderer) attach to this
     // host's authenticated control socket without a second IPC channel.
     std::env::set_var("CLEVIS_HOST_CONTROL_SOCKET", socket.as_os_str());
+    // Repository-managing plugins resolve the plugin storage root from this
+    // variable instead of guessing relative to the host binary.
+    std::env::set_var("CLEVIS_HOST_PLUGIN_DIR", config.plugin_dir.as_os_str());
     let mut system = HostSystem::start(config)?;
     system.run_startup_autostart();
 

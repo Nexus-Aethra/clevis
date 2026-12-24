@@ -284,8 +284,11 @@ pub fn bootstrap_permissions() -> PermissionStore {
     permissions.grant("host", "/common/registry");
     permissions.grant("cli", "/common/storage");
     permissions.grant("host", "/common/storage");
+    permissions.grant("cli", "/common/plugins-repo");
+    permissions.grant("host", "/common/plugins-repo");
     permissions.grant("storage", "/system/nexusdb/record");
     permissions.grant("registry", "/common/storage");
+    permissions.grant("plugins-repo", "/common/storage");
     for service in [
         "/system/nexusdb/host",
         "/system/nexusdb/control",
