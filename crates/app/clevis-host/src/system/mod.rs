@@ -1,6 +1,9 @@
 mod autostart;
 mod discovery;
+mod repo_enable;
 mod snapshot;
+
+pub(crate) use repo_enable::{load_enabled_overrides, record_enabled_override};
 
 use discovery::{discover_plugins, resolve_cli_path};
 pub(crate) use discovery::{
@@ -264,6 +267,25 @@ impl HostSystem {
                 control
                     .delete_plugin(&old.plugin_id)
                     .map_err(|e| format!("delete stale plugin {}: {e}", old.plugin_id))?;
+            }
+        }
+
+        // Apply the repository enable list so a persisted "disabled" intent
+        // written by the plugins-repo manager really skips loading. System and
+        // reserved identities are never overridden.
+        let overrides = load_enabled_overrides(&config.plugin_dir);
+        for (plugin_id, enabled) in overrides {
+            if RESERVED_PERMISSION_IDS.contains(&plugin_id.as_str()) {
+                continue;
+            }
+            let Some(record) = plugins.get_mut(&plugin_id) else {
+                continue;
+            };
+            if record.trust_class == TRUST_SYSTEM {
+                continue;
+            }
+            if !enabled {
+                record.enabled = false;
             }
         }
 
