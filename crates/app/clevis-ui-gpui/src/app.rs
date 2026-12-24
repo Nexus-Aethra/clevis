@@ -1127,6 +1127,15 @@ impl ClevisUi {
         value: Option<Value>,
         cx: &mut Context<Self>,
     ) {
+        // Shell actions belong to the renderer: a contributed surface (for
+        // example the sidebar settings row) may ask the shell to open or close
+        // the settings page without any control-plane grant.
+        if action == "shell.settings.open" {
+            self.open_settings();
+            self.sync_interaction_elements();
+            cx.notify();
+            return;
+        }
         match origin {
             ActionOrigin::Local => self.on_local_action(&action, payload, cx),
             ActionOrigin::Remote {
