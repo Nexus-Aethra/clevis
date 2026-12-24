@@ -356,3 +356,24 @@ clevis call /ui/render/r-gpui type_text --socket .clevis-ui/control.sock \
 - 打开设置页时渲染端不再渲染任何 home overlay，且设置页只挂载当前分类的 settings surfaces；关闭设置后恢复 home 与 overlay 位置/展开状态。
 - 新增本地设置分类 `general`（General / 通用）：提供主题模式（Dark/Light/System，System 通过 GPUI `window.appearance` 跟随桌面）与强调色（Blue/Violet/Emerald/Amber/Rose），即时应用到外壳、设置页与所有 UI surface/overlay，并经控制面 `config.set(plugin_id: ui-renderer, reload: false)` 持久化到 `ui-renderer` 配置（`theme_mode`/`accent`/`theme`）；宿主重启后由插件启动配置恢复。`r-gpui info` 返回 `theme`/`theme_mode`/`accent`。
 - 修复插件调用响应缓冲重试导致副作用重复执行：SDK `HostContext::invoke` 初始缓冲 512 KiB，宿主 `call_buffer` 初始缓冲 1 MiB，避免携带内联媒体的 UI 动作响应触发重复调用。
+## 8. Design tokens and component nodes (backward-compatible additions)
+
+- 新增 `clevis-ui::tokens`：语义设计刻度统一定义一次，组件不得硬编码尺寸。间距 `4/8/12/16/24/32`、圆角 `6/10/14/18`、字阶 `11/12/13/14/16/20`、三级 elevation（`LOW/MEDIUM/HIGH`）、动效时长 `120/180/280/900ms`、边框 `1px` 与 focus ring `2px`。调色板相关角色留在渲染端主题上（base/accent 感知），组件只消费角色名。
+- 渲染端新增语义色层（`semantics.rs`）：`canvas`、`surface_1/2/3`、`border_subtle/strong`、`accent_hover/pressed/ghost`、`focus_ring`、`success/warning/danger/info`。默认主题为深色（Black + Blue），浅色与跟随系统仍在 General 分类切换；强调色同时作用于选中态、发送键、focus ring 与 badge。
+- 协议 v1 新增向后兼容节点（`UI_PROTOCOL_VERSION` 仍为 1，不改变既有节点语义）：
+  - `icon`：内置自绘矢量图标集（send/plus/paperclip/gear/folder/folder_open/chat/chevron_right/chevron_down/check/close/terminal/file/search/more/sparkle/clock/alert/info），可选 `size`（8..=96）、`tone` 与 `action`；不使用外链或脚本。
+  - `icon_button`：纯图标按钮（`shape: rounded|circle`），用于工具栏、composer 附件与圆形发送键。
+  - `avatar`：内联 PNG 或 initials 圆形头像，可带 presence 状态点；两者都缺省时校验失败。
+  - `section_header`：小号大写分区标题，可带前置图标与右侧计数。
+  - `list_row`：前置图标 + 标题/副标题 + 右侧副文本 + hover/selected/disabled 状态，用于侧栏项目与会话行。
+  - `toolbar`：紧凑横向动作条。
+  - `tabs`：分段页签条，每个页签自带 `id/label/icon/action/payload/selected/badge`，点击派发各自动作。
+  - `card`：带 `title/subtitle/tone/padding/elevation/max_width/align/selected/action` 的浮层卡片，elevation 映射到 GPUI `shadow_sm/md/lg`。
+  - `code_block`：等宽只读代码块，支持 `language` 头与 `max_lines` 截断。
+  - `tool_call_card`：工具名、参数摘要、`pending|running|success|error` 状态、耗时（毫秒）与可选详情，用于富消息流中的工具调用。
+  - `empty_state`：空态/错误态占位（图标、标题、描述、可选动作按钮）。
+  - `spinner`：渲染端自绘的不确定进度指示（强调色）。
+  - `composer`：圆角 composer 壳层（`model` pill + `hint` 快捷键提示），子节点承载 `text_input` 与工具栏，固定在中栏底部。
+- `elements` 快照同步暴露新节点：`icon`（带 action 时）、`icon_button`、`avatar`、`section_header`、`list_row`、`card`、`tool_call_card`、`empty_state` 与 `tab`；`click` 按稳定 ID 派发同一套受权限约束的动作，`type_text` 仍只作用于 `text_input`。
+- 兼容性：新节点是协议 v1 的可选扩展，旧文档线格式与行为不变。旧版 `ui-bridge`/`r-gpui` 因 `deny_unknown_fields` 不识别新 `type`，使用这些节点的文档必须先升级桥与渲染端；不使用新节点的旧文档可继续在旧版本工作。
+

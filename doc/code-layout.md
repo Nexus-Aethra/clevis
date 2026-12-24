@@ -10,7 +10,7 @@ crates/
     clevis-manifest/      # .clevis DSL（plugin.clevis / bundle.clevis）解析、结构校验、bundle 解析校验、effective 路由计算、interface hash
     clevis-codegen/       # IDL IR JSON、Rust/C/TypeScript/Python/Go 生成器与 SDK 校验
     clevis-trust/         # SHA-256、Ed25519 密钥/签名、permissive/strict 信任策略
-    clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 settings surface 可选 category、list_item.depth/icon、graph 依赖图、向后兼容的 text_input 单行文本输入与 find_text_input/validate_text_input_value、image/svg/overlay/scroll 节点与 chrome 字段）、校验、快照排序、桥 API 消息；media.rs（严格 base64、PNG 签名/分块/CRC32/IHDR/IDAT/IEND 校验、SVG 安全筛查、仅内联 data URI 编解码）
+    clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 settings surface 可选 category、list_item.depth/icon、graph 依赖图、向后兼容的 text_input 单行文本输入与 find_text_input/validate_text_input_value、image/svg/overlay/scroll 节点与 chrome 字段）、校验、快照排序、桥 API 消息；tokens.rs（语义设计 token：间距 4/8/12/16/24/32、圆角 6/10/14/18、字阶 11/12/13/14/16/20、三级 elevation、动效时长与边框/焦点宽度）、成套组件节点（icon 内置矢量图标集、icon_button、avatar、section_header、list_row、toolbar、tabs、card、code_block、tool_call_card、empty_state、spinner、composer）；media.rs（严格 base64、PNG 签名/分块/CRC32/IHDR/IDAT/IEND 校验、SVG 安全筛查、仅内联 data URI 编解码）
   runtime/                # 运行时实现、插件 SDK 与构建后端
     clevis-core/          # lib.rs（公共类型/错误）、runtime.rs（generation/路由/热重载/async/stream/事件/共享内存）
                           # loader.rs（dlopen/descriptor 校验/实例池）、host_api/（HostApi v9 回调，含 caller_id/caller_mount 与 gateway 回调）
@@ -24,7 +24,7 @@ crates/
                           # commands/(serve,demo,state_demo).rs
     clevis-cli/           # main.rs（CLI 控制面命令）与 tui/（model.rs、app.rs、ui.rs、ui/overlay.rs）
     clevis-ui-gpui/       # GPUI 渲染库（供可选 ui-renderer 插件内嵌）：control.rs（控制面客户端）、worker.rs（后台轮询）
-                          # admin.rs（本地管理 UI 文档：逐级文件夹导航与紧凑面包屑/带根节点有向依赖图/动态 Inspector/多级详情页/Activity 显隐）、render.rs（UI 节点渲染、text_input 的 label/placeholder/值/焦点/caret/IME marked 展示、图缩放拖拽与聚焦高亮、CJK 字体 fallback 栈、image/svg 的 GPUI 真实解码渲染与 payload 哈希 64 项缓存/失败 fallback 占位、scroll 容器与长文本换行、三栏兼容）、input.rs（text_input 编辑状态/光标/IME marked、单行控制字符过滤与 8 KiB 截断、EntityInputHandler/ElementInputHandler 键盘/粘贴/IME 集成）、i18n.rs（UI chrome 本地化：按 CLEVIS_UI_LANG/系统 locale 选中英文/简体中文并转换动态标签）
+                          # admin.rs（本地管理 UI 文档：逐级文件夹导航与紧凑面包屑/带根节点有向依赖图/动态 Inspector/多级详情页/Activity 显隐）、render.rs（UI 节点渲染、text_input 的 label/placeholder/值/焦点/caret/IME marked 展示、图缩放拖拽与聚焦高亮、CJK 字体 fallback 栈、image/svg 的 GPUI 真实解码渲染与 payload 哈希 64 项缓存/失败 fallback 占位、scroll 容器与长文本换行、三栏兼容）、components.rs（设计系统组件的 GPUI 真实绘制：内置矢量图标、图标按钮、头像/状态点、分区标题、列表行、工具栏、Tabs、Card、CodeBlock、ToolCallCard、EmptyState、Spinner、Composer 圆角壳层）、semantics.rs（语义色角色：canvas/surface-1/2/3、border-subtle/strong、accent hover/pressed/ghost、focus ring、success/warning/danger/info）、input.rs（text_input 编辑状态/光标/IME marked、单行控制字符过滤与 8 KiB 截断、EntityInputHandler/ElementInputHandler 键盘/粘贴/IME 集成）、i18n.rs（UI chrome 本地化：按 CLEVIS_UI_LANG/系统 locale 选中英文/简体中文并转换动态标签）
                           # graph.rs（有向依赖图自上而下分层布局、箭头、相邻同层直连与循环绕线）、overlay.rs（overlay 锚点几何、easing/tween、循环 motion 与 collect_overlays 收集排序）、app.rs（组合与事件、文本输入聚焦/Enter 提交/失焦 change_action 与声明值同步、overlay 根层渲染与动画推进）、model.rs（设置中心状态机/分类发现与动画转换 generation）、interaction.rs（可交互元素快照与点击队列、text_input 元素 value/change_action/editable 字段与 type_text 文本注入命令）、screenshot.rs（X11 自截屏）
                           # 设置中心壳层：左侧 Core 默认选中的动态分类边栏 + 右侧当前分类内容区，支持多 settings surface 按 category 分组、统一 220ms 打开/关闭动画并遵守 GPUI reduce_motion（CLEVIS_UI_REDUCE_MOTION）
 plugins/
