@@ -284,9 +284,10 @@ impl HostSystem {
             if record.trust_class == TRUST_SYSTEM {
                 continue;
             }
-            if !enabled {
-                record.enabled = false;
-            }
+            // The repository enable list is authoritative for ordinary plugins
+            // so a toggle written by the repository manager takes effect on the
+            // next start without a separate control-plane call.
+            record.enabled = enabled;
         }
 
         let all_paths = compute_paths(&plugins, &manifests)?;

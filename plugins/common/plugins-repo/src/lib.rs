@@ -25,6 +25,8 @@ const MAX_COPY_FILES: usize = 500;
 const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
 const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb"];
 const MANAGED_DIR: &str = ".clevis-packages";
+const REPO_STATE_DIR: &str = ".clevis-repo";
+const ENABLE_FILE: &str = "enabled.json";
 
 pub struct PluginsRepoPlugin {
     host: HostContext,
@@ -444,6 +446,14 @@ impl PluginsRepoPlugin {
             desired_enabled: None,
             note: String::new(),
         });
+        if entry.trust_class == "system" {
+            return Err(RpcError::new(
+                "FORBIDDEN",
+                format!(
+                    "system plugin {plugin_id} cannot be enabled or disabled from the repository"
+                ),
+            ));
+        }
         meta.format_version = FORMAT_VERSION;
         meta.version = entry.version.clone();
         meta.desired_enabled = Some(enabled);
@@ -451,12 +461,14 @@ impl PluginsRepoPlugin {
         let bytes = serde_json::to_vec(&meta)
             .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
         self.storage_put(&key, bytes)?;
+        write_enable_override(&root, plugin_id, enabled)?;
         encode(json!({
             "plugin_id": plugin_id,
             "enabled": enabled,
             "recorded": true,
-            "applied_by_host": false,
-            "note": "the repository records intent; the host enable/disable control method applies it at runtime"
+            "applied_by_host": true,
+            "enable_list": enable_list_path(&root).display().to_string(),
+            "note": "the repository enable list is read by the host on its next start"
         }))
     }
 
@@ -1143,6 +1155,48 @@ fn is_system_mount(mount: &str) -> bool {
         || normalized.starts_with("/system/")
         || normalized == "/common"
         || normalized.starts_with("/common/")
+}
+
+/// Repository enable list: `<root>/.clevis-repo/enabled.json`, the same file the
+/// host reads on startup. Only plugin ids and a boolean are stored.
+fn enable_list_path(root: &Path) -> PathBuf {
+    root.join(REPO_STATE_DIR).join(ENABLE_FILE)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct RepoEnableList {
+    format_version: u32,
+    entries: std::collections::BTreeMap<String, bool>,
+}
+
+/// Writes one enable override with an atomic temp-file + rename, keeping the
+/// same schema the host reads (`{format_version, entries}`).
+fn write_enable_override(root: &Path, plugin_id: &str, enabled: bool) -> Result<(), RpcError> {
+    let path = enable_list_path(root);
+    let dir = path
+        .parent()
+        .ok_or_else(|| RpcError::new("IO", "invalid enable list path"))?;
+    fs::create_dir_all(dir)
+        .map_err(|error| RpcError::new("IO", format!("create {}: {error}", dir.display())))?;
+    let mut list = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<RepoEnableList>(&bytes).ok())
+        .filter(|list| list.format_version == FORMAT_VERSION)
+        .unwrap_or_else(|| RepoEnableList {
+            format_version: FORMAT_VERSION,
+            entries: Default::default(),
+        });
+    list.entries.insert(plugin_id.to_string(), enabled);
+    let bytes = serde_json::to_vec_pretty(&list)
+        .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
+    let temp = dir.join(format!(".enabled-{}.tmp", std::process::id()));
+    fs::write(&temp, &bytes)
+        .map_err(|error| RpcError::new("IO", format!("write {}: {error}", temp.display())))?;
+    fs::rename(&temp, &path).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        RpcError::new("IO", format!("rename {}: {error}", path.display()))
+    })
 }
 
 fn is_within(base: &Path, candidate: &Path) -> bool {
