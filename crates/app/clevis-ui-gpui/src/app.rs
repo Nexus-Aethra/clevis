@@ -1145,6 +1145,13 @@ impl ClevisUi {
         // the settings page without any control-plane grant.
         if action == "shell.settings.open" {
             self.open_settings();
+            if let Some(category) = payload
+                .as_ref()
+                .and_then(|payload| payload.get("category"))
+                .and_then(Value::as_str)
+            {
+                self.settings.select_category(category);
+            }
             self.sync_interaction_elements();
             cx.notify();
             return;
