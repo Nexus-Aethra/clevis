@@ -404,6 +404,10 @@ pub enum UiNode {
         /// mime, width, height}` as the action value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image_paste_action: Option<String>,
+        /// When true the renderer dispatches `change_action` on every text
+        /// edit (live search/filter fields) even before blur.
+        #[serde(default, skip_serializing_if = "is_false")]
+        live_change: bool,
     },
     /// Navigation/list row: title, optional subtitle, trailing badge and action.
     ListItem {

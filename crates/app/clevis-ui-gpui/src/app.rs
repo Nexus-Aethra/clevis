@@ -1051,6 +1051,7 @@ impl ClevisUi {
             Option<Value>,
             Option<String>,
             Option<String>,
+            bool,
         );
         fn find_autofocus(node: &UiNode) -> Option<AutoFocus> {
             match node {
@@ -1064,6 +1065,7 @@ impl ClevisUi {
                     autofocus,
                     escape_action,
                     image_paste_action,
+                    live_change,
                     ..
                 } if *autofocus && !*disabled => Some((
                     id.clone(),
@@ -1073,6 +1075,7 @@ impl ClevisUi {
                     payload.clone(),
                     escape_action.clone(),
                     image_paste_action.clone(),
+                    *live_change,
                 )),
                 _ => node.children().iter().find_map(find_autofocus),
             }
@@ -1100,7 +1103,16 @@ impl ClevisUi {
         }
         let Some((
             origin,
-            (id, value, action, change_action, payload, escape_action, image_paste_action),
+            (
+                id,
+                value,
+                action,
+                change_action,
+                payload,
+                escape_action,
+                image_paste_action,
+                live_change,
+            ),
         )) = target
         else {
             return;
@@ -1124,6 +1136,7 @@ impl ClevisUi {
                 payload,
                 escape_action,
                 image_paste_action,
+                live_change,
             },
             value,
             window,

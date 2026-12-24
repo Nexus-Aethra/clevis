@@ -40,6 +40,7 @@ pub(crate) struct FocusedInput {
     pub payload: Option<Value>,
     pub escape_action: Option<String>,
     pub image_paste_action: Option<String>,
+    pub live_change: bool,
 }
 
 pub(crate) fn utf16_len(text: &str) -> usize {
@@ -551,6 +552,34 @@ impl ClevisUi {
         window.notify_text_selection_changed(&handle);
     }
 
+    /// Dispatches `change_action` immediately for inputs marked
+    /// `live_change` (search/filter fields) after each edit.
+    fn dispatch_live_change(&mut self, cx: &mut Context<Self>) {
+        let Some(focused) = self.focused_input.clone() else {
+            return;
+        };
+        if !focused.live_change {
+            return;
+        }
+        let Some(change_action) = focused.change_action.clone() else {
+            return;
+        };
+        let Some(state) = self.input_states.get_mut(&focused.key) else {
+            return;
+        };
+        let text = state.text.clone();
+        state.last_declared = Some(text.clone());
+        state.last_committed = Some(text.clone());
+        self.on_node_action_with_value(
+            focused.origin,
+            focused.node_id,
+            change_action,
+            focused.payload,
+            Some(Value::String(text)),
+            cx,
+        );
+    }
+
     fn focused_selected_text(&self) -> Option<String> {
         let state = self.focused_state()?;
         selected_text(state)
@@ -744,6 +773,7 @@ impl ClevisUi {
                 cx.notify();
                 window.notify_text_input_changed(&handle);
                 self.sync_interaction_elements();
+                self.dispatch_live_change(cx);
                 cx.stop_propagation();
             }
             "left" | "right" | "home" | "end" => {
@@ -873,6 +903,7 @@ impl EntityInputHandler for ClevisUi {
             }
         }
         self.sync_interaction_elements();
+        self.dispatch_live_change(cx);
         cx.notify();
     }
 
@@ -901,6 +932,7 @@ impl EntityInputHandler for ClevisUi {
             );
         }
         self.sync_interaction_elements();
+        self.dispatch_live_change(cx);
         cx.notify();
     }
 

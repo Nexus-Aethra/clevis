@@ -778,6 +778,7 @@ mod tests {
             autofocus: false,
             escape_action: None,
             image_paste_action: None,
+            live_change: false,
         }
     }
 

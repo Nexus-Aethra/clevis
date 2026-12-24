@@ -189,6 +189,7 @@ fn build_contribution(
                             autofocus: false,
                             escape_action: None,
                             image_paste_action: None,
+                            live_change: false,
                         },
                         UiNode::KeyValue {
                             id: "ui-demo.input_result".into(),
@@ -656,6 +657,7 @@ mod tests {
                 autofocus,
                 escape_action: _,
                 image_paste_action: _,
+                live_change: _,
             } => {
                 assert!(!autofocus);
                 assert_eq!(id, "ui-demo.query");

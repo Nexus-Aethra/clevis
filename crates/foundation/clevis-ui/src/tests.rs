@@ -451,6 +451,7 @@ fn text_input(id: &str, action: &str) -> UiNode {
         autofocus: false,
         escape_action: None,
         image_paste_action: None,
+        live_change: false,
     }
 }
 
@@ -528,6 +529,7 @@ fn minimal_text_input_passes_validation_and_defaults() {
             autofocus: false,
             escape_action: None,
             image_paste_action: None,
+            live_change: false,
         }
     );
     let doc = contribution(UiSlot::Center, vec![node]);

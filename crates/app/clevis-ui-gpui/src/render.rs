@@ -862,6 +862,7 @@ pub(crate) fn render_node_scoped(
             autofocus: _,
             escape_action,
             image_paste_action,
+            live_change,
         } => {
             let key = element_key_for(origin, id);
             let declared = value.clone();
@@ -991,6 +992,7 @@ pub(crate) fn render_node_scoped(
                 let payload = payload.clone();
                 let escape_action = escape_action.clone();
                 let image_paste_action = image_paste_action.clone();
+                let live_change = *live_change;
                 let declared_for_click = declared.clone();
                 let key_for_click = key.clone();
                 field = field.cursor_text().on_mouse_down(
@@ -1006,6 +1008,7 @@ pub(crate) fn render_node_scoped(
                                 payload: payload.clone(),
                                 escape_action: escape_action.clone(),
                                 image_paste_action: image_paste_action.clone(),
+                                live_change,
                             },
                             declared_for_click.clone(),
                             window,
