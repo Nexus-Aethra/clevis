@@ -2,6 +2,7 @@ use crate::general;
 use crate::i18n;
 use crate::launch::{LaunchEntryView, LAUNCH_SETTINGS_CATEGORY};
 use crate::model::{DetailPage, Notice, PendingAction};
+use crate::plugins_repo::PluginsRepoState;
 use crate::render::AppearanceSettings;
 use clevis_rpc::{AuditEvent, ControlSnapshot, PluginSnapshot};
 use clevis_ui::{
@@ -30,6 +31,7 @@ pub struct AdminView<'a> {
     pub launch_error: Option<&'a str>,
     pub launch_feedback: Option<&'a Notice>,
     pub launch_page: usize,
+    pub plugins_repo: &'a PluginsRepoState,
     pub appearance: AppearanceSettings,
     pub system_dark: bool,
 }
@@ -2061,6 +2063,26 @@ fn inspector_surface(view: &AdminView, plugin: &PluginSnapshot) -> UiSurface {
     )
 }
 
+/// Host runtime state per plugin id, used to show loaded/enabled status on the
+/// Plugins page without duplicating the control snapshot model.
+fn host_states(
+    snapshot: Option<&ControlSnapshot>,
+) -> BTreeMap<String, crate::plugins_repo::HostState> {
+    let mut states = BTreeMap::new();
+    if let Some(snapshot) = snapshot {
+        for plugin in &snapshot.plugins {
+            states.insert(
+                plugin.plugin_id.clone(),
+                crate::plugins_repo::HostState {
+                    loaded: plugin.state == "accepting" || plugin.generation > 0,
+                    enabled: plugin.enabled,
+                },
+            );
+        }
+    }
+    states
+}
+
 pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     if !view.settings_open {
         return Vec::new();
@@ -2080,6 +2102,10 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     }
     surfaces.push(launch_surface(view));
     surfaces.push(general::general_surface(view.appearance, view.system_dark));
+    surfaces.push(crate::plugins_repo::plugins_repo_surface(
+        view.plugins_repo,
+        &host_states(view.snapshot),
+    ));
     surfaces
 }
 
@@ -2227,6 +2253,12 @@ mod launch_tests {
         }
     }
 
+    fn empty_repo_state() -> &'static crate::plugins_repo::PluginsRepoState {
+        static STATE: std::sync::OnceLock<crate::plugins_repo::PluginsRepoState> =
+            std::sync::OnceLock::new();
+        STATE.get_or_init(crate::plugins_repo::PluginsRepoState::default)
+    }
+
     fn admin_view<'a>(
         entries: &'a [LaunchEntryView],
         error: Option<&'a str>,
@@ -2251,6 +2283,7 @@ mod launch_tests {
             launch_error: error,
             launch_feedback: feedback,
             launch_page: 0,
+            plugins_repo: empty_repo_state(),
             appearance: AppearanceSettings::default(),
             system_dark: false,
         }
@@ -2309,7 +2342,7 @@ mod launch_tests {
             .filter(|surface| {
                 !matches!(
                     surface.contribution.surface_id.as_str(),
-                    "clevis.launch" | "clevis.general"
+                    "clevis.launch" | "clevis.general" | "clevis.plugins"
                 )
             })
             .collect();

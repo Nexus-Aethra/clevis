@@ -9,6 +9,7 @@ mod interaction;
 mod launch;
 mod model;
 mod overlay;
+mod plugins_repo;
 mod render;
 mod screenshot;
 mod worker;

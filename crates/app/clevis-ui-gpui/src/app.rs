@@ -103,6 +103,7 @@ pub struct ClevisUi {
     launch_error: Option<String>,
     launch_feedback: Option<Notice>,
     launch_page: usize,
+    plugins_repo: crate::plugins_repo::PluginsRepoState,
     pub(crate) input_focus: gpui::FocusHandle,
     pub(crate) input_states: BTreeMap<String, crate::input::TextInputState>,
     pub(crate) focused_input: Option<crate::input::FocusedInput>,
@@ -303,6 +304,7 @@ impl ClevisUi {
             launch_error: None,
             launch_feedback: None,
             launch_page: 0,
+            plugins_repo: crate::plugins_repo::PluginsRepoState::default(),
             input_focus,
             input_states: BTreeMap::new(),
             focused_input: None,
@@ -538,6 +540,7 @@ impl ClevisUi {
             launch_error: self.launch_error.as_deref(),
             launch_feedback: self.launch_feedback.as_ref(),
             launch_page: self.launch_page,
+            plugins_repo: &self.plugins_repo,
             appearance: self.appearance,
             system_dark: self.system_dark,
         }
@@ -840,6 +843,43 @@ impl ClevisUi {
         }))
     }
 
+    fn dispatch_repo_call(&mut self, action: &str, payload: Option<Value>) {
+        let method = match action {
+            "plugins.repo.inspect" => "inspect",
+            "plugins.repo.import" => "import_path",
+            "plugins.repo.source.add" => "source_add",
+            "plugins.repo.source.remove" => "source_remove",
+            "plugins.repo.remote.list" => "remote_list",
+            "plugins.repo.remote.install" => "remote_install",
+            _ => return,
+        };
+        let mut request = payload.unwrap_or_else(|| json!({}));
+        if method == "inspect" {
+            let path = request
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .filter(|path| !path.trim().is_empty())
+                .unwrap_or_else(|| self.plugins_repo.path_input.clone());
+            if path.trim().is_empty() {
+                self.plugins_repo.inspect_error =
+                    Some("enter an external plugin path first".into());
+                return;
+            }
+            request = json!({ "path": path });
+        }
+        let label = method.to_string();
+        let _ = self.cmd_tx.send(WorkerCommand::RepoCall {
+            label: label.clone(),
+            method: method.to_string(),
+            payload: request,
+        });
+        self.notice = Some(Notice {
+            text: format!("Requested {label}"),
+            tone: UiTone::Info,
+        });
+    }
+
     fn apply_events(&mut self, events: Vec<WorkerEvent>) {
         for event in events {
             match event {
@@ -902,7 +942,171 @@ impl ClevisUi {
                     self.notice = Some(notice.clone());
                     self.launch_feedback = Some(notice);
                 }
+                WorkerEvent::PluginsRepo {
+                    list,
+                    sources,
+                    error,
+                } => {
+                    if let Some(list) = list {
+                        self.plugins_repo.list = list;
+                        let total = self.plugins_repo.list.plugins.len();
+                        self.plugins_repo.status.repo_root =
+                            self.plugins_repo.list.repo_root.clone();
+                        self.plugins_repo.status.platform = self.plugins_repo.list.platform.clone();
+                        self.plugins_repo.status.plugin_count = total;
+                        let total_pages = if total == 0 {
+                            1
+                        } else {
+                            total.div_ceil(crate::plugins_repo::PAGE_SIZE)
+                        };
+                        if self.plugins_repo.page >= total_pages {
+                            self.plugins_repo.page = total_pages - 1;
+                        }
+                        self.plugins_repo.loaded = true;
+                    }
+                    if let Some(sources) = sources {
+                        self.plugins_repo.status.source_count = sources.len();
+                        self.plugins_repo.sources = sources;
+                    }
+                    self.plugins_repo.error = error;
+                }
+                WorkerEvent::RepoResult {
+                    method,
+                    payload,
+                    value,
+                    error,
+                } => self.apply_repo_result(&method, &payload, value, error),
             }
+        }
+    }
+
+    fn apply_repo_result(
+        &mut self,
+        method: &str,
+        payload: &Value,
+        value: Option<Value>,
+        error: Option<String>,
+    ) {
+        let Some(value) = value else {
+            let message =
+                error.unwrap_or_else(|| format!("plugins-repo {method} returned no payload"));
+            if method == "inspect" {
+                self.plugins_repo.inspect_error = Some(message.clone());
+                self.plugins_repo.inspect = None;
+            }
+            self.plugins_repo.error = Some(message.clone());
+            self.plugins_repo.feedback = Some((message, UiTone::Danger));
+            return;
+        };
+        match method {
+            "inspect" => {
+                match serde_json::from_value::<crate::plugins_repo::RepoInspectView>(value) {
+                    Ok(view) => {
+                        self.plugins_repo.inspect_path = view.path.clone();
+                        let conflicts = view.conflicts.len();
+                        self.plugins_repo.inspect = Some(view);
+                        self.plugins_repo.inspect_error = None;
+                        self.plugins_repo.feedback = Some((
+                            format!("Inspected external path ({conflicts} conflict(s))"),
+                            if conflicts == 0 {
+                                UiTone::Success
+                            } else {
+                                UiTone::Warning
+                            },
+                        ));
+                    }
+                    Err(error) => {
+                        let message = format!("decode inspect: {error}");
+                        self.plugins_repo.inspect_error = Some(message.clone());
+                        self.plugins_repo.inspect = None;
+                        self.plugins_repo.feedback = Some((message, UiTone::Danger));
+                    }
+                }
+            }
+            "import_path" => {
+                let dest = value
+                    .get("dest_rel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let plugin_id = value
+                    .get("plugin_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.plugins_repo.feedback = Some((
+                    format!("Imported {plugin_id} into {dest} (source: external)"),
+                    UiTone::Success,
+                ));
+                self.plugins_repo.inspect_error = None;
+            }
+            "source_add" => {
+                let name = value
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let count = value
+                    .get("plugin_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                self.plugins_repo.feedback = Some((
+                    format!("Added remote source {name} ({count} plugins)"),
+                    UiTone::Success,
+                ));
+            }
+            "source_remove" => {
+                let name = value
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.plugins_repo.remote.remove(&name);
+                self.plugins_repo.remote_error.remove(&name);
+                self.plugins_repo.feedback =
+                    Some((format!("Removed remote source {name}"), UiTone::Info));
+            }
+            "remote_list" => {
+                let name = payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                match serde_json::from_value::<crate::plugins_repo::RemoteListView>(value) {
+                    Ok(view) => {
+                        let count = view.entries.len();
+                        self.plugins_repo.remote.insert(name.clone(), view);
+                        self.plugins_repo.remote_error.remove(&name);
+                        self.plugins_repo.feedback = Some((
+                            format!("Source {name}: {count} remote plugin(s)"),
+                            UiTone::Info,
+                        ));
+                    }
+                    Err(error) => {
+                        let message = format!("decode remote_list: {error}");
+                        self.plugins_repo.remote_error.insert(name, message.clone());
+                        self.plugins_repo.feedback = Some((message, UiTone::Danger));
+                    }
+                }
+            }
+            "remote_install" => {
+                let plugin_id = value
+                    .get("plugin_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let hash = value
+                    .get("artifact_sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let short: String = hash.chars().take(16).collect();
+                self.plugins_repo.feedback = Some((
+                    format!("Downloaded {plugin_id}; sha256 verified ({short})"),
+                    UiTone::Success,
+                ));
+            }
+            _ => {}
         }
     }
 
@@ -1128,7 +1332,7 @@ impl ClevisUi {
         cx: &mut Context<Self>,
     ) {
         match origin {
-            ActionOrigin::Local => self.on_local_action(&action, payload, cx),
+            ActionOrigin::Local => self.on_local_action(&action, payload, value, cx),
             ActionOrigin::Remote {
                 owner,
                 surface_id,
@@ -1164,7 +1368,23 @@ impl ClevisUi {
         cx.notify();
     }
 
-    fn on_local_action(&mut self, action: &str, payload: Option<Value>, cx: &mut Context<Self>) {
+    fn on_local_action(
+        &mut self,
+        action: &str,
+        payload: Option<Value>,
+        value: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Value::String(text)) = &value {
+            match action {
+                "plugins.repo.inspect.path" => self.plugins_repo.path_input = text.clone(),
+                "plugins.repo.source.name" => self.plugins_repo.source_name_input = text.clone(),
+                "plugins.repo.source.location" => {
+                    self.plugins_repo.source_location_input = text.clone()
+                }
+                _ => {}
+            }
+        }
         let plugin_id = payload
             .as_ref()
             .and_then(|payload| payload.get("plugin_id"))
@@ -1424,6 +1644,37 @@ impl ClevisUi {
                         payload: request_payload,
                     });
                 }
+            }
+            "plugins.repo.refresh" => {
+                let _ = self.cmd_tx.send(WorkerCommand::RefreshRepo);
+            }
+            "plugins.repo.page.prev" => {
+                self.plugins_repo.page = self.plugins_repo.page.saturating_sub(1);
+            }
+            "plugins.repo.page.next" => {
+                self.plugins_repo.page = self.plugins_repo.page.saturating_add(1);
+            }
+            "plugins.repo.enable" | "plugins.repo.disable" => {
+                if let Some(plugin_id) = plugin_id {
+                    let enabled = action == "plugins.repo.enable";
+                    let verb = if enabled { "enable" } else { "disable" };
+                    let _ = self.cmd_tx.send(WorkerCommand::RepoSetEnabled {
+                        plugin_id: plugin_id.clone(),
+                        enabled,
+                    });
+                    self.notice = Some(Notice {
+                        text: format!("{verb} {plugin_id}"),
+                        tone: UiTone::Info,
+                    });
+                }
+            }
+            "plugins.repo.inspect"
+            | "plugins.repo.import"
+            | "plugins.repo.source.add"
+            | "plugins.repo.source.remove"
+            | "plugins.repo.remote.list"
+            | "plugins.repo.remote.install" => {
+                self.dispatch_repo_call(action, payload);
             }
             other => {
                 self.notice = Some(Notice {

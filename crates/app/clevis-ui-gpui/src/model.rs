@@ -210,6 +210,7 @@ pub fn category_label(category: &str) -> String {
         DEFAULT_SETTINGS_CATEGORY => crate::i18n::localize("Core"),
         crate::general::GENERAL_SETTINGS_CATEGORY => crate::i18n::localize("General"),
         crate::launch::LAUNCH_SETTINGS_CATEGORY => crate::i18n::localize("Launch Guides"),
+        crate::plugins_repo::PLUGINS_SETTINGS_CATEGORY => crate::i18n::localize("Plugins"),
         other => crate::i18n::localize(other),
     }
 }

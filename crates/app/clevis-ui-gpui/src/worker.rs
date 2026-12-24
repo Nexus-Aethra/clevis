@@ -1,5 +1,6 @@
 use crate::control::ControlClient;
 use crate::launch::{LaunchEntriesResponse, LaunchEntryView};
+use crate::plugins_repo::{RepoListView, RepoSourceView, RepoSourcesView, REPO_SERVICE};
 use clevis_rpc::{AuditEvent, AuditListResponse, ControlSnapshot};
 use clevis_ui::{ActionResponse, SyncResponse, UiSurface, UiTone};
 use serde_json::{json, Value};
@@ -34,6 +35,16 @@ pub enum WorkerCommand {
         accent: String,
         theme: String,
     },
+    RefreshRepo,
+    RepoCall {
+        label: String,
+        method: String,
+        payload: Value,
+    },
+    RepoSetEnabled {
+        plugin_id: String,
+        enabled: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -59,6 +70,17 @@ pub enum WorkerEvent {
         format: String,
         message: String,
         tone: UiTone,
+    },
+    PluginsRepo {
+        list: Option<RepoListView>,
+        sources: Option<Vec<RepoSourceView>>,
+        error: Option<String>,
+    },
+    RepoResult {
+        method: String,
+        payload: Value,
+        value: Option<Value>,
+        error: Option<String>,
     },
 }
 
@@ -144,6 +166,10 @@ fn run_worker(
     let mut last_admin_error: Option<String> = None;
     let mut last_launch: Option<Vec<LaunchEntryView>> = None;
     let mut last_launch_error: Option<String> = None;
+    let mut last_repo: Option<(RepoListView, Vec<RepoSourceView>)> = None;
+    let mut last_repo_error: Option<String> = None;
+    let mut next_repo_poll = Instant::now();
+    let mut repo_refresh = false;
     let mut last_remote: Vec<UiSurface> = Vec::new();
     let mut last_remote_error: Option<String> = None;
 
@@ -184,6 +210,75 @@ fn run_worker(
                             return;
                         }
                     }
+                }
+                WorkerCommand::RefreshRepo => {
+                    next_repo_poll = Instant::now();
+                    repo_refresh = true;
+                }
+                WorkerCommand::RepoCall {
+                    label,
+                    method,
+                    payload,
+                } => {
+                    let value = client.control_json(
+                        "call",
+                        &json!({
+                            "service": REPO_SERVICE,
+                            "method": method,
+                            "payload": payload.to_string(),
+                        }),
+                    );
+                    let (value, error) = match value {
+                        Ok(outer) => {
+                            let inner = outer
+                                .get("payload")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string();
+                            match serde_json::from_str::<Value>(&inner) {
+                                Ok(value) => (Some(value), None),
+                                Err(error) => {
+                                    (None, Some(format!("decode {label} response: {error}")))
+                                }
+                            }
+                        }
+                        Err(error) => (None, Some(shorten(format!("{label}: {error}"), 400))),
+                    };
+                    if !send(
+                        &event_tx,
+                        WorkerEvent::RepoResult {
+                            method,
+                            payload,
+                            value,
+                            error,
+                        },
+                    ) {
+                        return;
+                    }
+                    next_repo_poll = Instant::now();
+                    repo_refresh = true;
+                }
+                WorkerCommand::RepoSetEnabled { plugin_id, enabled } => {
+                    let method = if enabled {
+                        "plugin.enable"
+                    } else {
+                        "plugin.disable"
+                    };
+                    let verb = if enabled { "enable" } else { "disable" };
+                    let (text, tone) =
+                        match client.control_json(method, &json!({"plugin_id": plugin_id})) {
+                            Ok(_) => (format!("{verb} {plugin_id}: ok"), UiTone::Success),
+                            Err(error) => (
+                                shorten(format!("{verb} {plugin_id}: {error}"), 240),
+                                UiTone::Danger,
+                            ),
+                        };
+                    if !notice(&event_tx, text, tone) {
+                        return;
+                    }
+                    next_admin_poll = Instant::now();
+                    next_repo_poll = Instant::now();
+                    repo_refresh = true;
                 }
                 WorkerCommand::PackageLaunch { id, format } => {
                     let payload = json!({"id": id, "formats": [format]});
@@ -397,6 +492,52 @@ fn run_worker(
             }
         }
 
+        let now = Instant::now();
+        if now >= next_repo_poll || repo_refresh {
+            repo_refresh = false;
+            let list_result = repo_call(&client, "list", &json!({})).and_then(|value| {
+                serde_json::from_value::<RepoListView>(value)
+                    .map_err(|error| format!("decode plugins-repo list: {error}"))
+            });
+            let sources_result = repo_call(&client, "sources_list", &json!({})).and_then(|value| {
+                serde_json::from_value::<RepoSourcesView>(value)
+                    .map_err(|error| format!("decode plugins-repo sources: {error}"))
+            });
+            let error = list_result
+                .as_ref()
+                .err()
+                .cloned()
+                .or_else(|| sources_result.as_ref().err().cloned())
+                .map(|error| shorten(error, 300));
+            let changed = match (&list_result, &sources_result) {
+                (Ok(list), Ok(sources)) => last_repo
+                    .as_ref()
+                    .map(|(previous_list, previous_sources)| {
+                        previous_list != list || previous_sources != &sources.sources
+                    })
+                    .unwrap_or(true),
+                _ => false,
+            };
+            if let (Ok(list), Ok(sources)) = (&list_result, &sources_result) {
+                last_repo = Some((list.clone(), sources.sources.clone()));
+            }
+            let error_changed = last_repo_error != error;
+            last_repo_error = error.clone();
+            if (changed || error_changed)
+                && !send(
+                    &event_tx,
+                    WorkerEvent::PluginsRepo {
+                        list: list_result.ok(),
+                        sources: sources_result.ok().map(|view| view.sources),
+                        error,
+                    },
+                )
+            {
+                return;
+            }
+            next_repo_poll = Instant::now() + Duration::from_millis(1500);
+        }
+
         thread::sleep(Duration::from_millis(30));
     }
 }
@@ -409,6 +550,25 @@ fn fetch_admin(client: &ControlClient) -> Result<(ControlSnapshot, Vec<AuditEven
     let audit: AuditListResponse =
         serde_json::from_value(audit).map_err(|error| format!("decode audit: {error}"))?;
     Ok((snapshot, audit.events))
+}
+
+/// Calls the /common/plugins-repo plugin through the host control plane and
+/// unwraps its JSON payload from the outer control response.
+fn repo_call(client: &ControlClient, method: &str, payload: &Value) -> Result<Value, String> {
+    let outer = client.control_json(
+        "call",
+        &json!({
+            "service": REPO_SERVICE,
+            "method": method,
+            "payload": payload.to_string(),
+        }),
+    )?;
+    let inner = outer
+        .get("payload")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    serde_json::from_str::<Value>(inner)
+        .map_err(|error| format!("decode plugins-repo {method}: {error}"))
 }
 
 fn fetch_launch(client: &ControlClient) -> Result<Vec<LaunchEntryView>, String> {
