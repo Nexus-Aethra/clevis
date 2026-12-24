@@ -238,6 +238,9 @@ pub enum UiChrome {
     #[default]
     Default,
     Plain,
+    /// Plain surface that also asks the renderer to lay the home canvas out
+    /// full-bleed (no outer canvas padding or slot gaps) for this application.
+    Bleed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -686,6 +689,20 @@ pub enum UiNode {
         #[serde(default)]
         children: Vec<UiNode>,
     },
+    /// Flat, chrome-free vertical layout pane for full-bleed columns.
+    Pane {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding_bottom: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gap: Option<u8>,
+        #[serde(default)]
+        grow: bool,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
 }
 
 impl UiNode {
@@ -720,7 +737,8 @@ impl UiNode {
             | Self::ToolCallCard { id, .. }
             | Self::EmptyState { id, .. }
             | Self::Spinner { id, .. }
-            | Self::Composer { id, .. } => id,
+            | Self::Composer { id, .. }
+            | Self::Pane { id, .. } => id,
         }
     }
 
@@ -734,7 +752,8 @@ impl UiNode {
             | Self::Scroll { children, .. }
             | Self::Toolbar { children, .. }
             | Self::Card { children, .. }
-            | Self::Composer { children, .. } => children,
+            | Self::Composer { children, .. }
+            | Self::Pane { children, .. } => children,
             _ => &[],
         }
     }

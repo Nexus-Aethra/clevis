@@ -1793,3 +1793,89 @@ fn design_system_nodes_validate_round_trip_and_reject_invalid_values() {
     let error = validate_contribution(&duplicates).unwrap_err();
     assert!(error.contains("duplicate tab id"), "{error}");
 }
+
+#[test]
+fn full_bleed_pane_nodes_validate_round_trip_and_reject_invalid_values() {
+    let mut doc = contribution(
+        UiSlot::Left,
+        vec![UiNode::Pane {
+            id: "pane".into(),
+            padding: Some(20),
+            padding_bottom: Some(64),
+            gap: Some(2),
+            grow: true,
+            children: vec![UiNode::Text {
+                id: "pane.text".into(),
+                text: "bleed".into(),
+                style: UiTextStyle::Small,
+            }],
+        }],
+    );
+    doc.chrome = Some(UiChrome::Bleed);
+    validate_contribution(&doc).unwrap();
+    let encoded = serde_json::to_value(&doc).unwrap();
+    assert_eq!(encoded["chrome"], json!("bleed"));
+    assert_eq!(encoded["root"]["children"][0]["type"], json!("pane"));
+    assert_eq!(encoded["root"]["children"][0]["padding_bottom"], json!(64));
+    assert_eq!(encoded["root"]["children"][0]["grow"], json!(true));
+    let decoded: UiContribution = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, doc);
+
+    let minimal: UiNode = serde_json::from_value(json!({
+        "type": "pane",
+        "id": "bare"
+    }))
+    .unwrap();
+    assert_eq!(
+        minimal,
+        UiNode::Pane {
+            id: "bare".into(),
+            padding: None,
+            padding_bottom: None,
+            gap: None,
+            grow: false,
+            children: vec![],
+        }
+    );
+
+    for (node, needle) in [
+        (
+            UiNode::Pane {
+                id: "pane".into(),
+                padding: Some(65),
+                padding_bottom: None,
+                gap: None,
+                grow: false,
+                children: vec![],
+            },
+            "pane padding",
+        ),
+        (
+            UiNode::Pane {
+                id: "pane".into(),
+                padding: None,
+                padding_bottom: Some(241),
+                gap: None,
+                grow: false,
+                children: vec![],
+            },
+            "pane padding_bottom",
+        ),
+        (
+            UiNode::Pane {
+                id: "pane".into(),
+                padding: None,
+                padding_bottom: None,
+                gap: Some(13),
+                grow: false,
+                children: vec![],
+            },
+            "pane gap",
+        ),
+    ] {
+        let mut invalid = doc.clone();
+        invalid.root = node;
+        let error = validate_contribution(&invalid).unwrap_err();
+        assert!(error.contains(needle), "{error}");
+    }
+}

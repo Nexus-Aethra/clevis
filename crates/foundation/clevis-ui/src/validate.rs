@@ -869,6 +869,32 @@ fn validate_node(
                 validate_node(child, depth + 1, in_overlay, stats)?;
             }
         }
+        UiNode::Pane {
+            padding,
+            padding_bottom,
+            gap,
+            children,
+            ..
+        } => {
+            if let Some(padding) = padding {
+                if *padding > 64 {
+                    return Err("pane padding must be 0..=64".into());
+                }
+            }
+            if let Some(padding_bottom) = padding_bottom {
+                if *padding_bottom > 240 {
+                    return Err("pane padding_bottom must be 0..=240".into());
+                }
+            }
+            if let Some(gap) = gap {
+                if *gap > 12 {
+                    return Err("pane gap must be 0..=12".into());
+                }
+            }
+            for child in children {
+                validate_node(child, depth + 1, in_overlay, stats)?;
+            }
+        }
     }
     Ok(())
 }

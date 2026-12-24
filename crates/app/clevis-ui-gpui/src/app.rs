@@ -1502,7 +1502,10 @@ fn render_surface(
     match origin {
         ActionOrigin::Local => content,
         ActionOrigin::Remote { owner, .. } => {
-            if surface.contribution.chrome == Some(UiChrome::Plain) {
+            if matches!(
+                surface.contribution.chrome,
+                Some(UiChrome::Plain) | Some(UiChrome::Bleed)
+            ) {
                 if constrain_remote {
                     return div()
                         .flex()
@@ -1590,17 +1593,28 @@ fn render_slot_column(
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
+    full_bleed: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
     let mut el = div()
         .id(id)
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(px(if full_bleed { 0. } else { 12. }))
         .h_full()
         .min_h(px(0.))
-        .min_w(px(0.))
-        .overflow_y_scroll();
+        .min_w(px(0.));
+    // A full-bleed column is an app shell: it must hand the viewport height to
+    // the contributed root so inner scroll regions can grow. Scrolling here
+    // would give children an intrinsic height and break bottom-pinned nodes.
+    el = if full_bleed {
+        el.overflow_hidden()
+    } else {
+        el.overflow_y_scroll()
+    };
+    if full_bleed && id == "clevis-ui-slot-left" {
+        el = el.border_r_1().border_color(theme.divider());
+    }
     el = match width {
         Some(width) => el.w(width).flex_shrink_0(),
         None => el.flex_1().min_w(px(0.)).min_h(px(0.)),
@@ -1648,6 +1662,7 @@ fn render_slot_layout(
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
+    full_bleed: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
     let mut by_slot: BTreeMap<u8, Vec<(UiSurface, ActionOrigin)>> = BTreeMap::new();
@@ -1682,7 +1697,7 @@ fn render_slot_layout(
     let mut layout = div()
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(px(if full_bleed { 0. } else { 12. }))
         .w_full()
         .flex_1()
         .min_h(px(0.))
@@ -1701,7 +1716,7 @@ fn render_slot_layout(
     let mut middle = div()
         .flex()
         .flex_row()
-        .gap(px(12.))
+        .gap(px(if full_bleed { 0. } else { 12. }))
         .flex_1()
         .min_h(px(0.))
         .min_w(px(0.))
@@ -1715,6 +1730,7 @@ fn render_slot_layout(
             theme,
             graph_view,
             constrain_remote,
+            full_bleed,
             cx,
         ));
     }
@@ -1727,6 +1743,7 @@ fn render_slot_layout(
             theme,
             graph_view,
             constrain_remote,
+            full_bleed,
             cx,
         ));
     } else if !left.is_empty() && !right.is_empty() {
@@ -1741,6 +1758,7 @@ fn render_slot_layout(
             theme,
             graph_view,
             constrain_remote,
+            full_bleed,
             cx,
         ));
     }
@@ -2121,9 +2139,6 @@ impl Render for ClevisUi {
             .min_h(px(0.))
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .p(px(16.))
-            .pb(px(72.))
             .font_stack(UI_FONT)
             .track_focus(&self.input_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -2163,8 +2178,9 @@ impl Render for ClevisUi {
             let category_content = if entries.is_empty() {
                 render_settings_empty(theme)
             } else {
-                render_slot_layout(entries, &*self, theme, graph_view, true, cx)
+                render_slot_layout(entries, &*self, theme, graph_view, true, false, cx)
             };
+            content = content.gap(px(12.)).p(px(16.)).pb(px(72.));
             let shell = render_settings_shell(
                 &categories,
                 &active,
@@ -2205,9 +2221,15 @@ impl Render for ClevisUi {
                     })
                 })
                 .collect();
+            let full_bleed = entries
+                .iter()
+                .any(|(surface, _)| surface.contribution.chrome == Some(UiChrome::Bleed));
+            if !full_bleed {
+                content = content.gap(px(12.)).p(px(16.)).pb(px(72.));
+            }
             self.auto_focus_visible_input(&entries, window, cx);
             content = content.child(render_slot_layout(
-                entries, &*self, theme, graph_view, false, cx,
+                entries, &*self, theme, graph_view, false, full_bleed, cx,
             ));
         }
         if let Ok(mut state) = self.interaction.lock() {

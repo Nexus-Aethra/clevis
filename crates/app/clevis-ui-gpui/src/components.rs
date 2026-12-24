@@ -1177,6 +1177,35 @@ pub(crate) fn render(
             }
             Some(shell.into_any_element())
         }
+        UiNode::Pane {
+            id,
+            padding,
+            padding_bottom,
+            gap,
+            grow,
+            children,
+        } => {
+            let _ = id;
+            let mut el = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w(px(0.))
+                .gap(px(gap.unwrap_or(2) as f32 * 4.0))
+                .p(px(padding.unwrap_or(0) as f32));
+            if let Some(padding_bottom) = padding_bottom {
+                el = el.pb(px(*padding_bottom as f32));
+            }
+            if *grow {
+                el = el.flex_1().min_h(px(0.));
+            }
+            for child in children {
+                el = el.child(crate::render::render_node(
+                    child, origin, ui, theme, graph_view, cx,
+                ));
+            }
+            Some(el.into_any_element())
+        }
         _ => None,
     }
 }

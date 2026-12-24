@@ -6,8 +6,8 @@ use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 use clevis_ui::{
     svg_data_uri, ActionCallbackRequest, ActionCallbackResponse, PublishRequest, UiAnchor,
-    UiAnimation, UiChrome, UiContribution, UiEasing, UiImageFit, UiMotion, UiNode, UiSlot,
-    UiTextStyle, UiTone, UI_PROTOCOL_VERSION,
+    UiAnimation, UiChrome, UiContribution, UiEasing, UiImageFit, UiMotion, UiNode, UiScrollAxis,
+    UiSlot, UiTextStyle, UiTone, UI_PROTOCOL_VERSION,
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
