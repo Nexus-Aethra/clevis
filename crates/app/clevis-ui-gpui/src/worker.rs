@@ -265,14 +265,35 @@ fn run_worker(
                         "plugin.disable"
                     };
                     let verb = if enabled { "enable" } else { "disable" };
-                    let (text, tone) =
-                        match client.control_json(method, &json!({"plugin_id": plugin_id})) {
-                            Ok(_) => (format!("{verb} {plugin_id}: ok"), UiTone::Success),
-                            Err(error) => (
-                                shorten(format!("{verb} {plugin_id}: {error}"), 240),
-                                UiTone::Danger,
+                    let applied = client.control_json(method, &json!({"plugin_id": plugin_id}));
+                    let mut recorded = false;
+                    if applied.is_ok() {
+                        // Mirror the intent into the repository metadata so the
+                        // inventory keeps its own record of the desired state.
+                        recorded = repo_call(
+                            &client,
+                            "set_enabled",
+                            &json!({"plugin_id": plugin_id, "enabled": enabled}),
+                        )
+                        .is_ok();
+                    }
+                    let (text, tone) = match applied {
+                        Ok(_) => (
+                            format!(
+                                "{verb} {plugin_id}: ok{}",
+                                if recorded {
+                                    " (repository intent recorded)"
+                                } else {
+                                    ""
+                                }
                             ),
-                        };
+                            UiTone::Success,
+                        ),
+                        Err(error) => (
+                            shorten(format!("{verb} {plugin_id}: {error}"), 240),
+                            UiTone::Danger,
+                        ),
+                    };
                     if !notice(&event_tx, text, tone) {
                         return;
                     }
