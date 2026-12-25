@@ -115,6 +115,10 @@ pub struct ClevisUi {
     suppress_actions_until: Option<Instant>,
     dismiss_targets: Vec<DismissTarget>,
     last_viewport: (f32, f32),
+    spinner_epoch: Instant,
+    spinner_visible: bool,
+    spinner_running: bool,
+    spinner_task: Option<Task<()>>,
     _poll_task: Task<()>,
 }
 
@@ -316,6 +320,10 @@ impl ClevisUi {
             suppress_actions_until: None,
             dismiss_targets: Vec::new(),
             last_viewport: (1640.0, 920.0),
+            spinner_epoch: Instant::now(),
+            spinner_visible: false,
+            spinner_running: false,
+            spinner_task: None,
             _poll_task: poll_task,
         };
         ui.sync_interaction_elements();
@@ -343,6 +351,46 @@ impl ClevisUi {
         }
         cache.insert(key, image.clone());
         Some(image)
+    }
+
+    /// Current spinner rotation phase derived from wall-clock time. The
+    /// spinner animation ticker repaints while a spinner is visible so the
+    /// ticks rotate at ~30 fps; reduce_motion pins the phase to a static frame.
+    pub(crate) fn spinner_phase(&self) -> f32 {
+        let elapsed_ms = self.spinner_epoch.elapsed().as_secs_f32() * 1000.0;
+        let turns = elapsed_ms / crate::components::SPINNER_DURATION_MS as f32;
+        turns - turns.floor()
+    }
+
+    fn sync_spinner_animation(&mut self, cx: &mut Context<Self>, visible: bool) {
+        let reduce_motion = cx.reduce_motion();
+        let active = visible && !reduce_motion;
+        self.spinner_visible = visible;
+        if active && !self.spinner_running {
+            self.spinner_running = true;
+            self.spinner_task = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(crate::components::SPINNER_FRAME_MS))
+                    .await;
+                let keep = this
+                    .update(cx, |ui, cx| {
+                        if !ui.spinner_visible || cx.reduce_motion() {
+                            ui.spinner_running = false;
+                            false
+                        } else {
+                            cx.notify();
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }));
+        } else if !active && self.spinner_running {
+            self.spinner_running = false;
+            self.spinner_task = None;
+        }
     }
 
     pub fn observe_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1544,6 +1592,10 @@ fn element_origin(element: &UiInteractiveElement) -> ActionOrigin {
     }
 }
 
+fn node_has_spinner(node: &UiNode) -> bool {
+    matches!(node, UiNode::Spinner { .. }) || node.children().iter().any(node_has_spinner)
+}
+
 fn sort_remote_surfaces(surfaces: &mut Vec<&UiSurface>) {
     surfaces.sort_by(|left, right| {
         left.contribution
@@ -2144,6 +2196,11 @@ impl Render for ClevisUi {
         } else {
             Vec::new()
         };
+        let has_spinner = local
+            .iter()
+            .chain(self.remote_surfaces.iter())
+            .any(|surface| node_has_spinner(&surface.contribution.root));
+        self.sync_spinner_animation(cx, has_spinner);
         let mut root = div()
             .relative()
             .size_full()

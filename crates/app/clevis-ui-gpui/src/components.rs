@@ -12,12 +12,12 @@ use clevis_ui::tokens::{radius, spacing, typography};
 use clevis_ui::{UiButtonShape, UiElevation, UiIcon, UiNode, UiTone, UiToolStatus};
 use gpui::prelude::*;
 use gpui::{
-    div, img, point, px, Animation, AnimationExt, AnyElement, Context, FontWeight, ObjectFit,
-    PathBuilder, Rgba, SharedString, Stateful, Styled, Window,
+    div, img, point, px, AnyElement, Context, FontWeight, ObjectFit, PathBuilder, Rgba,
+    SharedString, Stateful, Styled, Window,
 };
-use std::time::Duration;
 
-const SPINNER_DURATION_MS: u64 = 900;
+pub(crate) const SPINNER_DURATION_MS: u64 = 900;
+pub(crate) const SPINNER_FRAME_MS: u64 = 33;
 const SPINNER_TICKS: usize = 12;
 
 fn spinner_tick_angle(tick: usize, phase: f32) -> f32 {
@@ -1150,33 +1150,24 @@ pub(crate) fn render(
             }
             Some(state.into_any_element())
         }
-        UiNode::Spinner { id, size } => {
+        UiNode::Spinner { id: _, size } => {
             let dimension = size.unwrap_or(16).clamp(8, 96) as f32;
             let accent = theme.accent();
-            let animation_id =
-                SharedString::from(format!("ui-spinner:{}:{id}", origin_key(origin)));
-            let animated = div()
-                .w(px(dimension))
-                .h(px(dimension))
-                .flex_none()
-                .with_animation(
-                    animation_id,
-                    Animation::new(Duration::from_millis(SPINNER_DURATION_MS)).repeat(),
-                    move |el, delta| {
-                        let phase = delta * std::f32::consts::TAU;
-                        el.child(
-                            gpui::canvas(
-                                |_, _, _| {},
-                                move |bounds, _, window, _cx| {
-                                    paint_spinner(window, &bounds, dimension, accent, phase);
-                                },
-                            )
-                            .w(px(dimension))
-                            .h(px(dimension)),
-                        )
-                    },
-                );
-            Some(animated.into_any_element())
+            let phase = if cx.reduce_motion() {
+                0.0
+            } else {
+                ui.spinner_phase()
+            };
+            let canvas = gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _cx| {
+                    paint_spinner(window, &bounds, dimension, accent, phase);
+                },
+            )
+            .w(px(dimension))
+            .h(px(dimension))
+            .flex_none();
+            Some(canvas.into_any_element())
         }
         UiNode::Select {
             id,
