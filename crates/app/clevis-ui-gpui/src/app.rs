@@ -106,8 +106,10 @@ pub struct ClevisUi {
     pub(crate) input_focus: gpui::FocusHandle,
     pub(crate) input_states: BTreeMap<String, crate::input::TextInputState>,
     pub(crate) focused_input: Option<crate::input::FocusedInput>,
-    /// Expanded collapsible reasoning blocks keyed by element key.
-    markdown_reasoning_open: BTreeSet<String>,
+    /// Collapsed collapsible reasoning blocks keyed by element key. Real
+    /// reasoning is expanded by default so thinking content is visible; the
+    /// header toggles individual blocks closed or open.
+    markdown_reasoning_closed: BTreeSet<String>,
     media_cache: RefCell<BTreeMap<u64, Arc<gpui::Image>>>,
     overlay_states: BTreeMap<String, OverlayTween>,
     overlay_manual_positions: BTreeMap<String, (f32, f32)>,
@@ -312,7 +314,7 @@ impl ClevisUi {
             input_focus,
             input_states: BTreeMap::new(),
             focused_input: None,
-            markdown_reasoning_open: BTreeSet::new(),
+            markdown_reasoning_closed: BTreeSet::new(),
             media_cache: RefCell::new(BTreeMap::new()),
             overlay_states: BTreeMap::new(),
             overlay_manual_positions: BTreeMap::new(),
@@ -1240,12 +1242,12 @@ impl ClevisUi {
 
     /// Whether a collapsible Markdown reasoning block is expanded.
     pub(crate) fn markdown_reasoning_open(&self, key: &str) -> bool {
-        self.markdown_reasoning_open.contains(key)
+        !self.markdown_reasoning_closed.contains(key)
     }
 
     pub(crate) fn toggle_markdown_reasoning(&mut self, key: &str) {
-        if !self.markdown_reasoning_open.remove(key) {
-            self.markdown_reasoning_open.insert(key.to_string());
+        if !self.markdown_reasoning_closed.remove(key) {
+            self.markdown_reasoning_closed.insert(key.to_string());
         }
     }
 

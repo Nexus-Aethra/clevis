@@ -430,7 +430,10 @@ fn run_worker(
                             return;
                         }
                     }
-                    next_remote_poll = Instant::now() + Duration::from_millis(150);
+                    // Poll fast enough that live streaming surface updates
+                    // reach the window in several visible frames per second
+                    // without flooding the control socket (~12 Hz when idle).
+                    next_remote_poll = Instant::now() + Duration::from_millis(80);
                 }
                 Err(error) => {
                     let error = shorten(error, 300);
