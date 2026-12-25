@@ -1,0 +1,11 @@
+[package]
+name = "clevis-plugin-p4-upgrade-fixture"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clevis-plugin-sdk = { path = "../clevis-plugin-sdk" }
+clevis-rpc = { path = "../../foundation/clevis-rpc" }

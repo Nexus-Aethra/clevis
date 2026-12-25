@@ -113,6 +113,7 @@ struct LegacyFixturePlugin {
 
 const REAL_PLUGIN_REL_DIRS: &[&str] = &[
     "plugins/common/storage",
+    "plugins/common/storage-data",
     "plugins/common/registry",
     "plugins/common/clevis-gateway",
     "plugins/sys/cli-control",
@@ -178,7 +179,7 @@ fn build_real_legacy_fixture(root: &Path) -> Vec<LegacyFixturePlugin> {
             artifact_bytes,
         });
     }
-    assert_eq!(plugins.len(), 12);
+    assert_eq!(plugins.len(), 13);
     plugins
 }
 
@@ -233,7 +234,7 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
 
     let outcome = repo.import_legacy(&legacy_root, None).unwrap();
     assert_eq!(outcome.revision, 1);
-    assert_eq!(outcome.entries.len(), 12);
+    assert_eq!(outcome.entries.len(), 13);
     assert_eq!(only_entry_in_dir(&config_root), "clevis.conf");
     // Only kernel/repo exists inside the data root for P1 (no config-shaped dirs).
     assert_eq!(only_entry_in_dir(&data_dir), "kernel");
@@ -250,7 +251,7 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
     assert_eq!(revision_json["format_version"], 1);
     assert_eq!(revision_json["revision"], 1);
     assert_eq!(revision_json["parent"], 0);
-    assert_eq!(revision_json["entries"].as_array().unwrap().len(), 12);
+    assert_eq!(revision_json["entries"].as_array().unwrap().len(), 13);
     let format_json: Value =
         serde_json::from_slice(&fs::read(repo_root.join(".clevis-repo/format.json")).unwrap())
             .unwrap();
@@ -259,6 +260,7 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
 
     let system_ids = [
         "storage",
+        "storage-data",
         "registry",
         "clevis-gateway",
         "cli-control",
@@ -270,7 +272,7 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
         .cloned()
         .map(|entry| (entry.plugin_id.clone(), entry))
         .collect();
-    assert_eq!(entries.len(), 12);
+    assert_eq!(entries.len(), 13);
     for fixture in &fixtures {
         let entry = entries.get(&fixture.id).unwrap_or_else(|| {
             panic!("missing imported entry for {}", fixture.id);
@@ -282,22 +284,42 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
             TrustClass::Ordinary
         };
         assert_eq!(entry.trust_class, expected_trust, "id {}", fixture.id);
+        let expected_layer = match fixture.id.as_str() {
+            "nexusdb" | "storage-data" => Layer::KernelPublic,
+            "cli-control" => Layer::KernelInternal,
+            _ => Layer::VKernel,
+        };
+        assert_eq!(entry.layer, expected_layer, "layer for {}", fixture.id);
+        let host_platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let expected_platform = if expected_layer == Layer::VKernel {
+            "any".to_string()
+        } else {
+            host_platform
+        };
         assert_eq!(
-            entry.layer,
-            Layer::VKernel,
-            "legacy default layer for {}",
+            entry.platform, expected_platform,
+            "platform for {}",
             fixture.id
         );
-        assert_eq!(
-            entry.platform, "any",
-            "legacy default platform for {}",
-            fixture.id
-        );
-        assert_eq!(entry.api_min, 1);
-        assert_eq!(entry.api_max, 9);
-        assert_eq!(entry.capabilities, CAP_SYNC);
+        match expected_layer {
+            Layer::KernelPublic => {
+                assert_eq!(entry.api_min, 10);
+                assert_eq!(entry.api_max, 10);
+                assert_eq!(entry.capabilities, CAP_SYNC | (1 << 5));
+            }
+            Layer::KernelInternal | Layer::VKernel => {
+                assert_eq!(entry.api_min, 1);
+                assert_eq!(entry.api_max, 9);
+                assert_eq!(entry.capabilities, CAP_SYNC);
+            }
+        }
         assert_eq!(entry.source, EntrySource::Builtin);
-        assert!(entry.requires.is_empty());
+        if fixture.id == "storage" {
+            let rendered: Vec<String> = entry.requires.iter().map(|req| req.to_string()).collect();
+            assert_eq!(rendered, vec!["kernel:storage-data@1".to_string()]);
+        } else {
+            assert!(entry.requires.is_empty(), "requires for {}", fixture.id);
+        }
         assert_eq!(entry.manifest_sha256, sha256_hex(&fixture.manifest_bytes));
         assert_eq!(entry.artifact_sha256, sha256_hex(&fixture.artifact_bytes));
         let manifest = Manifest::parse(&String::from_utf8(fixture.manifest_bytes.clone()).unwrap())
@@ -352,12 +374,12 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
     }
     let list = repo.list_entries(None).unwrap();
     assert_eq!(list.revision, 1);
-    assert_eq!(list.entries.len(), 12);
+    assert_eq!(list.entries.len(), 13);
     let status = repo.status().unwrap();
     assert_eq!(status.head_revision, 1);
-    assert_eq!(status.current_entries, 12);
+    assert_eq!(status.current_entries, 13);
     assert_eq!(status.revisions_stored, vec![0, 1]);
-    assert_eq!(status.packages_on_disk, 12);
+    assert_eq!(status.packages_on_disk, 13);
     assert!(status.missing_head_packages.is_empty());
     // Config root remains untouched after all operations.
     assert_eq!(only_entry_in_dir(&config_root), "clevis.conf");

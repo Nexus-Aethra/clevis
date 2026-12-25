@@ -6,6 +6,7 @@
 //! routes/mounts/permissions/plugin pools, while data access is resolved by
 //! this kernel from its own call context and mapping registry.
 
+pub(crate) mod admin;
 pub(crate) mod audit;
 pub(crate) mod catalog;
 pub mod context;
@@ -14,7 +15,10 @@ mod data;
 pub(crate) mod fsutil;
 pub(crate) mod mapping;
 pub(crate) mod meta;
+pub(crate) mod schema;
+pub(crate) mod services;
 pub(crate) mod store;
+pub(crate) mod tx;
 
 use clevis_kernel_api::VKernelId;
 use clevis_trust::{TrustMode, TrustStore};
@@ -28,8 +32,10 @@ use crate::library_cache::LibraryCache;
 use crate::test_harness::VKernelClient;
 use crate::CoreError;
 
+pub use admin::{BackupBlobFile, DataGcPlan, DataGcSummary, VKernelBackup};
 pub use audit::{read_audit_entries, AuditEntry};
 pub use context::{CallOrigin, KernelCallContext};
+pub use services::KernelServiceStatus;
 pub use store::StoreStat as KernelStoreStats;
 
 use catalog::PluginCatalog;
@@ -167,6 +173,10 @@ pub struct KernelCore {
     pub(crate) catalog: RwLock<PluginCatalog>,
     pub(crate) trust_policy: TrustMode,
     pub(crate) trust_store: TrustStore,
+    pub(crate) services: Mutex<services::KernelServices>,
+    pub(crate) active_txs: Mutex<HashMap<tx::TxKey, tx::ActiveTxBinding>>,
+    pub(crate) migrations: Mutex<schema::MigrationRegistry>,
+    pub(crate) degraded: Mutex<BTreeMap<String, String>>,
     pub(crate) _data_lock: clevis_repo::profile::DataDirLock,
     next_request_id: AtomicU64,
 }
@@ -236,6 +246,7 @@ pub struct Kernel {
     pub(crate) core: Arc<KernelCore>,
     pub(crate) lifecycle_lock: Mutex<()>,
     pub(crate) runtimes: Mutex<HashMap<String, Arc<crate::vkernel::runtime::VKernelRuntime>>>,
+    pub(crate) service_runtimes: Mutex<Vec<Arc<crate::runtime::Runtime>>>,
     pub(crate) sessions: Mutex<HashMap<String, String>>,
     pub(crate) live_states: Mutex<HashMap<String, VKernelLiveState>>,
 }
@@ -460,16 +471,23 @@ impl Kernel {
             catalog: RwLock::new(catalog),
             trust_policy,
             trust_store,
+            services: Mutex::new(services::KernelServices::default()),
+            active_txs: Mutex::new(HashMap::new()),
+            migrations: Mutex::new(schema::MigrationRegistry::default()),
+            degraded: Mutex::new(BTreeMap::new()),
             _data_lock: lock,
             next_request_id: AtomicU64::new(1),
         });
-        Ok(Arc::new(Self {
+        let kernel = Arc::new(Self {
             core,
             lifecycle_lock: Mutex::new(()),
             runtimes: Mutex::new(HashMap::new()),
+            service_runtimes: Mutex::new(Vec::new()),
             sessions: Mutex::new(HashMap::new()),
             live_states: Mutex::new(HashMap::new()),
-        }))
+        });
+        kernel.initialize_kernel_services()?;
+        Ok(kernel)
     }
 
     pub fn profile(&self) -> &clevis_repo::profile::Profile {
@@ -640,6 +658,47 @@ impl Kernel {
 
     pub fn audit_entries(&self) -> Result<Vec<AuditEntry>, CoreError> {
         read_audit_entries(&self.core.profile.audit_file())
+    }
+
+    /// Admin/test registration of a logical schema migration hook. Hooks run
+    /// inside the store's atomic table migration; kernel-public or v-kernel
+    /// plugins cannot supply migration code through the data protocol.
+    pub fn register_schema_migration<F>(
+        &self,
+        namespace: &str,
+        table: &str,
+        from_version: u32,
+        to_version: u32,
+        hook: F,
+    ) -> Result<(), CoreError>
+    where
+        F: Fn(&[u8], &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> + Send + Sync + 'static,
+    {
+        let namespace = normalize_namespace(namespace);
+        if from_version == 0 || to_version <= from_version {
+            return Err(CoreError::kernel(
+                "DATA_VALIDATION",
+                "schema migration hook requires 1 <= from < to",
+            ));
+        }
+        self.core
+            .migrations
+            .lock()
+            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "migration lock poisoned"))?
+            .register(&namespace, table, from_version, to_version, Arc::new(hook));
+        Ok(())
+    }
+
+    pub fn kernel_services_status(&self) -> Result<Vec<KernelServiceStatus>, CoreError> {
+        self.core.service_statuses()
+    }
+
+    pub fn data_degraded_state(&self) -> Result<BTreeMap<String, String>, CoreError> {
+        self.core
+            .degraded
+            .lock()
+            .map(|degraded| degraded.clone())
+            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "degraded state lock poisoned"))
     }
 }
 

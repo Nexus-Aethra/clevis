@@ -133,6 +133,7 @@ fn write_package(parent: &Path, dir_name: &str, id: &str, version: &str, bytes: 
 
 const REAL_PLUGIN_REL_DIRS: &[&str] = &[
     "plugins/common/storage",
+    "plugins/common/storage-data",
     "plugins/common/registry",
     "plugins/common/clevis-gateway",
     "plugins/sys/cli-control",
@@ -185,7 +186,7 @@ fn build_real_legacy_fixture(root: &Path) {
         .unwrap();
         count += 1;
     }
-    assert_eq!(count, 12);
+    assert_eq!(count, 13);
 }
 
 #[test]
@@ -258,7 +259,7 @@ fn cli_repo_dual_root_flow_and_resolve_gc() {
         &config_root_str,
     ]));
     assert_eq!(imported["revision"], 1);
-    assert_eq!(imported["entries"].as_array().unwrap().len(), 12);
+    assert_eq!(imported["entries"].as_array().unwrap().len(), 13);
     assert!(repo_root
         .join(".clevis-repo/revisions/000001.json")
         .is_file());
@@ -270,7 +271,7 @@ fn cli_repo_dual_root_flow_and_resolve_gc() {
 
     let list = success_json(run(&["repo", "list", "--config-root", &config_root_str]));
     assert_eq!(list["revision"], 1);
-    assert_eq!(list["entries"].as_array().unwrap().len(), 12);
+    assert_eq!(list["entries"].as_array().unwrap().len(), 13);
     let empty_list = success_json(run(&[
         "repo",
         "list",
@@ -282,7 +283,7 @@ fn cli_repo_dual_root_flow_and_resolve_gc() {
     assert_eq!(empty_list["entries"].as_array().unwrap().len(), 0);
     let status = success_json(run(&["repo", "status", "--config-root", &config_root_str]));
     assert_eq!(status["head_revision"], 1);
-    assert_eq!(status["packages_on_disk"], 12);
+    assert_eq!(status["packages_on_disk"], 13);
     assert_eq!(status["missing_head_packages"].as_array().unwrap().len(), 0);
     let show_entry = success_json(run(&[
         "repo",
@@ -305,7 +306,7 @@ fn cli_repo_dual_root_flow_and_resolve_gc() {
         "--config-root",
         &config_root_str,
     ]));
-    assert_eq!(diff["added"].as_array().unwrap().len(), 12);
+    assert_eq!(diff["added"].as_array().unwrap().len(), 13);
     assert_eq!(diff["changed"].as_array().unwrap().len(), 0);
 
     // 4) publish + import-path produce new revisions with distinct sources.
@@ -383,7 +384,7 @@ fn cli_repo_dual_root_flow_and_resolve_gc() {
     assert_eq!(rolled["revision"], 4);
     assert_eq!(rolled["parent"], 3);
     assert_eq!(rolled["target_revision"], 1);
-    assert_eq!(rolled["entries"], 12);
+    assert_eq!(rolled["entries"], 13);
     assert_eq!(
         fs::read(repo_root.join(".clevis-repo/revisions/000001.json")).unwrap(),
         rev1_before

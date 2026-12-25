@@ -12,6 +12,8 @@ pub struct InvocationScope {
     pub vkernel: Option<VKernelId>,
     pub caller_id: String,
     pub call_id: Option<u64>,
+    /// Effective mount for delegated kernel-public service data calls.
+    pub mount: Option<String>,
 }
 
 impl InvocationScope {
@@ -20,11 +22,17 @@ impl InvocationScope {
             vkernel: None,
             caller_id: caller_id.into(),
             call_id: None,
+            mount: None,
         }
     }
 
     pub fn with_vkernel(mut self, vkernel: Option<VKernelId>) -> Self {
         self.vkernel = vkernel;
+        self
+    }
+
+    pub fn with_mount(mut self, mount: Option<String>) -> Self {
+        self.mount = mount;
         self
     }
 
@@ -75,11 +83,14 @@ pub fn current_invocation_vkernel() -> Option<VKernelId> {
 /// a new v-kernel explicitly should use [`enter_invocation_scope`] with an
 /// explicit scope (kernel service dispatch in P3).
 pub(crate) fn enter_invocation_caller(caller_id: &str) -> InvocationScopeGuard {
-    let vkernel = current_invocation_vkernel();
+    let scope = current_invocation_scope();
+    let vkernel = scope.as_ref().and_then(|scope| scope.vkernel.clone());
+    let mount = scope.and_then(|scope| scope.mount);
     enter_invocation_scope(InvocationScope {
         vkernel,
         caller_id: caller_id.to_string(),
         call_id: None,
+        mount,
     })
 }
 

@@ -883,6 +883,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-common-plugins-repo"
+version = "0.1.0"
+dependencies = [
+ "clevis-manifest",
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+ "clevis-trust",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clevis-common-registry"
 version = "0.2.0"
 dependencies = [
@@ -902,6 +914,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-common-storage-data"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "clevis-manifest",
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clevis-core"
 version = "0.1.0"
 dependencies = [
@@ -912,6 +936,7 @@ dependencies = [
  "clevis-manifest",
  "clevis-repo",
  "clevis-rpc",
+ "clevis-store",
  "clevis-trust",
  "libc",
  "libloading",
@@ -1000,6 +1025,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-plugin-p4-upgrade-fixture"
+version = "0.2.0"
+dependencies = [
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+]
+
+[[package]]
 name = "clevis-plugin-sdk"
 version = "0.1.0"
 dependencies = [
@@ -1050,10 +1083,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-store"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "crc32fast",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "clevis-system-nexusdb"
 version = "0.1.0"
 dependencies = [
  "NexusDB",
+ "bincode",
  "clevis-plugin-sdk",
  "clevis-rpc",
  "serde",

@@ -29,6 +29,53 @@ fn default_caller() -> String {
     "cli".into()
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KernelGcPayload {
+    #[serde(default)]
+    dry_run: Option<bool>,
+    #[serde(default)]
+    grace_ms: Option<u64>,
+    #[serde(default)]
+    retain: Option<u64>,
+    #[serde(default)]
+    repo: Option<bool>,
+    #[serde(default)]
+    data: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VKernelBackupRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    vkernel: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VKernelRestoreRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    vkernel: Option<String>,
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VKernelUpgradeRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    vkernel: Option<String>,
+    #[serde(default)]
+    revision: Option<u64>,
+    #[serde(default)]
+    plugins: Option<Vec<String>>,
+}
+
 fn parse_value(payload: &[u8]) -> Result<Value, CoreError> {
     if payload.iter().all(|byte| byte.is_ascii_whitespace()) {
         return Ok(Value::Object(Default::default()));
@@ -94,6 +141,18 @@ fn resolve_target(
             "VKERNEL_ID_INVALID",
             format!("current v-kernel id {current:?} is invalid: {error}"),
         )
+    })
+}
+
+fn clevis_core_summary(plan: &super::DataGcPlan) -> Value {
+    let summary = super::DataGcSummary::from(plan);
+    json!({
+        "dry_run": summary.dry_run,
+        "grace_ms": summary.grace_ms,
+        "removed_stores": summary.removed_stores,
+        "removed_blobs": summary.removed_blobs,
+        "skipped_grace_stores": summary.skipped_grace_stores,
+        "referenced_stores": summary.referenced_stores,
     })
 }
 
@@ -168,6 +227,72 @@ pub fn handle_control(
                 "base_revision": meta.base_revision,
                 "kernel_services": meta.kernel_services,
                 "current": kernel.current_vkernel(),
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.services" => {
+            let services = kernel.kernel_services_status()?;
+            let meta = kernel
+                .core
+                .meta
+                .lock()
+                .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel meta lock poisoned"))?;
+            serde_json::to_vec(&json!({
+                "format_version": meta.format_version,
+                "base_revision": meta.base_revision,
+                "services": services,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.gc" => {
+            let value = parse_value(payload)?;
+            let request: KernelGcPayload = if value
+                .as_object()
+                .map(|object| object.is_empty())
+                .unwrap_or(false)
+            {
+                KernelGcPayload::default()
+            } else {
+                serde_json::from_value(value).map_err(|error| {
+                    CoreError::kernel("BAD_REQUEST", format!("parse kernel.gc: {error}"))
+                })?
+            };
+            let dry_run = request.dry_run.unwrap_or(true);
+            let grace_ms = request.grace_ms.unwrap_or(0);
+            let retain = request
+                .retain
+                .unwrap_or(clevis_repo::DEFAULT_RETAIN_REVISIONS);
+            let run_repo = request.repo.unwrap_or(true);
+            let run_data = request.data.unwrap_or(true);
+            let repo_plan = if run_repo {
+                match kernel.gc_repo(dry_run, retain.max(1), grace_ms) {
+                    Ok(plan) => Some(
+                        serde_json::to_value(plan)
+                            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))?,
+                    ),
+                    Err(error) if error.kernel_code() == Some("KERNEL_REPO_NOT_INITIALIZED") => {
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            let data_plan = if run_data {
+                Some(kernel.gc_data(dry_run, grace_ms)?)
+            } else {
+                None
+            };
+            let data_summary = data_plan
+                .as_ref()
+                .map(clevis_core_summary)
+                .unwrap_or_else(|| json!({"dry_run": dry_run}));
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "dry_run": dry_run,
+                "grace_ms": grace_ms,
+                "repo": repo_plan,
+                "data": data_summary,
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }
@@ -377,6 +502,101 @@ pub fn handle_control(
                 "vkernel": id.as_str(),
                 "plugin_id": plugin_id,
                 "removed": removed,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.backup" => {
+            let value = parse_value(payload)?;
+            let request: VKernelBackupRequest = serde_json::from_value(value).map_err(|error| {
+                CoreError::kernel("BAD_REQUEST", format!("parse vkernel.backup: {error}"))
+            })?;
+            let raw = request
+                .id
+                .or(request.vkernel)
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "vkernel.backup requires id"))?;
+            let id = VKernelId::parse(&raw).map_err(|error| {
+                CoreError::kernel(
+                    "VKERNEL_ID_INVALID",
+                    format!("invalid v-kernel id {raw:?}: {error}"),
+                )
+            })?;
+            let backup = kernel.backup_vkernel(&id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "backup_path": backup.backup_path.to_string_lossy(),
+                "files": backup.files,
+                "bytes": backup.bytes,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.restore" => {
+            let value = parse_value(payload)?;
+            let request: VKernelRestoreRequest =
+                serde_json::from_value(value).map_err(|error| {
+                    CoreError::kernel("BAD_REQUEST", format!("parse vkernel.restore: {error}"))
+                })?;
+            let raw = request
+                .id
+                .or(request.vkernel)
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "vkernel.restore requires id"))?;
+            let id = VKernelId::parse(&raw).map_err(|error| {
+                CoreError::kernel(
+                    "VKERNEL_ID_INVALID",
+                    format!("invalid v-kernel id {raw:?}: {error}"),
+                )
+            })?;
+            kernel.restore_vkernel(&id, std::path::Path::new(&request.path))?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.upgrade" => {
+            let value = parse_value(payload)?;
+            let request: VKernelUpgradeRequest =
+                serde_json::from_value(value).map_err(|error| {
+                    CoreError::kernel("BAD_REQUEST", format!("parse vkernel.upgrade: {error}"))
+                })?;
+            let raw = request
+                .id
+                .or(request.vkernel)
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "vkernel.upgrade requires id"))?;
+            let id = VKernelId::parse(&raw).map_err(|error| {
+                CoreError::kernel(
+                    "VKERNEL_ID_INVALID",
+                    format!("invalid v-kernel id {raw:?}: {error}"),
+                )
+            })?;
+            let info = kernel.upgrade_vkernel(&id, request.revision, request.plugins)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "info": info,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.rollback" => {
+            let value = parse_value(payload)?;
+            let request: VKernelBackupRequest = serde_json::from_value(value).map_err(|error| {
+                CoreError::kernel("BAD_REQUEST", format!("parse vkernel.rollback: {error}"))
+            })?;
+            let raw = request
+                .id
+                .or(request.vkernel)
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "vkernel.rollback requires id"))?;
+            let id = VKernelId::parse(&raw).map_err(|error| {
+                CoreError::kernel(
+                    "VKERNEL_ID_INVALID",
+                    format!("invalid v-kernel id {raw:?}: {error}"),
+                )
+            })?;
+            let info = kernel.rollback_vkernel(&id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "info": info,
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }

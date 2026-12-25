@@ -28,7 +28,8 @@ pub use invocation::{
 };
 pub use kernel::context::{CallOrigin, KernelCallContext};
 pub use kernel::{
-    AuditEntry, BindingInfo, Kernel, KernelOptions, KernelStoreStats, VKernelHandle, VKernelSpec,
+    AuditEntry, BindingInfo, DataGcPlan, DataGcSummary, Kernel, KernelOptions, KernelServiceStatus,
+    KernelStoreStats, VKernelBackup, VKernelHandle, VKernelSpec,
 };
 pub use library_cache::{LibraryCache, LibraryCacheKey, LibraryEntry};
 pub use loader::{inspect_library, plugin_library_path, LibraryInfo};

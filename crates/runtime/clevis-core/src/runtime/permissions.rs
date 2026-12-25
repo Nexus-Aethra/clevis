@@ -52,6 +52,18 @@ impl Runtime {
         self
     }
 
+    /// Binds a kernel-layer runtime (kernel-public services) to the kernel
+    /// core without assigning a home v-kernel: data calls must get their
+    /// v-kernel from the active invocation scope.
+    pub(crate) fn with_kernel_public(
+        mut self,
+        kernel_core: Arc<crate::kernel::KernelCore>,
+    ) -> Self {
+        self.kernel_core = Some(kernel_core);
+        self.vkernel_id = None;
+        self
+    }
+
     pub(crate) fn kernel_core(&self) -> Option<&Arc<crate::kernel::KernelCore>> {
         self.kernel_core.as_ref()
     }

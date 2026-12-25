@@ -268,8 +268,8 @@ plugin_get() {
 }
 assert_eq "$(plugin_get alpha)" "plugin-alpha-row" "plugin HostApi v10 data callback alpha"
 assert_eq "$(plugin_get beta)" "plugin-beta-row" "plugin HostApi v10 data callback beta"
-expect_fail "kernel_service_call unsupported" vk call alpha /demo/legacy kernel_service_call --payload x
-assert_contains "$OUT" "NOT_SUPPORTED" "kernel-public service clear unsupported error"
+expect_fail "kernel_service_call unavailable without kernel-public artifact" vk call alpha /demo/legacy kernel_service_call --payload x
+assert_contains "$OUT" "UNAVAILABLE" "kernel-public service clear unavailable error"
 
 echo "== vkernel 5: forged identity rejected/ignored, audit real v-kernel =="
 FORGED_REQ="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["vkernel_id"]="beta"; d["store_uid"]="store-deadbeef"; d["physical_table"]="t_forged"; print(json.dumps(d))' '{"version":1,"request_id":9,"op":{"TableGet":{"namespace":null,"table":"items","key":[115,97,109,101,45,107,101,121]}}}')"

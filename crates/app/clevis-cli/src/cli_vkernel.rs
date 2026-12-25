@@ -16,6 +16,10 @@ commands:\n\
   switch <id> | current               switch/read current default v-kernel\n\
   config get|set|delete <id> <plugin_id> [--value TEXT|--file FILE|--hex HEX]\n\
   grant|revoke <id> <plugin_id> <service>\n\
+  backup <id> | restore <id> <BACKUP_PATH>\n\
+  upgrade <id> [--revision N] [--plugins a,b] | rollback <id>\n\
+  services                            kernel-public service registry status\n\
+  gc [--execute] [--grace-ms MS] [--retain N] [--data-only|--repo-only]\n\
   call <id> <service> <method> [--payload TEXT|--hex HEX] [--as CALLER]\n\
   data <id> --request JSON | --request-file FILE\n\
 global alias: clevis instance ... (compatibility alias; use vkernel)\n\
@@ -366,6 +370,117 @@ pub(crate) fn vkernel_command(args: &[String], legacy_alias: bool) -> Result<(),
         "config" => vkernel_config(&common, &operands),
         "call" => vkernel_call(&common, &operands),
         "data" | "data-call" => vkernel_data(&common, &operands),
+        "services" | "kernel-services" => {
+            if !operands.is_empty() {
+                return Err("vkernel services takes no operands".into());
+            }
+            print_v2(&common, None, "kernel.services", &json!({}))
+        }
+        "backup" => {
+            if operands.len() != 1 {
+                return Err("usage: clevis vkernel backup <id>".into());
+            }
+            let id = &operands[0];
+            print_v2(&common, Some(id), "vkernel.backup", &json!({"id": id}))
+        }
+        "restore" => {
+            if operands.len() != 2 {
+                return Err("usage: clevis vkernel restore <id> <BACKUP_PATH>".into());
+            }
+            let id = &operands[0];
+            print_v2(
+                &common,
+                Some(id),
+                "vkernel.restore",
+                &json!({"id": id, "path": operands[1]}),
+            )
+        }
+        "upgrade" => {
+            if operands.is_empty() {
+                return Err(
+                    "usage: clevis vkernel upgrade <id> [--revision N] [--plugins a,b]".into(),
+                );
+            }
+            let id = operands[0].clone();
+            let mut payload = json!({"id": id});
+            let mut index = 1;
+            while index < operands.len() {
+                match operands[index].as_str() {
+                    "--revision" => {
+                        let raw = take_value(&operands, &mut index, "--revision")?;
+                        let revision: u64 = raw
+                            .parse()
+                            .map_err(|_| format!("invalid --revision value: {raw}"))?;
+                        payload["revision"] = json!(revision);
+                    }
+                    "--plugins" => {
+                        let raw = take_value(&operands, &mut index, "--plugins")?;
+                        payload["plugins"] = json!(parse_csv(&raw)?);
+                    }
+                    other => return Err(format!("unknown vkernel upgrade option: {other}")),
+                }
+                index += 1;
+            }
+            print_v2(&common, Some(&id), "vkernel.upgrade", &payload)
+        }
+        "rollback" => {
+            if operands.len() != 1 {
+                return Err("usage: clevis vkernel rollback <id>".into());
+            }
+            let id = &operands[0];
+            print_v2(&common, Some(id), "vkernel.rollback", &json!({"id": id}))
+        }
+        "gc" => {
+            let mut dry_run = true;
+            let mut grace_ms: u64 = 0;
+            let mut retain: Option<u64> = None;
+            let mut repo: Option<bool> = None;
+            let mut data: Option<bool> = None;
+            let mut index = 0;
+            while index < operands.len() {
+                match operands[index].as_str() {
+                    "--dry-run" => dry_run = true,
+                    "--execute" | "--apply" => dry_run = false,
+                    "--grace-ms" => {
+                        let raw = take_value(&operands, &mut index, "--grace-ms")?;
+                        grace_ms = raw
+                            .parse()
+                            .map_err(|_| format!("invalid --grace-ms value: {raw}"))?;
+                    }
+                    "--retain" => {
+                        let raw = take_value(&operands, &mut index, "--retain")?;
+                        retain = Some(
+                            raw.parse()
+                                .map_err(|_| format!("invalid --retain value: {raw}"))?,
+                        );
+                    }
+                    "--data-only" => {
+                        repo = Some(false);
+                        data = Some(true);
+                    }
+                    "--repo-only" => {
+                        repo = Some(true);
+                        data = Some(false);
+                    }
+                    other => return Err(format!("unknown vkernel gc option: {other}")),
+                }
+                index += 1;
+            }
+            let mut payload = json!({
+                "dry_run": dry_run,
+                "grace_ms": grace_ms,
+            });
+            if let Some(retain) = retain {
+                payload["retain"] = json!(retain);
+            }
+            if let Some(repo) = repo {
+                payload["repo"] = json!(repo);
+            }
+            if let Some(data) = data {
+                payload["data"] = json!(data);
+            }
+            print_v2(&common, None, "kernel.gc", &payload)
+        }
         other => Err(format!(
             "unknown vkernel command: {other} (run `clevis vkernel help`)"
         )),

@@ -8,6 +8,7 @@ clevis-abi = { path = "../../foundation/clevis-abi" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }
 clevis-manifest = { path = "../../foundation/clevis-manifest" }
 clevis-kernel-api = { path = "../../foundation/clevis-kernel-api" }
+clevis-store = { path = "../clevis-store" }
 clevis-repo = { path = "../../foundation/clevis-repo" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
 libloading = "0.8"

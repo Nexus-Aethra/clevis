@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::kernel::catalog::CatalogEntry;
 use super::super::kernel::context::{CallOrigin, KernelCallContext};
-use super::super::kernel::mapping::{StoreBinding, TableBinding};
+use super::super::kernel::mapping::{StoreBinding, TableBinding, TombstonedBlob};
 use super::super::kernel::meta::{
     StoreBindingRef, VKernelRecord, KERNEL_META_FORMAT_VERSION, VKERNEL_RECORD_FORMAT_VERSION,
 };
@@ -74,6 +74,7 @@ impl Kernel {
                 ));
             }
         }
+        let available_services = self.core.available_kernel_service_versions();
         let mut pins = BTreeMap::new();
         for plugin_id in &plugins {
             let entry = self.core.catalog_entry(plugin_id).ok_or_else(|| {
@@ -91,7 +92,12 @@ impl Kernel {
                     ),
                 ));
             }
-            validate_requirements(&entry, &services, &meta.kernel_services)?;
+            validate_requirements(
+                &entry,
+                &services,
+                &meta.kernel_services,
+                &available_services,
+            )?;
             let pin = entry.pin()?;
             pins.insert(plugin_id.clone(), pin);
         }
@@ -128,12 +134,26 @@ impl Kernel {
                 });
             }
             if let Err(error) = self.core.stores.create_store(&store_uid) {
-                return Err(error);
+                return Err(CoreError::kernel(
+                    error.public_code(),
+                    error.public_message(),
+                ));
             }
             for physical in &internal_physical {
-                if let Err(error) = self.core.stores.create_table(&store_uid, physical) {
+                if let Err(error) = self.core.stores.create_table(
+                    &store_uid,
+                    physical,
+                    clevis_store::TableSchema {
+                        version: 1,
+                        columns: Vec::new(),
+                    },
+                ) {
+                    let _ = self.core.stores.close_store(&store_uid);
                     let _ = self.core.stores.remove_store(&store_uid);
-                    return Err(error);
+                    return Err(CoreError::kernel(
+                        error.public_code(),
+                        error.public_message(),
+                    ));
                 }
             }
             if let Err(error) = next.save(&self.core.profile.mapping_file()) {
@@ -142,6 +162,11 @@ impl Kernel {
             }
             *mapping = next;
         }
+        let repo_revision = clevis_repo::Repo::open_data_dir(&self.core.profile.data_dir)
+            .ok()
+            .and_then(|repo| repo.head().ok())
+            .map(|head| head.revision)
+            .filter(|revision| *revision > 0);
         let record = VKernelRecord {
             format_version: VKERNEL_RECORD_FORMAT_VERSION,
             id: vk_id.as_str().to_string(),
@@ -154,6 +179,8 @@ impl Kernel {
             store_binding: StoreBindingRef {
                 store_uid: store_uid.clone(),
             },
+            repo_revision,
+            rollback: None,
         };
         if let Err(error) = super::super::kernel::meta::write_json_file(
             &self.core.profile.vkernel_file(vk_id.as_str()),
@@ -376,6 +403,12 @@ impl Kernel {
             } else if let Some(info) = next.stores.get_mut(&store_uid) {
                 info.state = "tombstoned".to_string();
             }
+            if purge_data {
+                next.stores.remove(&store_uid);
+            } else if let Some(info) = next.stores.get_mut(&store_uid) {
+                info.state = "tombstoned".to_string();
+                info.tombstoned_at_ms = Some(now_ms());
+            }
             next.vkernel_store_bindings.remove(vk_id.as_str());
             next.logical_table_bindings
                 .retain(|binding| binding.vk_id != vk_id.as_str());
@@ -389,14 +422,46 @@ impl Kernel {
                 .collect::<Vec<_>>();
             next.blob_bindings
                 .retain(|binding| binding.vk_id != vk_id.as_str());
+            if purge_data {
+                next.tombstoned_blobs
+                    .retain(|blob| blob.store_uid != store_uid && blob.vk_id != vk_id.as_str());
+            } else {
+                let now = now_ms();
+                for blob_uid in &removed_blobs {
+                    next.tombstoned_blobs.push(TombstonedBlob {
+                        store_uid: store_uid.clone(),
+                        blob_uid: blob_uid.clone(),
+                        vk_id: vk_id.as_str().to_string(),
+                        tombstoned_at_ms: now,
+                    });
+                }
+            }
             next.save(&self.core.profile.mapping_file())?;
             *mapping = next;
         }
         if purge_data {
+            self.core
+                .stores
+                .close_store(&store_uid)
+                .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
             for blob_uid in &removed_blobs {
                 let _ = self.core.stores.blob_delete(blob_uid);
             }
-            self.core.stores.remove_store(&store_uid)?;
+            self.core
+                .stores
+                .remove_store(&store_uid)
+                .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
+        } else {
+            self.core
+                .stores
+                .close_store(&store_uid)
+                .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
+        }
+        if let Ok(mut txs) = self.core.active_txs.lock() {
+            txs.retain(|(vk, _), _| vk != vk_id.as_str());
+        }
+        if let Ok(mut degraded) = self.core.degraded.lock() {
+            degraded.remove(vk_id.as_str());
         }
         let path = self.core.profile.vkernel_file(vk_id.as_str());
         match fs::remove_file(&path) {
@@ -558,6 +623,17 @@ impl Kernel {
                 )
             })
             .collect();
+        let degraded = self
+            .core
+            .degraded
+            .lock()
+            .ok()
+            .and_then(|degraded| degraded.get(record.id.as_str()).cloned());
+        let (phase, last_error) = if let Some(error) = degraded {
+            ("degraded".to_string(), Some(error))
+        } else {
+            (phase, last_error)
+        };
         VKernelInfo {
             id: record.id.clone(),
             display_name: record.display_name.clone(),
@@ -576,14 +652,16 @@ impl Kernel {
     fn build_runtime(&self, record: &VKernelRecord) -> Result<VKernelRuntime, CoreError> {
         let vk_id = record.vk_id()?;
         let meta = self.core.meta.lock().map_err(lock_error)?.clone();
+        let available_services = self.core.available_kernel_service_versions();
         let mut entries: BTreeMap<String, CatalogEntry> = BTreeMap::new();
         for plugin_id in &record.plugins {
-            let entry = self.core.catalog_entry(plugin_id).ok_or_else(|| {
+            let expected = record.pins.get(plugin_id).ok_or_else(|| {
                 CoreError::kernel(
-                    "ARTIFACT_MISSING",
-                    format!("plugin {plugin_id} is not present in the kernel plugin catalog or repository"),
+                    "PIN_MISMATCH",
+                    format!("plugin {plugin_id} has no pinned artifact in v-kernel metadata"),
                 )
             })?;
+            let entry = self.core.resolve_pinned_entry(plugin_id, expected)?;
             if entry.layer != Layer::VKernel {
                 return Err(CoreError::kernel(
                     "LAYER_MISMATCH",
@@ -594,22 +672,18 @@ impl Kernel {
                 ));
             }
             let pin = entry.pin()?;
-            match record.pins.get(plugin_id) {
-                Some(expected) if expected == &pin => {}
-                Some(_) => {
-                    return Err(CoreError::kernel(
-                        "PIN_MISMATCH",
-                        format!("plugin {plugin_id} artifact does not match its v-kernel pin"),
-                    ))
-                }
-                None => {
-                    return Err(CoreError::kernel(
-                        "PIN_MISMATCH",
-                        format!("plugin {plugin_id} has no pinned artifact in v-kernel metadata"),
-                    ))
-                }
+            if &pin != expected {
+                return Err(CoreError::kernel(
+                    "PIN_MISMATCH",
+                    format!("plugin {plugin_id} artifact does not match its v-kernel pin"),
+                ));
             }
-            validate_requirements(&entry, &record.kernel_services, &meta.kernel_services)?;
+            validate_requirements(
+                &entry,
+                &record.kernel_services,
+                &meta.kernel_services,
+                &available_services,
+            )?;
             entries.insert(plugin_id.clone(), entry);
         }
         let state_store: Arc<dyn StateStore> = Arc::new(KernelMappedStateStore::new(
@@ -912,6 +986,53 @@ impl Kernel {
         }
     }
 
+    /// Kernel management API: delete a plugin config row from the v-kernel's
+    /// physical store `_config` logical table. Control metadata JSON is not
+    /// modified.
+    pub fn vkernel_config_delete(
+        &self,
+        vk_id: &VKernelId,
+        plugin_id: &str,
+    ) -> Result<bool, CoreError> {
+        if self.core.vk_record(vk_id).is_none() {
+            return Err(CoreError::kernel(
+                "VKERNEL_NOT_FOUND",
+                format!("v-kernel {vk_id} does not exist"),
+            ));
+        }
+        if plugin_id.trim().is_empty() {
+            return Err(CoreError::kernel(
+                "DATA_VALIDATION",
+                "plugin_id must not be empty",
+            ));
+        }
+        let request = clevis_kernel_api::KernelDataRequest::new(
+            self.core.next_request_id(),
+            clevis_kernel_api::KernelDataOp::ConfigDelete,
+        );
+        let ctx = KernelCallContext {
+            vk_id: vk_id.clone(),
+            caller_plugin_id: plugin_id.to_string(),
+            mount: None,
+            origin: CallOrigin::Control,
+        };
+        let response = self.core.execute_data_request_inner(&ctx, request, None);
+        if response.ok {
+            Ok(response
+                .payload
+                .and_then(|bytes| bincode::deserialize::<bool>(&bytes).ok())
+                .unwrap_or(false))
+        } else {
+            let error = response.error.unwrap_or_else(|| {
+                clevis_kernel_api::DataError::new(
+                    clevis_kernel_api::DataErrorCode::Engine,
+                    "kernel config delete failed",
+                )
+            });
+            Err(CoreError::kernel(error.code.as_str(), error.message))
+        }
+    }
+
     pub(crate) fn execute_admin_data_call(
         &self,
         vk_id: &VKernelId,
@@ -953,7 +1074,7 @@ impl Kernel {
         payload: &[u8],
     ) -> Result<Vec<u8>, CoreError> {
         self.core
-            .kernel_service_call(vk_id, caller_id, service, method, payload)
+            .kernel_service_call(vk_id, caller_id, caller_id, None, service, method, payload)
     }
 
     /// Invokes a plugin inside a v-kernel after validating the kernel-issued
@@ -995,6 +1116,7 @@ fn validate_requirements(
     entry: &CatalogEntry,
     selected_services: &[String],
     enabled_services: &[String],
+    available_services: &BTreeMap<String, u32>,
 ) -> Result<(), CoreError> {
     for requirement in &entry.manifest.plugin.requires {
         if !selected_services
@@ -1021,11 +1143,20 @@ fn validate_requirements(
                 ),
             ));
         }
-        if requirement.api_version != 1 {
+        let Some(available) = available_services.get(&requirement.service_id) else {
             return Err(CoreError::kernel(
                 "KERNEL_SERVICE_UNAVAILABLE",
                 format!(
-                    "plugin {} requires kernel service {} API version {}, only version 1 is declared in P3",
+                    "plugin {} requires kernel service {} which is not available",
+                    entry.plugin_id, requirement.service_id
+                ),
+            ));
+        };
+        if *available < requirement.api_version {
+            return Err(CoreError::kernel(
+                "KERNEL_SERVICE_UNAVAILABLE",
+                format!(
+                    "plugin {} requires kernel service {} API version {}, available version is {available}",
                     entry.plugin_id, requirement.service_id, requirement.api_version
                 ),
             ));

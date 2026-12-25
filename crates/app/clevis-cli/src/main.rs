@@ -104,7 +104,7 @@ fn print_help() {
     println!(
         "  clevis data-dir show|status | migrate <NEW_PATH> [--config-root DIR | --config FILE]"
     );
-    println!("  clevis vkernel list|status|create|start|stop|delete|enable|disable|switch|current|config|grant|revoke|call|data ...");
+    println!("  clevis vkernel list|status|create|start|stop|delete|enable|disable|switch|current|config|grant|revoke|backup|restore|upgrade|rollback|services|gc|call|data ...");
     println!("  clevis instance ... (compatibility alias for vkernel)");
     println!(
         "global: --token TOKEN | --token-file FILE (or CLEVIS_CONTROL_TOKEN, or <socket>.token)"

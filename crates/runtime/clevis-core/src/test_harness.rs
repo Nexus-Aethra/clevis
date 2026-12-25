@@ -194,6 +194,10 @@ impl KernelHarness {
         self.kernel.list_vkernels()
     }
 
+    pub fn vkernel_info(&self, id: &VKernelId) -> Result<clevis_rpc::VKernelInfo, CoreError> {
+        self.kernel.vkernel_info(id)
+    }
+
     pub fn inspect_binding(
         &self,
         id: &VKernelId,
@@ -230,6 +234,78 @@ impl KernelHarness {
 
     pub fn library_cache(&self) -> Arc<crate::LibraryCache> {
         self.kernel.library_cache()
+    }
+
+    pub fn register_schema_migration<F>(
+        &self,
+        namespace: &str,
+        table: &str,
+        from_version: u32,
+        to_version: u32,
+        hook: F,
+    ) -> Result<(), CoreError>
+    where
+        F: Fn(&[u8], &[u8]) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> + Send + Sync + 'static,
+    {
+        self.kernel
+            .register_schema_migration(namespace, table, from_version, to_version, hook)
+    }
+
+    pub fn kernel_services_status(&self) -> Result<Vec<crate::KernelServiceStatus>, CoreError> {
+        self.kernel.kernel_services_status()
+    }
+
+    pub fn data_degraded_state(&self) -> Result<BTreeMap<String, String>, CoreError> {
+        self.kernel.data_degraded_state()
+    }
+
+    pub fn backup_vkernel(
+        &self,
+        id: &VKernelId,
+    ) -> Result<crate::kernel::VKernelBackup, CoreError> {
+        self.kernel.backup_vkernel(id)
+    }
+
+    pub fn restore_vkernel(&self, id: &VKernelId, backup_dir: &Path) -> Result<(), CoreError> {
+        self.kernel.restore_vkernel(id, backup_dir)
+    }
+
+    pub fn gc_data(
+        &self,
+        dry_run: bool,
+        grace_ms: u64,
+    ) -> Result<crate::kernel::DataGcPlan, CoreError> {
+        self.kernel.gc_data(dry_run, grace_ms)
+    }
+
+    pub fn gc_repo(
+        &self,
+        dry_run: bool,
+        retain_revisions: u64,
+        grace_ms: u64,
+    ) -> Result<clevis_repo::GcPlan, CoreError> {
+        self.kernel.gc_repo(dry_run, retain_revisions, grace_ms)
+    }
+
+    pub fn upgrade_vkernel(
+        &self,
+        id: &VKernelId,
+        revision: Option<u64>,
+        plugins: Option<Vec<String>>,
+    ) -> Result<clevis_rpc::VKernelInfo, CoreError> {
+        self.kernel.upgrade_vkernel(id, revision, plugins)
+    }
+
+    pub fn rollback_vkernel(&self, id: &VKernelId) -> Result<clevis_rpc::VKernelInfo, CoreError> {
+        self.kernel.rollback_vkernel(id)
+    }
+
+    pub fn vkernel_config_delete(
+        &self,
+        id: &VKernelId,
+        plugin_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.kernel.vkernel_config_delete(id, plugin_id)
     }
 }
 
@@ -704,6 +780,43 @@ impl VKernelClient {
         extra_json: &str,
     ) -> Result<(), CoreError> {
         self.data_table_put_with_extra_fields(namespace, table, key, value, extra_json)
+    }
+
+    pub fn tx_begin(&self) -> Result<u64, CoreError> {
+        let payload = self.execute_op("cli", KernelDataOp::TxBegin, None)?;
+        payload
+            .and_then(|bytes| bincode::deserialize::<u64>(&bytes).ok())
+            .ok_or_else(|| CoreError::kernel("DATA_ENGINE", "tx.begin returned no transaction id"))
+    }
+
+    pub fn tx_commit(&self, tx_id: u64) -> Result<(), CoreError> {
+        self.execute_op("cli", KernelDataOp::TxCommit { tx_id }, None)?;
+        Ok(())
+    }
+
+    pub fn tx_abort(&self, tx_id: u64) -> Result<(), CoreError> {
+        self.execute_op("cli", KernelDataOp::TxAbort { tx_id }, None)?;
+        Ok(())
+    }
+
+    pub fn migrate_table(
+        &self,
+        namespace: &str,
+        table: &str,
+        from_version: u32,
+        to_version: u32,
+    ) -> Result<(), CoreError> {
+        self.execute_op(
+            "cli",
+            KernelDataOp::SchemaMigrate {
+                namespace: normalize_namespace_arg(namespace),
+                table: table.to_string(),
+                from_version,
+                to_version,
+            },
+            None,
+        )?;
+        Ok(())
     }
 
     pub fn legacy_state_set_with_extra_fields(

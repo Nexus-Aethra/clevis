@@ -1,0 +1,18 @@
+plugin storage-data 0.1.0
+description Kernel-resident storage path mapping engine and logical namespace data backend
+layer kernel-public
+state 1
+concurrency 4
+backend native
+build cargo
+artifact libclevis_common_storage_data.so
+
+provide /system/storage-data 1 {
+  description Kernel-public storage data engine logical interface
+  rpc put(bytes) -> bytes
+  rpc get(bytes) -> bytes
+  rpc delete(bytes) -> bytes
+  rpc list(bytes) -> bytes
+  rpc ping(bytes) -> bytes
+  rpc resolve_namespace(bytes) -> bytes
+}

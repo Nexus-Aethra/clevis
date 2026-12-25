@@ -314,3 +314,125 @@ fn resolve_artifact_path(dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
         None
     }
 }
+
+impl super::KernelCore {
+    /// Resolves a v-kernel plugin pin to a concrete artifact. Direct plugin
+    /// source entries are checked first; otherwise immutable repository
+    /// packages are scanned by pinned hashes so two v-kernels can run
+    /// different revisions of the same plugin id concurrently.
+    pub(crate) fn resolve_pinned_entry(
+        &self,
+        plugin_id: &str,
+        pin: &super::meta::VKernelPin,
+    ) -> Result<CatalogEntry, CoreError> {
+        if let Some(entry) = self.catalog_entry(plugin_id) {
+            if entry_matches_pin(&entry, pin) {
+                return Ok(entry);
+            }
+        }
+        let package_root = self
+            .profile
+            .repo_root()
+            .join(".clevis-packages")
+            .join(plugin_id);
+        if package_root.is_dir() {
+            let mut dirs: Vec<PathBuf> = fs::read_dir(&package_root)
+                .map_err(|error| {
+                    CoreError::kernel(
+                        "PIN_MISMATCH",
+                        format!("read pinned package directory for {plugin_id}: {error}"),
+                    )
+                })?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| {
+                    CoreError::kernel(
+                        "PIN_MISMATCH",
+                        format!("read pinned package entry for {plugin_id}: {error}"),
+                    )
+                })?
+                .into_iter()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in dirs {
+                let meta_path = dir.join("meta.json");
+                let Ok(bytes) = fs::read(&meta_path) else {
+                    continue;
+                };
+                let Ok(meta) = serde_json::from_slice::<clevis_repo::PackageMeta>(&bytes) else {
+                    continue;
+                };
+                if meta.plugin_id != plugin_id
+                    || meta.layer.as_str() != pin.layer
+                    || meta.trust_class.as_str() != pin.trust_class
+                    || meta.artifact_sha256 != pin.artifact_sha256
+                    || meta.manifest_sha256 != pin.manifest_sha256
+                    || meta.interface_hash != pin.interface_hash
+                    || meta.state_schema != pin.state_schema
+                {
+                    continue;
+                }
+                let manifest_path = dir.join(clevis_manifest::PLUGIN_MANIFEST_FILE);
+                let artifact_path = dir.join(&meta.artifact);
+                if !manifest_path.is_file() || !artifact_path.is_file() {
+                    continue;
+                }
+                if artifact_path
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+                {
+                    continue;
+                }
+                let manifest = match Manifest::load(&manifest_path) {
+                    Ok(manifest) => manifest,
+                    Err(_) => continue,
+                };
+                if manifest.plugin.id != plugin_id
+                    || manifest.plugin.layer.as_str() != pin.layer
+                    || format!("{:016x}", manifest.interface_hash()) != pin.interface_hash
+                    || manifest.plugin.state_schema != pin.state_schema
+                {
+                    continue;
+                }
+                let manifest_sha = sha256_file(&manifest_path)
+                    .map(|digest| hex_encode(&digest))
+                    .unwrap_or_default();
+                let artifact_sha = artifact_hash_hex(&artifact_path).unwrap_or_default();
+                if manifest_sha != pin.manifest_sha256 || artifact_sha != pin.artifact_sha256 {
+                    return Err(CoreError::kernel(
+                        "PIN_MISMATCH",
+                        format!("pinned package for plugin {plugin_id} failed hash verification"),
+                    ));
+                }
+                let entry = CatalogEntry {
+                    plugin_id: plugin_id.to_string(),
+                    layer: manifest.plugin.layer,
+                    trust_class: pin.trust_class.clone(),
+                    manifest_sha256: pin.manifest_sha256.clone(),
+                    artifact_sha256: Some(pin.artifact_sha256.clone()),
+                    library_path: Some(artifact_path),
+                    manifest,
+                };
+                if entry_matches_pin(&entry, pin) {
+                    return Ok(entry);
+                }
+            }
+        }
+        Err(CoreError::kernel(
+            "PIN_MISMATCH",
+            format!(
+                "plugin {plugin_id} pinned artifact is not available in the kernel catalog or repository"
+            ),
+        ))
+    }
+}
+
+fn entry_matches_pin(entry: &CatalogEntry, pin: &super::meta::VKernelPin) -> bool {
+    entry.layer.as_str() == pin.layer
+        && entry.artifact_sha256.as_deref() == Some(pin.artifact_sha256.as_str())
+        && entry.manifest_sha256 == pin.manifest_sha256
+        && format!("{:016x}", entry.manifest.interface_hash()) == pin.interface_hash
+        && entry.manifest.plugin.state_schema == pin.state_schema
+        && entry.trust_class == pin.trust_class
+}

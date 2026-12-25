@@ -86,8 +86,28 @@ pub(super) unsafe extern "C" fn host_kernel_data_call(
             }
         };
         let runtime = upgrade_runtime(ctx)?;
-        let mount = runtime.plugin_mounts().get(&ctx.caller_id).cloned();
-        let response = core.execute_host_data_call(&vk, &ctx.caller_id, mount, request);
+        let (effective_caller, mount) = if ctx.home_vkernel.is_some() {
+            (
+                ctx.caller_id.clone(),
+                runtime.plugin_mounts().get(&ctx.caller_id).cloned(),
+            )
+        } else {
+            // Kernel-public services have no home v-kernel: they act on
+            // behalf of the active v-kernel call scope (caller + mount).
+            match crate::invocation::current_invocation_scope() {
+                Some(scope) => (scope.caller_id, scope.mount),
+                None => {
+                    let error = clevis_kernel_api::DataError::new(
+                        clevis_kernel_api::DataErrorCode::AccessDenied,
+                        "kernel data call requires an active v-kernel call context",
+                    );
+                    let response =
+                        clevis_kernel_api::KernelDataResponse::failure(request.request_id, error);
+                    return encode_response(&response).map_err(CoreError::from);
+                }
+            }
+        };
+        let response = core.execute_host_data_call(&vk, &effective_caller, mount, request);
         encode_response(&response).map_err(CoreError::from)
     });
     match result {
@@ -97,15 +117,29 @@ pub(super) unsafe extern "C" fn host_kernel_data_call(
             unsafe {
                 *response_len = 0;
             }
-            status_for_core_error(&error)
+            status_for_service_error(&error)
         }
         Err(_) => STATUS_ERROR,
     }
 }
 
-/// HostApi v10 kernel-public service callback. P3 validates the v-kernel's
-/// selected `kernel_services` and returns a clear NOT_SUPPORTED error because
-/// kernel-public plugins are not implemented until P4.
+fn status_for_service_error(error: &CoreError) -> c_int {
+    if let CoreError::Kernel { code, .. } = error {
+        return match code.as_str() {
+            "KERNEL_SERVICE_UNAVAILABLE" => STATUS_UNAVAILABLE,
+            "KERNEL_SERVICE_METHOD_UNSUPPORTED" | "NOT_SUPPORTED" => STATUS_NOT_SUPPORTED,
+            "DATA_ACCESS_DENIED" | "PERMISSION_DENIED" => STATUS_PERMISSION_DENIED,
+            "DATA_NOT_FOUND" | "NOT_FOUND" => STATUS_NOT_FOUND,
+            _ => STATUS_ERROR,
+        };
+    }
+    status_for_core_error(error)
+}
+
+/// HostApi v10 kernel-public service callback. The kernel validates the
+/// v-kernel's selected `kernel_services`, pinned/loaded service state, caller
+/// membership and API method, then dispatches on the kernel layer with the
+/// active v-kernel scope (no physical handle ever crosses the boundary).
 pub(super) unsafe extern "C" fn host_kernel_service_call(
     host_ctx: *mut c_void,
     service_ptr: *const u8,
@@ -126,8 +160,34 @@ pub(super) unsafe extern "C" fn host_kernel_service_call(
         let service = input_str(service_ptr, service_len, "kernel service")?;
         let method = input_str(method_ptr, method_len, "kernel service method")?;
         let payload = input_bytes(payload_ptr, payload_len);
-        let (core, vk) = kernel_call_context(ctx)?;
-        core.kernel_service_call(&vk, &ctx.caller_id, service, method, payload)
+        let runtime = upgrade_runtime(ctx)?;
+        let core = runtime
+            .kernel_core()
+            .cloned()
+            .ok_or_else(|| CoreError::NotSupported("kernel data plane is not attached".into()))?;
+        let vk = resolve_vkernel(ctx.home_vkernel.as_ref()).ok_or_else(|| {
+            CoreError::Policy("no v-kernel context is active for this kernel service call".into())
+        })?;
+        let plugin_caller = ctx.caller_id.clone();
+        let scope = crate::invocation::current_invocation_scope();
+        let rpc_caller = scope
+            .as_ref()
+            .map(|scope| scope.caller_id.clone())
+            .unwrap_or_else(|| plugin_caller.clone());
+        let mount = if ctx.home_vkernel.is_some() {
+            runtime.plugin_mounts().get(&rpc_caller).cloned()
+        } else {
+            scope.and_then(|scope| scope.mount)
+        };
+        core.kernel_service_call(
+            &vk,
+            &plugin_caller,
+            &rpc_caller,
+            mount,
+            service,
+            method,
+            payload,
+        )
     });
     match result {
         Ok(Ok(bytes)) => unsafe { write_bytes(response_ptr, response_cap, response_len, &bytes) },
@@ -136,7 +196,7 @@ pub(super) unsafe extern "C" fn host_kernel_service_call(
             unsafe {
                 *response_len = 0;
             }
-            status_for_core_error(&error)
+            status_for_service_error(&error)
         }
         Err(_) => STATUS_ERROR,
     }

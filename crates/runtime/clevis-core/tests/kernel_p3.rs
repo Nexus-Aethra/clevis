@@ -152,7 +152,13 @@ fn dirs_named_vk_or_dot_clevis(data_dir: &Path) {
 }
 
 fn read_store_file(data_dir: &Path, store_uid: &str) -> Vec<u8> {
-    fs::read(data_dir.join("stores").join(store_uid).join("db/store.db")).unwrap()
+    // Durable rows live in the crash-safe WAL between snapshot checkpoints.
+    let dir = data_dir.join("stores").join(store_uid).join("db");
+    let mut bytes = fs::read(dir.join("store.db")).unwrap();
+    if let Ok(wal) = fs::read(dir.join("store.wal")) {
+        bytes.extend_from_slice(&wal);
+    }
+    bytes
 }
 
 fn metadata_text(h: &KernelHarness, id: &VKernelId) -> String {
@@ -603,11 +609,8 @@ fn forged_identity_strict_rejection_legacy_tolerance_and_audit() {
     let error = ca
         .kernel_service_call("nexusdb", "kv-get", b"x")
         .unwrap_err();
-    assert!(
-        matches!(error, CoreError::NotSupported(_)),
-        "expected not supported, got {error:?}"
-    );
-    assert!(error.to_string().contains("P4"));
+    assert_eq!(error.kernel_code(), Some("KERNEL_SERVICE_UNAVAILABLE"));
+    assert!(error.to_string().contains("unavailable"));
     let gamma = h
         .create_vkernel(VKernelSpec::new("gamma").kernel_services(Vec::<String>::new()))
         .unwrap();
@@ -722,11 +725,18 @@ fn schema_validation_and_errors() {
         .unwrap();
     assert!(!response.ok);
     assert_eq!(response.error.unwrap().code.as_str(), "DATA_VALIDATION");
-    let response = ca
-        .data_call(KernelDataRequest::new(4, KernelDataOp::TxBegin))
+    let tx_id = ca.tx_begin().unwrap();
+    ca.data_table_put_with_schema("default", "items", b"tx-key", 2, b"tx-value")
         .unwrap();
-    assert!(!response.ok);
-    assert_eq!(response.error.unwrap().code.as_str(), "DATA_VALIDATION");
+    assert_eq!(
+        ca.data_table_get("default", "items", b"tx-key").unwrap(),
+        Some(b"tx-value".to_vec())
+    );
+    ca.tx_abort(tx_id).unwrap();
+    assert_eq!(
+        ca.data_table_get("default", "items", b"tx-key").unwrap(),
+        None
+    );
     assert!(ca.data_table_delete("default", "items", b"k2").unwrap());
     assert!(!ca.data_table_delete("default", "items", b"k2").unwrap());
     assert_eq!(
@@ -913,7 +923,7 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
     let error = ca
         .invoke("/demo/legacy", "kernel_service_call", b"x")
         .unwrap_err();
-    assert_eq!(error.kernel_code(), Some("NOT_SUPPORTED"));
+    assert_eq!(error.kernel_code(), Some("UNAVAILABLE"));
 
     assert_eq!(ca.invoke("/demo/legacy", "caller_id", b"").unwrap(), b"cli");
     assert_eq!(ca.invoke("/demo/legacy", "caller_mount", b"").unwrap(), b"");

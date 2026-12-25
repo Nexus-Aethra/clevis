@@ -11,15 +11,31 @@ use crate::CoreError;
 pub const KERNEL_META_FORMAT_VERSION: u32 = 1;
 pub const VKERNEL_RECORD_FORMAT_VERSION: u32 = 1;
 
+/// Pinned kernel-public service artifact identity (design §4.4 / §6).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KernelServicePin {
+    pub version: String,
+    pub layer: String,
+    pub artifact_sha256: String,
+    pub manifest_sha256: String,
+    pub interface_hash: String,
+    pub state_schema: u32,
+    pub trust_class: String,
+    pub api_version: u32,
+}
+
 /// Kernel base metadata. Only control fields; plugin state/config never here.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KernelMeta {
     pub format_version: u32,
     pub base_revision: u64,
-    /// Enabled kernel-public service ids. P3 stores declarations only; the
-    /// kernel-public plugin implementations land in P4.
+    /// Enabled kernel-public service ids.
     pub kernel_services: Vec<String>,
+    /// Pinned identity of each enabled kernel-public service artifact.
+    #[serde(default)]
+    pub service_pins: BTreeMap<String, KernelServicePin>,
 }
 
 impl KernelMeta {
@@ -28,6 +44,7 @@ impl KernelMeta {
             format_version: KERNEL_META_FORMAT_VERSION,
             base_revision: 0,
             kernel_services: services,
+            service_pins: BTreeMap::new(),
         }
     }
 }
@@ -49,6 +66,15 @@ pub(crate) struct StoreBindingRef {
     pub store_uid: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VKernelRollback {
+    pub pins: BTreeMap<String, VKernelPin>,
+    pub plugins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_revision: Option<u64>,
+}
+
 /// Control metadata for one v-kernel (design §2.4). Contains no plugin
 /// config/state/business values; those live only in the opaque physical store.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +89,10 @@ pub(crate) struct VKernelRecord {
     pub plugins: Vec<String>,
     pub pins: BTreeMap<String, VKernelPin>,
     pub store_binding: StoreBindingRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback: Option<VKernelRollback>,
 }
 
 impl VKernelRecord {

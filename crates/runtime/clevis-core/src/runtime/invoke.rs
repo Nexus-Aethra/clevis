@@ -2,6 +2,22 @@ use super::routing::*;
 use super::*;
 
 impl Runtime {
+    /// Kernel-layer dispatch into a kernel-public service runtime. Route and
+    /// permission checks are performed by the kernel service registry; this
+    /// preserves the active v-kernel/caller/mount scope for HostApi callbacks.
+    pub(crate) fn invoke_direct(
+        &self,
+        caller_id: &str,
+        request: RpcRequest,
+    ) -> Result<RpcResponse, CoreError> {
+        validate_request_version(&request)?;
+        let lease = self.acquire(&request.service)?;
+        let mut request = request;
+        request.service = lease.logical_path.clone();
+        let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
+        lease.generation.invoke(request)
+    }
+
     pub fn invoke(&self, caller_id: &str, request: RpcRequest) -> Result<RpcResponse, CoreError> {
         validate_request_version(&request)?;
         let requested_service = request.service.clone();

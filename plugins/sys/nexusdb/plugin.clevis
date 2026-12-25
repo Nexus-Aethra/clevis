@@ -1,7 +1,11 @@
 plugin nexusdb 0.1.0
-description Built-in NexusDB system storage plugin for SQL control-plane tables and KV data
-mount /system/nexusdb
+description Kernel-resident NexusDB data engine and per-v-kernel store manager
+layer kernel-public
 state 1
+concurrency 1
+backend native
+build cargo
+artifact libclevis_system_nexusdb.so
 
 struct HostGetRequest {
   key: bytes
@@ -278,6 +282,21 @@ struct StatsResponse {
   state_keys: u64
   config_keys: u64
   kv_keys: u64
+}
+
+provide /system/nexusdb/service 1 {
+  description Kernel-public data engine logical interface (kernel data broker backed)
+  rpc ping(bytes) -> bytes
+  rpc record_put(bytes) -> bytes
+  rpc record_get(bytes) -> bytes
+  rpc record_delete(bytes) -> bytes
+  rpc record_list(bytes) -> bytes
+  rpc kv_get(bytes) -> bytes
+  rpc kv_set(bytes) -> bytes
+  rpc kv_delete(bytes) -> bytes
+  rpc kv_list(bytes) -> bytes
+  rpc stats(bytes) -> bytes
+  rpc schema_status(bytes) -> bytes
 }
 
 provide /system/nexusdb/host 1 {
