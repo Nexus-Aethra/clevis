@@ -8,6 +8,10 @@ pub use dependency::*;
 
 pub const RPC_VERSION: u32 = 1;
 pub const CONTROL_PROTOCOL_VERSION: u32 = 1;
+/// Second control envelope version (single socket compatible with v1).
+/// Carries an optional logical v-kernel selection; omitted/v1 requests target
+/// the `default` v-kernel when a plugin route or `call` needs one.
+pub const CONTROL_PROTOCOL_VERSION_V2: u32 = 2;
 pub const TRUST_ORDINARY: &str = "ordinary";
 pub const TRUST_SYSTEM: &str = "system";
 pub const SYSTEM_ROOT: &str = "/system";
@@ -170,7 +174,7 @@ pub struct PermissionRequest {
     pub service: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RpcRequest {
     pub version: u32,
     pub id: u64,
@@ -212,7 +216,7 @@ impl std::fmt::Display for RpcError {
 /// Authenticated control-socket envelope. The host and CLIs speak this over
 /// Unix domain sockets; peer UID and socket/token file permissions provide
 /// the OS-level boundary.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ControlEnvelope {
     pub protocol: u32,
     pub token: String,
@@ -225,6 +229,86 @@ pub fn encode_control(envelope: &ControlEnvelope) -> Result<Vec<u8>, bincode::Er
 
 pub fn decode_control(bytes: &[u8]) -> Result<ControlEnvelope, bincode::Error> {
     bincode::deserialize(bytes)
+}
+
+/// Control envelope v2: same `protocol`/`token`/`request` shape as v1 plus
+/// the logical v-kernel selection. The kernel target is a control routing
+/// choice only; data identity still comes from the kernel call context.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ControlEnvelopeV2 {
+    pub protocol: u32,
+    pub token: String,
+    pub vkernel: Option<String>,
+    pub request: RpcRequest,
+}
+
+pub fn encode_control_v2(envelope: &ControlEnvelopeV2) -> Result<Vec<u8>, bincode::Error> {
+    bincode::serialize(envelope)
+}
+
+pub fn decode_control_v2(bytes: &[u8]) -> Result<ControlEnvelopeV2, bincode::Error> {
+    bincode::deserialize(bytes)
+}
+
+/// Decoded control frame, either legacy v1 or v2. Used by the single control
+/// socket to accept both envelope versions transparently.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ControlFrame {
+    V1(ControlEnvelope),
+    V2(ControlEnvelopeV2),
+}
+
+impl ControlFrame {
+    pub fn protocol(&self) -> u32 {
+        match self {
+            Self::V1(envelope) => envelope.protocol,
+            Self::V2(envelope) => envelope.protocol,
+        }
+    }
+
+    pub fn token(&self) -> &str {
+        match self {
+            Self::V1(envelope) => &envelope.token,
+            Self::V2(envelope) => &envelope.token,
+        }
+    }
+
+    pub fn vkernel(&self) -> Option<&str> {
+        match self {
+            Self::V1(_) => None,
+            Self::V2(envelope) => envelope.vkernel.as_deref(),
+        }
+    }
+
+    pub fn request(&self) -> &RpcRequest {
+        match self {
+            Self::V1(envelope) => &envelope.request,
+            Self::V2(envelope) => &envelope.request,
+        }
+    }
+
+    pub fn request_id(&self) -> u64 {
+        self.request().id
+    }
+
+    pub fn into_request(self) -> RpcRequest {
+        match self {
+            Self::V1(envelope) => envelope.request,
+            Self::V2(envelope) => envelope.request,
+        }
+    }
+}
+
+/// Decodes both v1 and v2 control envelopes from the same socket frame.
+/// The wire `protocol` field selects the version; v2 is attempted first so
+/// v1 frames can never be misread as v2.
+pub fn decode_control_frame(bytes: &[u8]) -> Result<ControlFrame, bincode::Error> {
+    if let Ok(envelope) = decode_control_v2(bytes) {
+        if envelope.protocol == CONTROL_PROTOCOL_VERSION_V2 {
+            return Ok(ControlFrame::V2(envelope));
+        }
+    }
+    decode_control(bytes).map(ControlFrame::V1)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -641,6 +725,138 @@ pub struct SchemaStatusResponse {
     pub pending: Vec<u32>,
 }
 
+/// Kernel/v-kernel control plane v2 types (design §2.4, §8.1).
+pub const KERNEL_CONTROL_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelCreateRequest {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub kernel_services: Option<Vec<String>>,
+    #[serde(default)]
+    pub plugins: Option<Vec<String>>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// Target request for status/start/stop/delete/enable/disable/config/grant.
+/// The target may be given here or carried by `ControlEnvelopeV2::vkernel`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelTargetRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub purge_data: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelSwitchRequest {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelCurrentResponse {
+    pub current: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelPinSummary {
+    pub layer: String,
+    pub artifact_sha256: String,
+    pub manifest_sha256: String,
+    pub interface_hash: String,
+    pub state_schema: u32,
+    pub trust_class: String,
+}
+
+/// Public control view of a v-kernel. It never contains store_uid, physical
+/// store/table/path or any plugin state/config data.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelInfo {
+    pub id: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub running: bool,
+    pub phase: String,
+    pub current: bool,
+    pub kernel_base_revision: u64,
+    pub kernel_services: Vec<String>,
+    pub plugins: Vec<String>,
+    pub pins: BTreeMap<String, VKernelPinSummary>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelListResponse {
+    pub format_version: u32,
+    pub current: String,
+    pub vkernels: Vec<VKernelInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelConfigRequest {
+    #[serde(default)]
+    pub vkernel: Option<String>,
+    pub plugin_id: String,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub value_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelConfigResponse {
+    pub plugin_id: String,
+    pub found: bool,
+    pub value: String,
+    pub value_hex: String,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelGrantRequest {
+    #[serde(default)]
+    pub vkernel: Option<String>,
+    pub plugin_id: String,
+    pub service: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelGrantResponse {
+    pub ok: bool,
+    pub plugin_id: String,
+    pub service: String,
+    pub effective: bool,
+    #[serde(default)]
+    pub removed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelOkResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub vkernel: Option<String>,
+    #[serde(default)]
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub purged_data: Option<bool>,
+}
+
 /// Encodes a structured RPC request/response payload.
 pub fn encode_typed<T: Serialize>(value: &T) -> Result<Vec<u8>, RpcError> {
     bincode::serialize(value).map_err(|error| RpcError::new("ENCODE", error.to_string()))
@@ -796,6 +1012,99 @@ mod tests {
         assert!(request.interfaces.is_empty());
         assert_eq!(request.plugin_id, "demo");
         assert_eq!(request.services, vec!["/demo"]);
+    }
+
+    #[test]
+    fn control_v2_frame_decodes_v1_and_v2_unambiguously() {
+        let request = RpcRequest {
+            version: RPC_VERSION,
+            id: 11,
+            service: "/demo/a".into(),
+            method: "ping".into(),
+            payload: b"hello".to_vec(),
+        };
+        let v1 = ControlEnvelope {
+            protocol: CONTROL_PROTOCOL_VERSION,
+            token: "tok".into(),
+            request: request.clone(),
+        };
+        let v2 = ControlEnvelopeV2 {
+            protocol: CONTROL_PROTOCOL_VERSION_V2,
+            token: "tok2".into(),
+            vkernel: Some("alpha".into()),
+            request: request.clone(),
+        };
+        let v2_default = ControlEnvelopeV2 {
+            protocol: CONTROL_PROTOCOL_VERSION_V2,
+            token: "tok3".into(),
+            vkernel: None,
+            request: request.clone(),
+        };
+        match decode_control_frame(&encode_control(&v1).unwrap()).unwrap() {
+            ControlFrame::V1(decoded) => {
+                assert_eq!(decoded.token, "tok");
+                assert_eq!(decoded.request, request);
+            }
+            other => panic!("expected v1, got {other:?}"),
+        }
+        match decode_control_frame(&encode_control_v2(&v2).unwrap()).unwrap() {
+            ControlFrame::V2(decoded) => {
+                assert_eq!(decoded.token, "tok2");
+                assert_eq!(decoded.vkernel.as_deref(), Some("alpha"));
+                assert_eq!(decoded.request, request);
+            }
+            other => panic!("expected v2, got {other:?}"),
+        }
+        match decode_control_frame(&encode_control_v2(&v2_default).unwrap()).unwrap() {
+            ControlFrame::V2(decoded) => {
+                assert_eq!(decoded.vkernel, None);
+                assert_eq!(decoded.request, request);
+            }
+            other => panic!("expected v2 default, got {other:?}"),
+        }
+        assert!(decode_control_frame(b"not-an-envelope").is_err());
+    }
+
+    #[test]
+    fn vkernel_control_types_roundtrip_and_reject_unknown_fields() {
+        let create = VKernelCreateRequest {
+            id: "alpha".into(),
+            display_name: Some("Alpha".into()),
+            kernel_services: Some(vec!["nexusdb".into()]),
+            plugins: Some(vec!["plugin-a".into()]),
+            enabled: Some(true),
+        };
+        let encoded = serde_json::to_string(&create).unwrap();
+        assert_eq!(
+            serde_json::from_str::<VKernelCreateRequest>(&encoded).unwrap(),
+            create
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        value["store_uid"] = serde_json::json!("store-0001");
+        assert!(serde_json::from_value::<VKernelCreateRequest>(value).is_err());
+
+        let info = VKernelInfo {
+            id: "alpha".into(),
+            display_name: "Alpha".into(),
+            enabled: true,
+            running: false,
+            phase: "stopped".into(),
+            current: false,
+            kernel_base_revision: 0,
+            kernel_services: vec!["nexusdb".into()],
+            plugins: vec!["plugin-a".into()],
+            pins: BTreeMap::new(),
+            last_error: None,
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert!(json.get("store_uid").is_none());
+        assert!(json.get("store_binding").is_none());
+        assert!(json.get("config").is_none());
+        assert!(json.get("state").is_none());
+        assert!(serde_json::from_value::<VKernelInfo>(json.clone()).is_ok());
+        let mut bad = json;
+        bad["store_uid"] = serde_json::json!("store-0001");
+        assert!(serde_json::from_value::<VKernelInfo>(bad).is_err());
     }
 
     #[test]

@@ -172,7 +172,7 @@ pub fn is_absolute_data_dir_path(value: &str) -> bool {
     value.starts_with('/') || is_windows_absolute_path(value)
 }
 
-fn normalize_cli_data_dir(path: &Path) -> PathBuf {
+pub(crate) fn normalize_cli_data_dir(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if !cfg!(windows) && is_windows_absolute_path(&raw) {
         // Preserve Windows absolute syntax for config validation/tests on Unix;

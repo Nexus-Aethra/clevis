@@ -41,6 +41,7 @@ mod gc;
 mod lock;
 mod manifest;
 mod model;
+pub mod profile;
 mod repo;
 mod resolve;
 mod revision;

@@ -503,6 +503,8 @@ pub struct Runtime {
     next_stream: AtomicU64,
     capability_authority: CapabilityAuthority,
     library_cache: Arc<LibraryCache>,
+    pub(crate) kernel_core: Option<Arc<crate::kernel::KernelCore>>,
+    pub(crate) vkernel_id: Option<clevis_kernel_api::VKernelId>,
 }
 
 mod events;

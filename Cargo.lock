@@ -910,6 +910,7 @@ dependencies = [
  "clevis-abi",
  "clevis-kernel-api",
  "clevis-manifest",
+ "clevis-repo",
  "clevis-rpc",
  "clevis-trust",
  "libc",
@@ -924,9 +925,11 @@ name = "clevis-host"
 version = "0.1.0"
 dependencies = [
  "clevis-core",
+ "clevis-kernel-api",
  "clevis-manifest",
  "clevis-package",
  "clevis-registry",
+ "clevis-repo",
  "clevis-rpc",
  "clevis-trust",
  "libc",
@@ -982,6 +985,14 @@ dependencies = [
 
 [[package]]
 name = "clevis-plugin-gateway-client"
+version = "0.1.0"
+dependencies = [
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+]
+
+[[package]]
+name = "clevis-plugin-legacy-v9-fixture"
 version = "0.1.0"
 dependencies = [
  "clevis-plugin-sdk",

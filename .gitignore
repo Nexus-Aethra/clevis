@@ -40,6 +40,7 @@ permissions.json
 .clevis-ext/
 .clevis-perm/
 .clevis-storage/
+.clevis-vkernel/
 .clevis-registry/
 .clevis-package/
 .clevis-ui/

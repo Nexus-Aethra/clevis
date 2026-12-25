@@ -7,11 +7,14 @@ mod backend;
 mod events;
 mod host_api;
 mod invocation;
+pub mod kernel;
 mod library_cache;
 mod loader;
 mod regions;
 mod runtime;
 mod tasks;
+pub mod test_harness;
+pub mod vkernel;
 
 pub use backend::{
     plugin_backends, BackendKind, CapabilityAuthority, CapabilityToken, PluginBackendInfo,
@@ -23,11 +26,16 @@ pub use invocation::{
     current_invocation_caller, current_invocation_scope, current_invocation_vkernel,
     enter_invocation_scope, resolve_vkernel, InvocationScope, InvocationScopeGuard,
 };
+pub use kernel::context::{CallOrigin, KernelCallContext};
+pub use kernel::{
+    AuditEntry, BindingInfo, Kernel, KernelOptions, KernelStoreStats, VKernelHandle, VKernelSpec,
+};
 pub use library_cache::{LibraryCache, LibraryCacheKey, LibraryEntry};
 pub use loader::{inspect_library, plugin_library_path, LibraryInfo};
 pub use regions::{RegionStats, SharedRegionManager};
 pub use runtime::{Generation, GenerationState, Runtime};
 pub use tasks::TaskState;
+pub use test_harness::{KernelHarness, VKernelClient};
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -63,6 +71,30 @@ pub enum CoreError {
     StateMigration(String),
     #[error("lock poisoned: {0}")]
     Poisoned(String),
+    #[error("{code}: {message}")]
+    Kernel { code: String, message: String },
+}
+
+impl CoreError {
+    pub fn kernel(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Kernel {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn kernel_code(&self) -> Option<&str> {
+        match self {
+            Self::Kernel { code, .. } => Some(code.as_str()),
+            _ => None,
+        }
+    }
+}
+
+impl From<clevis_repo::profile::ProfileError> for CoreError {
+    fn from(error: clevis_repo::profile::ProfileError) -> Self {
+        Self::kernel(error.code, error.message)
+    }
 }
 
 /// KV key prefix for a plugin's configuration snapshot.
@@ -84,6 +116,7 @@ pub fn state_prefix(plugin_id: &str) -> Vec<u8> {
 
 pub fn rpc_error_from_core(error: &CoreError) -> RpcError {
     match error {
+        CoreError::Kernel { code, message } => RpcError::new(code.clone(), message.clone()),
         CoreError::PermissionDenied { .. } => RpcError::new("PERMISSION_DENIED", error.to_string()),
         CoreError::NotFound(_) => RpcError::new("NOT_FOUND", error.to_string()),
         CoreError::GenerationRetired(_) => RpcError::new("GENERATION_RETIRED", error.to_string()),

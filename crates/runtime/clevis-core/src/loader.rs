@@ -256,7 +256,7 @@ impl NativeLoader {
                 runtime: Arc::downgrade(runtime),
                 caller_id: spec.id.clone(),
                 generation_id,
-                home_vkernel: None,
+                home_vkernel: runtime.vkernel_id().cloned(),
             });
             let host = host_api();
             let instance = unsafe {

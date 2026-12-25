@@ -19,6 +19,14 @@ use crate::system::HostSystem;
 const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
 
 pub fn serve(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--headless") {
+        let filtered: Vec<String> = args
+            .iter()
+            .filter(|arg| arg.as_str() != "--headless")
+            .cloned()
+            .collect();
+        return crate::commands::headless_serve(&filtered);
+    }
     let (config, leftover) = HostConfig::resolve(args)?;
     if !leftover.is_empty() {
         return Err(format!("unknown option: {}", leftover[0]));

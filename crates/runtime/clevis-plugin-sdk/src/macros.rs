@@ -7,6 +7,30 @@
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin:ty, $id:literal, $version:literal) => {
+        $crate::__export_plugin_impl!(
+            $plugin,
+            $id,
+            $version,
+            $crate::SDK_API_MIN,
+            $crate::clevis_abi::HOST_API_VERSION
+        );
+    };
+}
+
+/// Exports a legacy HostApi v9 fixture/plugin descriptor (`api_min=1`,
+/// `api_max=9`). Used to verify the host's 9..=10 negotiation and legacy
+/// v-kernel state compatibility; production plugins use `export_plugin!`.
+#[macro_export]
+macro_rules! export_plugin_legacy_v9 {
+    ($plugin:ty, $id:literal, $version:literal) => {
+        $crate::__export_plugin_impl!($plugin, $id, $version, 1u32, 9u32);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_plugin_impl {
+    ($plugin:ty, $id:literal, $version:literal, $api_min:expr, $api_max:expr) => {
         const __CLEVIS_PLUGIN_ID: &[u8] = concat!($id, "\0").as_bytes();
         const __CLEVIS_PLUGIN_VERSION: &[u8] = concat!($version, "\0").as_bytes();
 
@@ -15,8 +39,8 @@ macro_rules! export_plugin {
                 descriptor_size: $crate::clevis_abi::PluginDescriptor::SIZE as u32,
                 abi_version: $crate::clevis_abi::ABI_VERSION,
                 interface_hash: <$plugin as $crate::Plugin>::INTERFACE_HASH,
-                api_min: $crate::SDK_API_MIN,
-                api_max: $crate::clevis_abi::HOST_API_VERSION,
+                api_min: $api_min,
+                api_max: $api_max,
                 capabilities: <$plugin as $crate::Plugin>::CAPABILITIES,
                 plugin_id_ptr: __CLEVIS_PLUGIN_ID.as_ptr(),
                 plugin_id_len: __CLEVIS_PLUGIN_ID.len() - 1,

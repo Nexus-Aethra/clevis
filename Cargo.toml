@@ -13,6 +13,7 @@ members = [
   "crates/runtime/clevis-package",
   "crates/runtime/clevis-core",
   "crates/runtime/clevis-plugin-sdk",
+  "crates/runtime/clevis-plugin-legacy-v9-fixture",
   "crates/app/clevis-host",
   "crates/app/clevis-cli",
   "crates/app/clevis-ui-gpui",

@@ -1,0 +1,12 @@
+[package]
+name = "clevis-plugin-legacy-v9-fixture"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "clevis_plugin_legacy_v9_fixture"
+crate-type = ["cdylib"]
+
+[dependencies]
+clevis-plugin-sdk = { path = "../clevis-plugin-sdk" }
+clevis-rpc = { path = "../../foundation/clevis-rpc" }

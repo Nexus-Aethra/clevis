@@ -19,6 +19,8 @@ fn run() -> Result<(), String> {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         println!("usage:");
         println!("  clevis-host serve [--config FILE] [--plugin-dir DIR] [--data-dir DIR] [--autostart-dir DIR] [--control-socket PATH]");
+        println!("  clevis-host headless [--config-root DIR | --config FILE] [--plugin-dir DIR] [--control-socket PATH]");
+        println!("  clevis-host serve --headless [--config-root DIR | --config FILE] [--plugin-dir DIR] [--control-socket PATH]");
         println!("  clevis-host state-demo [--config FILE] [--plugin-dir DIR] [--data-dir DIR] [--a-v2 LIB_A_V2]");
         println!("  clevis-host demo --a LIB_A --b LIB_B [--a-manifest FILE] [--b-manifest FILE]");
         println!("  clevis-host reload-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");
@@ -33,6 +35,7 @@ fn run() -> Result<(), String> {
         "state-demo" => commands::state_demo(&args[1..]),
         "bench" => commands::bench(&args[1..]),
         "serve" => commands::serve(&args[1..]),
+        "headless" => commands::headless_serve(&args[1..]),
         other => Err(format!("unknown command: {other}")),
     }
 }

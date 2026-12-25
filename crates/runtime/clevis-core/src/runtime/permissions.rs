@@ -30,6 +30,8 @@ impl Runtime {
             next_stream: AtomicU64::new(1),
             capability_authority: CapabilityAuthority::new(),
             library_cache: Arc::new(LibraryCache::new()),
+            kernel_core: None,
+            vkernel_id: None,
         }
     }
 
@@ -37,6 +39,25 @@ impl Runtime {
     pub fn with_library_cache(mut self, cache: Arc<LibraryCache>) -> Self {
         self.library_cache = cache;
         self
+    }
+
+    /// Binds this v-kernel runtime to the kernel-backed data plane.
+    pub(crate) fn with_kernel(
+        mut self,
+        kernel_core: Arc<crate::kernel::KernelCore>,
+        vkernel_id: clevis_kernel_api::VKernelId,
+    ) -> Self {
+        self.kernel_core = Some(kernel_core);
+        self.vkernel_id = Some(vkernel_id);
+        self
+    }
+
+    pub(crate) fn kernel_core(&self) -> Option<&Arc<crate::kernel::KernelCore>> {
+        self.kernel_core.as_ref()
+    }
+
+    pub fn vkernel_id(&self) -> Option<&clevis_kernel_api::VKernelId> {
+        self.vkernel_id.as_ref()
     }
 
     pub fn library_cache(&self) -> Arc<LibraryCache> {

@@ -2,6 +2,32 @@ use super::routing::*;
 use super::*;
 
 impl Runtime {
+    /// Stops accepting new calls and closes every loaded plugin (invoking the
+    /// manifest `close` lifecycle hook) before releasing library references.
+    pub fn shutdown(self: &Arc<Self>) -> Result<(), CoreError> {
+        let mut ids: Vec<String> = self
+            .plugins
+            .lock()
+            .map_err(lock_error)?
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids.reverse();
+        let mut first_error = None;
+        for plugin_id in ids {
+            if let Err(error) = self.unload_plugin(&plugin_id, false) {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// Returns (effective config, whether it should be written back to the store).
     /// Explicit config is always persisted; inherited config is reused untouched.
     pub(super) fn resolve_config(&self, plugin_id: &str, config: &[u8]) -> (Vec<u8>, bool) {
