@@ -82,6 +82,13 @@ pub fn headless_serve(args: &[String]) -> Result<(), String> {
         .control_socket
         .clone()
         .unwrap_or_else(|| profile.control_socket.clone());
+    // Embedded renderer plugins (ui-renderer/r-gpui) attach to this host's
+    // authenticated control socket through the environment, matching legacy
+    // serve. Kernel hosts use the per-v-kernel window model (P5 / N7).
+    std::env::set_var("CLEVIS_HOST_CONTROL_SOCKET", &socket);
+    if std::env::var_os("CLEVIS_UI_WINDOW_MODEL").is_none() {
+        std::env::set_var("CLEVIS_UI_WINDOW_MODEL", "vkernel");
+    }
     let mut options = KernelOptions::new();
     for dir in &parsed.plugin_dirs {
         options = options.with_plugin_dir(dir.clone());

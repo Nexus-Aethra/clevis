@@ -60,3 +60,6 @@ artifacts/
 # P4 kernel e2e + legacy gateway staging
 .clevis-p4/
 .clevis-gateway/
+
+# P5 kernel/UI e2e staging
+.clevis-p5/

@@ -4,6 +4,7 @@ use crate::interaction::{
     collect_surface_elements, element_key_for, sort_elements,
     InteractiveElement as UiInteractiveElement, SharedInteraction, TextInputError,
 };
+use crate::kernel::KernelUiState;
 use crate::model::{
     category_label, effective_settings_category, settings_categories, ActionOrigin, DetailPage,
     Notice, PendingAction, SettingsState, SETTINGS_SHELL_ANIMATION_MS,
@@ -97,6 +98,11 @@ pub struct ClevisUi {
     show_activity: bool,
     settings: SettingsState,
     settings_close_task: Option<Task<()>>,
+    kernel_ui: KernelUiState,
+    kernel_selected_plugins: BTreeSet<String>,
+    window_scope: Option<String>,
+    window_title: String,
+    multi_window: bool,
     pending: Option<PendingAction>,
     notice: Option<Notice>,
     launch_entries: Vec<crate::launch::LaunchEntryView>,
@@ -132,6 +138,9 @@ impl ClevisUi {
         appearance_runtime: Arc<std::sync::Mutex<AppearanceRuntime>>,
         stop: Arc<AtomicBool>,
         interaction: SharedInteraction,
+        window_scope: Option<String>,
+        window_title: String,
+        multi_window: bool,
     ) -> Self {
         let worker_stop = stop.clone();
         let (cmd_tx, event_rx, worker_handle) = spawn_worker(client, worker_stop);
@@ -305,6 +314,11 @@ impl ClevisUi {
             show_activity: true,
             settings: SettingsState::default(),
             settings_close_task: None,
+            kernel_ui: KernelUiState::default(),
+            kernel_selected_plugins: BTreeSet::new(),
+            window_scope,
+            window_title,
+            multi_window,
             pending: None,
             notice: None,
             launch_entries: Vec::new(),
@@ -593,6 +607,9 @@ impl ClevisUi {
             launch_page: self.launch_page,
             appearance: self.appearance,
             system_dark: self.system_dark,
+            kernel_state: &self.kernel_ui,
+            kernel_selected_plugins: &self.kernel_selected_plugins,
+            window_scope: self.window_scope.as_deref(),
         }
     }
 
@@ -942,6 +959,16 @@ impl ClevisUi {
                     let notice = Notice { text, tone };
                     self.notice = Some(notice.clone());
                     self.launch_feedback = Some(notice);
+                }
+                WorkerEvent::Kernel { state } => {
+                    self.kernel_ui = *state;
+                    let selected = &mut self.kernel_selected_plugins;
+                    selected.retain(|plugin_id| {
+                        self.kernel_ui
+                            .plugins
+                            .iter()
+                            .any(|plugin| plugin.available && &plugin.id == plugin_id)
+                    });
                 }
                 WorkerEvent::PackageResult {
                     id,
@@ -1449,6 +1476,113 @@ impl ClevisUi {
             }
             "admin.cancel" => {
                 self.pending = None;
+            }
+            "kernel.plugin.toggle" => {
+                if let Some(plugin_id) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("plugin"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|plugin_id| !plugin_id.is_empty())
+                {
+                    if !self.kernel_selected_plugins.remove(plugin_id) {
+                        self.kernel_selected_plugins.insert(plugin_id.to_string());
+                    }
+                }
+            }
+            "kernel.create" => {
+                let id = self
+                    .input_text(
+                        &element_key_for(&ActionOrigin::Local, "clevis.kernel.create.id"),
+                        None,
+                    )
+                    .trim()
+                    .to_string();
+                let display_name = self
+                    .input_text(
+                        &element_key_for(&ActionOrigin::Local, "clevis.kernel.create.name"),
+                        None,
+                    )
+                    .trim()
+                    .to_string();
+                if id.is_empty() {
+                    self.notice = Some(Notice {
+                        text: "Enter a v-kernel name first".into(),
+                        tone: UiTone::Warning,
+                    });
+                } else {
+                    let plugins: Vec<String> =
+                        self.kernel_selected_plugins.iter().cloned().collect();
+                    let mut request = json!({"id": id, "plugins": plugins});
+                    if !display_name.is_empty() {
+                        request["display_name"] = json!(display_name);
+                    }
+                    let label = format!("create v-kernel {id}");
+                    let _ = self.cmd_tx.send(WorkerCommand::AdminAction {
+                        label: label.clone(),
+                        method: "vkernel.create".into(),
+                        payload: request,
+                    });
+                    self.notice = Some(Notice {
+                        text: format!("Requested {label}"),
+                        tone: UiTone::Info,
+                    });
+                }
+            }
+            "vkernel.start" | "vkernel.stop" | "vkernel.enable" | "vkernel.disable"
+            | "vkernel.switch" => {
+                let id = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+                match id {
+                    Some(id) => {
+                        let label = format!("{action} {id}");
+                        let _ = self.cmd_tx.send(WorkerCommand::AdminAction {
+                            label: label.clone(),
+                            method: action.to_string(),
+                            payload: json!({"id": id}),
+                        });
+                        self.notice = Some(Notice {
+                            text: format!("Requested {label}"),
+                            tone: UiTone::Info,
+                        });
+                    }
+                    None => {
+                        self.notice = Some(Notice {
+                            text: format!("{action} requires a v-kernel id"),
+                            tone: UiTone::Warning,
+                        });
+                    }
+                }
+            }
+            "data_dir.migrate.request" => {
+                let target = self
+                    .input_text(
+                        &element_key_for(&ActionOrigin::Local, "clevis.data.target"),
+                        None,
+                    )
+                    .trim()
+                    .to_string();
+                if target.is_empty() {
+                    self.notice = Some(Notice {
+                        text: "Enter a new data directory path first".into(),
+                        tone: UiTone::Warning,
+                    });
+                } else {
+                    self.pending = Some(PendingAction {
+                        label: format!("Migrate data_dir to {target}"),
+                        method: "data_dir.migrate".into(),
+                        payload: json!({"new_data_dir": target}),
+                    });
+                    self.notice = Some(Notice {
+                        text: "Review the migration confirmation below".into(),
+                        tone: UiTone::Info,
+                    });
+                }
             }
             "launch.page.prev" => {
                 self.launch_page = self.launch_page.saturating_sub(1);
@@ -2134,7 +2268,7 @@ impl ClevisUi {
                 .justify_center()
                 .text_size(rems(0.75))
         };
-        div()
+        let mut titlebar = div()
             .id("clevis-window-titlebar")
             .w_full()
             .h(px(28.))
@@ -2157,7 +2291,19 @@ impl ClevisUi {
                             cx.stop_propagation();
                         }),
                     ),
-            )
+            );
+        if self.multi_window {
+            titlebar = titlebar.child(
+                div()
+                    .flex_none()
+                    .px(px(8.))
+                    .text_size(rems(0.6875))
+                    .font_stack(UI_FONT)
+                    .text_color(theme.text_muted())
+                    .child(SharedString::from(self.window_title.clone())),
+            );
+        }
+        titlebar
             .child(
                 button_style()
                     .id("clevis-window-minimize")
@@ -2174,8 +2320,12 @@ impl ClevisUi {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.text_faint().opacity(0.18)))
                     .child("×")
-                    .on_click(cx.listener(|_this, _event, _window, cx| {
-                        cx.quit();
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        if this.multi_window {
+                            window.remove_window();
+                        } else {
+                            cx.quit();
+                        }
                     })),
             )
             .into_any_element()

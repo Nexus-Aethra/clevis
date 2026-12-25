@@ -201,6 +201,24 @@ fn execute_in_caller(
     }
 }
 
+/// Migrates the profile's data_dir using the same validated copy+verify+atomic
+/// switch path as `clevis data-dir migrate` (old data_dir is retained).
+pub(crate) fn migrate_data_dir_for_profile(
+    profile: &clevis_repo::profile::Profile,
+    new_data_dir: &std::path::Path,
+) -> Result<clevis_repo::profile::MigrationOutcome, clevis_repo::profile::ProfileError> {
+    let standard_config_file = profile.config_root.join(clevis_repo::CONFIG_FILE_NAME);
+    if profile.config_file == standard_config_file {
+        clevis_repo::profile::migrate_profile(Some(&profile.config_root), None, new_data_dir)
+    } else {
+        clevis_repo::profile::migrate_profile(None, Some(&profile.config_file), new_data_dir)
+    }
+}
+
+fn profile_error_to_core(error: clevis_repo::profile::ProfileError) -> CoreError {
+    CoreError::kernel(error.code, error.message)
+}
+
 /// Handles kernel/v-kernel control methods (JSON payloads). The same handler
 /// is used by the headless control socket and direct tests.
 pub fn handle_control(
@@ -295,6 +313,61 @@ pub fn handle_control(
                 "data": data_summary,
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.plugins" => {
+            let catalog =
+                kernel.core.catalog.read().map_err(|_| {
+                    CoreError::kernel("KERNEL_BUSY", "kernel catalog lock poisoned")
+                })?;
+            let mut plugins = Vec::new();
+            for entry in catalog.entries.values() {
+                if entry.layer != clevis_manifest::Layer::VKernel {
+                    continue;
+                }
+                plugins.push(json!({
+                    "id": entry.plugin_id,
+                    "version": entry.manifest.plugin.version,
+                    "description": entry.manifest.plugin.description,
+                    "available": entry.artifact_sha256.is_some(),
+                }));
+            }
+            serde_json::to_vec(&json!({
+                "format_version": clevis_rpc::KERNEL_CONTROL_FORMAT_VERSION,
+                "plugins": plugins,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "data_dir.show" | "data_dir.status" => {
+            let profile = &kernel.core.profile;
+            let format = clevis_repo::profile::read_layout_format(&profile.data_dir)
+                .map_err(profile_error_to_core)?;
+            serde_json::to_vec(&json!({
+                "config_root": profile.config_root.to_string_lossy(),
+                "config_file": profile.config_file.to_string_lossy(),
+                "data_dir": profile.data_dir.to_string_lossy(),
+                "control_socket": profile.control_socket.to_string_lossy(),
+                "format_version": format.format_version,
+                "root_kind": format.root_kind,
+                "trust_policy": profile.trust_policy,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "data_dir.migrate" => {
+            let value = parse_value(payload)?;
+            let target = object_field_string(&value, &["new_data_dir", "path"])?
+                .map(|path| path.trim().to_string())
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| {
+                    CoreError::kernel(
+                        "BAD_REQUEST",
+                        "data_dir.migrate requires a non-empty new_data_dir path",
+                    )
+                })?;
+            let outcome =
+                migrate_data_dir_for_profile(&kernel.core.profile, std::path::Path::new(&target))
+                    .map_err(profile_error_to_core)?;
+            serde_json::to_vec(&outcome)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }
         "vkernel.list" => {
             let response = kernel.list_vkernels_response()?;
@@ -684,5 +757,107 @@ pub fn handle_control(
             "UNKNOWN_CONTROL_METHOD",
             format!("unknown kernel control method: {other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::migrate_data_dir_for_profile;
+    use clevis_repo::profile::{init_profile, open_profile, try_lock_data_dir};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_root(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "clevis-p5-control-{name}-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn data_dir_migration_helper_copies_verifies_switches_atomically_and_retains_old() {
+        let temp = temp_root("migrate");
+        let config_root = temp.join("config");
+        let old_data = temp.join("old-data");
+        let new_data = temp.join("new-data");
+        let profile = init_profile(Some(&config_root), None, &old_data).unwrap();
+        fs::create_dir_all(old_data.join("kernel/meta")).unwrap();
+        fs::write(old_data.join("kernel/meta/marker.txt"), b"migrate-marker").unwrap();
+
+        let outcome = migrate_data_dir_for_profile(&profile, &new_data).unwrap();
+        assert!(outcome.old_data_dir_retained);
+        assert_eq!(outcome.new_data_dir, new_data.to_string_lossy());
+        assert_eq!(
+            fs::read(new_data.join("kernel/meta/marker.txt")).unwrap(),
+            b"migrate-marker"
+        );
+        assert_eq!(
+            fs::read(old_data.join("kernel/meta/marker.txt")).unwrap(),
+            b"migrate-marker",
+            "old data_dir must be retained as backup"
+        );
+        let reopened = open_profile(Some(&config_root), None).unwrap();
+        assert_eq!(reopened.data_dir, new_data);
+
+        assert_eq!(
+            migrate_data_dir_for_profile(&reopened, &new_data)
+                .unwrap_err()
+                .code,
+            "DATA_DIR_SAME_AS_CURRENT"
+        );
+        assert_eq!(
+            migrate_data_dir_for_profile(&reopened, &new_data.join("nested"))
+                .unwrap_err()
+                .code,
+            "DATA_DIR_OVERLAPS_CURRENT"
+        );
+        let inside_config = config_root.join("inside-data");
+        assert_eq!(
+            migrate_data_dir_for_profile(&reopened, &inside_config)
+                .unwrap_err()
+                .code,
+            "DATA_DIR_INSIDE_CONFIG_ROOT"
+        );
+        let occupied = temp.join("occupied");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("junk"), b"x").unwrap();
+        assert_eq!(
+            migrate_data_dir_for_profile(&reopened, &occupied)
+                .unwrap_err()
+                .code,
+            "DATA_DIR_NOT_EMPTY"
+        );
+        let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn data_dir_migration_helper_requires_stopped_host_when_kernel_lock_is_held() {
+        let temp = temp_root("locked");
+        let config_root = temp.join("config");
+        let old_data = temp.join("old-data");
+        let new_data = temp.join("new-data");
+        let profile = init_profile(Some(&config_root), None, &old_data).unwrap();
+        let lock = try_lock_data_dir(&old_data).unwrap().unwrap();
+
+        let error = migrate_data_dir_for_profile(&profile, &new_data).unwrap_err();
+        assert_eq!(error.code, "DATA_DIR_CHANGE_REQUIRES_STOP");
+        let reopened = open_profile(Some(&config_root), None).unwrap();
+        assert_eq!(reopened.data_dir, old_data);
+        assert!(!new_data.exists());
+
+        drop(lock);
+        let _ = fs::remove_dir_all(temp);
     }
 }

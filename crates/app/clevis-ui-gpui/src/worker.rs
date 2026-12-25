@@ -1,4 +1,7 @@
 use crate::control::ControlClient;
+use crate::kernel::{
+    DataDirInfo, KernelPluginOption, KernelPluginsResponse, KernelServicesResponse, KernelUiState,
+};
 use crate::launch::{LaunchEntriesResponse, LaunchEntryView};
 use clevis_rpc::{AuditEvent, AuditListResponse, ControlSnapshot};
 use clevis_ui::{ActionResponse, SyncResponse, UiSurface, UiTone};
@@ -75,6 +78,10 @@ pub enum WorkerEvent {
         format: String,
         message: String,
         tone: UiTone,
+    },
+    /// Polled kernel control-plane view for the Kernel / Data location pages.
+    Kernel {
+        state: Box<KernelUiState>,
     },
 }
 
@@ -162,6 +169,9 @@ fn run_worker(
     let mut last_launch_error: Option<String> = None;
     let mut last_remote: Vec<UiSurface> = Vec::new();
     let mut last_remote_error: Option<String> = None;
+    let mut next_kernel_poll = Instant::now();
+    let mut last_kernel = KernelUiState::default();
+    let mut kernel_sent = false;
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -171,6 +181,7 @@ fn run_worker(
             match command {
                 WorkerCommand::RefreshAdmin => {
                     next_admin_poll = Instant::now();
+                    next_kernel_poll = Instant::now();
                 }
                 WorkerCommand::AdminAction {
                     label,
@@ -179,12 +190,13 @@ fn run_worker(
                 } => {
                     let (text, tone) = match client.control_json(&method, &payload) {
                         Ok(_) => (format!("{label}: ok"), UiTone::Success),
-                        Err(error) => (shorten(format!("{label}: {error}"), 240), UiTone::Danger),
+                        Err(error) => (shorten(format!("{label}: {error}"), 640), UiTone::Danger),
                     };
                     if !notice(&event_tx, text, tone) {
                         return;
                     }
                     next_admin_poll = Instant::now();
+                    next_kernel_poll = Instant::now();
                 }
                 WorkerCommand::SaveAppearance {
                     mode,
@@ -531,8 +543,84 @@ fn run_worker(
             }
         }
 
+        if Instant::now() >= next_kernel_poll {
+            let state = fetch_kernel_state(&client, last_kernel.clone());
+            if state != last_kernel || !kernel_sent {
+                last_kernel = state.clone();
+                kernel_sent = true;
+                if !send(
+                    &event_tx,
+                    WorkerEvent::Kernel {
+                        state: Box::new(state),
+                    },
+                ) {
+                    return;
+                }
+            }
+            next_kernel_poll = Instant::now() + Duration::from_millis(900);
+        }
+
         thread::sleep(Duration::from_millis(30));
     }
+}
+
+fn kernel_call(client: &ControlClient, method: &str, payload: &Value) -> Result<Value, String> {
+    client.control_json_timeout(method, payload, Duration::from_millis(1200))
+}
+
+fn decode_kernel<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|error| format!("decode {method}: {error}"))
+}
+
+fn fetch_kernel_state(client: &ControlClient, previous: KernelUiState) -> KernelUiState {
+    let mut state = previous;
+    match kernel_call(client, "vkernel.list", &json!({})) {
+        Ok(value) => {
+            match decode_kernel::<clevis_rpc::VKernelListResponse>("vkernel.list", value) {
+                Ok(list) => {
+                    state.list = Some(list);
+                    state.list_error = None;
+                }
+                Err(error) => state.list_error = Some(shorten(error, 300)),
+            }
+        }
+        Err(error) => state.list_error = Some(shorten(error, 300)),
+    }
+    match kernel_call(client, "kernel.services", &json!({})) {
+        Ok(value) => match decode_kernel::<KernelServicesResponse>("kernel.services", value) {
+            Ok(services) => {
+                state.services = Some(services);
+                state.services_error = None;
+            }
+            Err(error) => state.services_error = Some(shorten(error, 300)),
+        },
+        Err(error) => state.services_error = Some(shorten(error, 300)),
+    }
+    match kernel_call(client, "kernel.plugins", &json!({})) {
+        Ok(value) => match decode_kernel::<KernelPluginsResponse>("kernel.plugins", value) {
+            Ok(response) => {
+                state.plugins = response
+                    .plugins
+                    .into_iter()
+                    .filter(|plugin| !plugin.id.trim().is_empty())
+                    .collect::<Vec<KernelPluginOption>>();
+                state.plugins_error = None;
+            }
+            Err(error) => state.plugins_error = Some(shorten(error, 300)),
+        },
+        Err(error) => state.plugins_error = Some(shorten(error, 300)),
+    }
+    match kernel_call(client, "data_dir.show", &json!({})) {
+        Ok(value) => match decode_kernel::<DataDirInfo>("data_dir.show", value) {
+            Ok(info) => {
+                state.data_dir = Some(info);
+                state.data_dir_error = None;
+            }
+            Err(error) => state.data_dir_error = Some(shorten(error, 300)),
+        },
+        Err(error) => state.data_dir_error = Some(shorten(error, 300)),
+    }
+    state
 }
 
 fn fetch_admin(client: &ControlClient) -> Result<(ControlSnapshot, Vec<AuditEvent>), String> {
