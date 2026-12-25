@@ -102,6 +102,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 | `badge` | `id, text, tone?` | 小标签，`tone`: `neutral`/`info`/`success`/`warning`/`danger` |
 | `key_value` | `id, label, value, tone?` | 键值行；渲染端通常以上下结构展示 label 与 value |
 | `button` | `id, label, action, payload?, tone?, selected?, disabled?, compact?` | 交互按钮，`action` 为稳定的动作名；`compact: true` 使用更紧凑的工具栏/面包屑样式（默认 false） |
+| `select` | `id, label, detail?, action, payload?, selected?, disabled?, max_width?` | 下拉/菜单触发器：主标签自动省略，`detail` 为可选次级标签（存在时非空、≤ 80 bytes，如 reasoning effort），渲染端自绘 chevron；`max_width` 为 40..=1024 的最大宽度（默认 280px）；点击派发 `action`；在 `elements` 中以 `button` 类型暴露 |
 | `text_input` | `id, label?, placeholder?, value?, action, change_action?, payload?, disabled?, autofocus?` | 单行文本输入框：`action`（必需，Enter 提交动作），可选 `change_action`（失焦/切换焦点且文本变化时提交）；`label` ≤ 160 bytes、`placeholder` ≤ 240 bytes（存在时非空）；`value` 为声明/初始文本，单行且 ≤ 8 KiB、禁止控制字符（含换行/tab/NUL）；`payload` 为 ≤ 16 KiB 静态 JSON；`disabled` 默认 false；`autofocus` 默认 false（可选，`true` 时渲染端在该输入出现于当前可见窗口且未聚焦时自动聚焦）；可选字段为 `None`/`false` 时序列化省略 |
 | `list_item` | `id, title, subtitle?, badge?, badge_tone?, icon?, action, payload?, selected?, disabled?, depth?` | 列表/导航行：标题、可选副标题与尾部 badge；`icon` 为可选语义图标 `folder` / `folder_open`（用于文件夹式树行）；`depth` 为可选 0..=8 嵌套层级提示（用于树形缩进）；点击触发 `action` |
 | `graph` | `id, nodes[], edges[]` | 渲染端自动布局的有向依赖图；每个节点含 `id,label,subtitle?,badge?,badge_tone?,action,payload?,selected?,disabled?`，每条边含 `from,to,label?`（`from` 依赖 / 导入 `to`，渲染端以箭头指向 `to`）；不携带像素坐标或颜色，根节点由节点与边组合表达（本地管理图以 Clevis Host 为根） |
@@ -372,8 +373,9 @@ clevis call /ui/render/r-gpui type_text --socket .clevis-ui/control.sock \
   - `code_block`：等宽只读代码块，支持 `language` 头与 `max_lines` 截断。
   - `tool_call_card`：工具名、参数摘要、`pending|running|success|error` 状态、耗时（毫秒）与可选详情，用于富消息流中的工具调用。
   - `empty_state`：空态/错误态占位（图标、标题、描述、可选动作按钮）。
-  - `spinner`：渲染端自绘的不确定进度指示（强调色）。
+  - `spinner`：渲染端自绘的不确定进度指示（强调色），使用 GPUI 循环动画真实旋转并尊重 `reduce_motion`（开启时静态渲染）。
+  - `select`：下拉/菜单选择触发器，省略号主标签 + 可选 `detail` 次级标签 + 渲染端 chevron，点击派发 `action`。
   - `composer`：圆角 composer 壳层（`model` pill + `hint` 快捷键提示），子节点承载 `text_input` 与工具栏，固定在中栏底部。
-- `elements` 快照同步暴露新节点：`icon`（带 action 时）、`icon_button`、`avatar`、`section_header`、`list_row`、`card`、`tool_call_card`、`empty_state` 与 `tab`；`click` 按稳定 ID 派发同一套受权限约束的动作，`type_text` 仍只作用于 `text_input`。
+- `elements` 快照同步暴露新节点：`icon`（带 action 时）、`icon_button`、`avatar`、`section_header`、`list_row`、`card`、`tool_call_card`、`empty_state`、`select`（kind 为 `button`，label 含 `detail`）与 `tab`；`click` 按稳定 ID 派发同一套受权限约束的动作，`type_text` 仍只作用于 `text_input`。
 - 兼容性：新节点是协议 v1 的可选扩展，旧文档线格式与行为不变。旧版 `ui-bridge`/`r-gpui` 因 `deny_unknown_fields` 不识别新 `type`，使用这些节点的文档必须先升级桥与渲染端；不使用新节点的旧文档可继续在旧版本工作。
 

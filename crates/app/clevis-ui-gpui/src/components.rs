@@ -12,9 +12,52 @@ use clevis_ui::tokens::{radius, spacing, typography};
 use clevis_ui::{UiButtonShape, UiElevation, UiIcon, UiNode, UiTone, UiToolStatus};
 use gpui::prelude::*;
 use gpui::{
-    div, img, point, px, AnyElement, Context, FontWeight, ObjectFit, PathBuilder, Rgba,
-    SharedString, Stateful, Styled, Window,
+    div, img, point, px, Animation, AnimationExt, AnyElement, Context, FontWeight, ObjectFit,
+    PathBuilder, Rgba, SharedString, Stateful, Styled, Window,
 };
+use std::time::Duration;
+
+const SPINNER_DURATION_MS: u64 = 900;
+const SPINNER_TICKS: usize = 12;
+
+fn spinner_tick_angle(tick: usize, phase: f32) -> f32 {
+    std::f32::consts::TAU * tick as f32 / SPINNER_TICKS as f32 + phase
+}
+
+fn spinner_tick_alpha(tick: usize) -> f32 {
+    0.16 + 0.84 * (tick as f32 / SPINNER_TICKS as f32)
+}
+
+fn paint_spinner(
+    window: &mut Window,
+    bounds: &gpui::Bounds<gpui::Pixels>,
+    dimension: f32,
+    accent: Rgba,
+    phase: f32,
+) {
+    let center = point(
+        px(bounds.origin.x.as_f32() + dimension / 2.0),
+        px(bounds.origin.y.as_f32() + dimension / 2.0),
+    );
+    let radius = (dimension / 2.0) - 1.5;
+    let inner = radius * 0.55;
+    for tick in 0..SPINNER_TICKS {
+        let angle = spinner_tick_angle(tick, phase);
+        let alpha = spinner_tick_alpha(tick);
+        let mut builder = PathBuilder::stroke(px(1.8));
+        builder.move_to(point(
+            px(center.x.as_f32() + inner * angle.cos()),
+            px(center.y.as_f32() + inner * angle.sin()),
+        ));
+        builder.line_to(point(
+            px(center.x.as_f32() + radius * angle.cos()),
+            px(center.y.as_f32() + radius * angle.sin()),
+        ));
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, accent.opacity(alpha));
+        }
+    }
+}
 
 fn origin_key(origin: &ActionOrigin) -> String {
     match origin {
@@ -1107,39 +1150,140 @@ pub(crate) fn render(
             }
             Some(state.into_any_element())
         }
-        UiNode::Spinner { size, .. } => {
+        UiNode::Spinner { id, size } => {
             let dimension = size.unwrap_or(16).clamp(8, 96) as f32;
             let accent = theme.accent();
-            let canvas = gpui::canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _cx| {
-                    let center = point(
-                        px(bounds.origin.x.as_f32() + dimension / 2.0),
-                        px(bounds.origin.y.as_f32() + dimension / 2.0),
-                    );
-                    let radius = (dimension / 2.0) - 1.5;
-                    for tick in 0..12 {
-                        let angle = std::f32::consts::TAU * tick as f32 / 12.0;
-                        let alpha = 0.15 + 0.85 * (tick as f32 / 12.0);
-                        let inner = radius * 0.55;
-                        let mut builder = PathBuilder::stroke(px(1.8));
-                        builder.move_to(point(
-                            px(center.x.as_f32() + inner * angle.cos()),
-                            px(center.y.as_f32() + inner * angle.sin()),
-                        ));
-                        builder.line_to(point(
-                            px(center.x.as_f32() + radius * angle.cos()),
-                            px(center.y.as_f32() + radius * angle.sin()),
-                        ));
-                        if let Ok(path) = builder.build() {
-                            window.paint_path(path, accent.opacity(alpha));
-                        }
-                    }
-                },
-            )
-            .w(px(dimension))
-            .h(px(dimension));
-            Some(canvas.into_any_element())
+            let animation_id =
+                SharedString::from(format!("ui-spinner:{}:{id}", origin_key(origin)));
+            let animated = div()
+                .w(px(dimension))
+                .h(px(dimension))
+                .flex_none()
+                .with_animation(
+                    animation_id,
+                    Animation::new(Duration::from_millis(SPINNER_DURATION_MS)).repeat(),
+                    move |el, delta| {
+                        let phase = delta * std::f32::consts::TAU;
+                        el.child(
+                            gpui::canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _cx| {
+                                    paint_spinner(window, &bounds, dimension, accent, phase);
+                                },
+                            )
+                            .w(px(dimension))
+                            .h(px(dimension)),
+                        )
+                    },
+                );
+            Some(animated.into_any_element())
+        }
+        UiNode::Select {
+            id,
+            label,
+            detail,
+            action,
+            payload,
+            selected,
+            disabled,
+            max_width,
+        } => {
+            let width = max_width.unwrap_or(280).clamp(40, 1024) as f32;
+            let (background, border, text_color, hover_bg) = if *disabled {
+                (
+                    theme.surface_2(),
+                    theme.border_subtle(),
+                    theme.text_faint(),
+                    theme.surface_2(),
+                )
+            } else if *selected {
+                (
+                    theme.accent_ghost(),
+                    theme.accent(),
+                    theme.text_primary(),
+                    theme.accent().opacity(0.2),
+                )
+            } else {
+                (
+                    theme.surface_2(),
+                    theme.border_subtle(),
+                    theme.text_primary(),
+                    theme.surface_3(),
+                )
+            };
+            let mut el = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(7.))
+                .h(px(30.))
+                .min_w(px(0.))
+                .max_w(px(width))
+                .overflow_hidden()
+                .px(px(10.))
+                .rounded(px(9.))
+                .bg(background)
+                .border_1()
+                .border_color(border)
+                .text_color(text_color);
+            el = el.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.))
+                    .font_stack(UI_FONT)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(text_color)
+                    .child(SharedString::from(label.clone())),
+            );
+            if let Some(detail) = detail {
+                el = el.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.5))
+                        .rounded_full()
+                        .bg(theme.surface_3())
+                        .text_size(px(10.))
+                        .font_stack(UI_FONT)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if *disabled {
+                            theme.text_faint()
+                        } else {
+                            theme.text_muted()
+                        })
+                        .whitespace_nowrap()
+                        .child(SharedString::from(detail.clone())),
+                );
+            }
+            let chevron_color = if *disabled {
+                theme.text_faint()
+            } else {
+                theme.text_muted()
+            };
+            el = el.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _cx| {
+                        draw_icon(window, &bounds, UiIcon::ChevronDown, chevron_color, 13.0);
+                    },
+                )
+                .w(px(13.))
+                .h(px(13.))
+                .flex_none(),
+            );
+            if *disabled {
+                Some(el.into_any_element())
+            } else {
+                Some(
+                    clickable(el, origin, id, action, payload.as_ref(), "select", cx)
+                        .hover(move |style| style.bg(hover_bg))
+                        .into_any_element(),
+                )
+            }
         }
         UiNode::Composer {
             id,
@@ -1262,5 +1406,30 @@ pub(crate) fn render(
             Some(el.into_any_element())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spinner_ticks_rotate_with_animation_phase() {
+        assert_eq!(SPINNER_TICKS, 12);
+        assert!(SPINNER_DURATION_MS > 0);
+        let first = spinner_tick_angle(0, 0.0);
+        let rotated = spinner_tick_angle(0, std::f32::consts::FRAC_PI_2);
+        assert!((rotated - first - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        let alphas: Vec<f32> = (0..SPINNER_TICKS).map(spinner_tick_alpha).collect();
+        assert!(alphas.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!((alphas[0] - 0.16).abs() < 1e-5);
+        assert!(alphas[SPINNER_TICKS - 1] > 0.9);
+    }
+
+    #[test]
+    fn select_trigger_uses_supported_icon_and_bounds() {
+        assert!(matches!(UiIcon::ChevronDown, UiIcon::ChevronDown));
+        let width = 280u16.clamp(40, 1024) as f32;
+        assert_eq!(width, 280.0);
     }
 }

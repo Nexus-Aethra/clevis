@@ -257,6 +257,43 @@ fn walk(
                 editable: None,
             });
         }
+        UiNode::Select {
+            id,
+            label,
+            detail,
+            action,
+            payload,
+            selected,
+            disabled,
+            ..
+        } => {
+            let label = match detail.as_deref() {
+                Some(detail) if !detail.is_empty() => format!("{label} · {detail}"),
+                _ => label.clone(),
+            };
+            elements.push(InteractiveElement {
+                id: element_key(origin_kind, owner, surface_id, id),
+                node_id: id.clone(),
+                kind: "button".to_string(),
+                label,
+                subtitle: None,
+                action: action.clone(),
+                payload: payload.clone(),
+                selected: *selected,
+                disabled: *disabled,
+                origin: origin_kind.to_string(),
+                owner: owner.map(str::to_string),
+                surface_id: surface_id.map(str::to_string),
+                seq,
+                slot: slot.to_string(),
+                order,
+                depth: None,
+                value: None,
+                change_action: None,
+                escape_action: None,
+                editable: None,
+            });
+        }
         UiNode::ListItem {
             id,
             title,
@@ -767,6 +804,54 @@ mod tests {
         assert!(elements[1].selected);
         sort_elements(&mut elements);
         assert_eq!(elements[0].slot, "right");
+    }
+
+    #[test]
+    fn collects_select_trigger_as_button_element() {
+        let root = UiNode::Select {
+            id: "model.selector".into(),
+            label: "magpie/model".into(),
+            detail: Some("max".into()),
+            action: "model.menu.toggle".into(),
+            payload: Some(json!({"open": true})),
+            selected: true,
+            disabled: false,
+            max_width: Some(280),
+        };
+        let surface = UiSurface {
+            owner: "agent-banana".into(),
+            seq: 4,
+            contribution: UiContribution {
+                protocol: UI_PROTOCOL_VERSION,
+                surface_id: "banana.home".into(),
+                title: None,
+                window: "home".into(),
+                category: None,
+                chrome: None,
+                slot: UiSlot::Center,
+                order: 10,
+                root,
+            },
+        };
+        let mut elements = Vec::new();
+        collect_surface_elements(
+            &surface,
+            &ActionOrigin::Remote {
+                owner: "agent-banana".into(),
+                surface_id: "banana.home".into(),
+                seq: 4,
+            },
+            &mut elements,
+        );
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0].kind, "button");
+        assert_eq!(
+            elements[0].id,
+            "remote:agent-banana/banana.home:model.selector"
+        );
+        assert_eq!(elements[0].label, "magpie/model · max");
+        assert_eq!(elements[0].action, "model.menu.toggle");
+        assert!(elements[0].selected);
     }
 
     #[test]

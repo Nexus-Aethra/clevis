@@ -261,6 +261,36 @@ fn validate_node(
             }
             add_text(stats, label)?;
         }
+        UiNode::Select {
+            label,
+            detail,
+            action,
+            payload,
+            max_width,
+            ..
+        } => {
+            if label.is_empty() {
+                return Err("select label must not be empty".into());
+            }
+            validate_text(label, "select label", 160, false)?;
+            if let Some(detail) = detail {
+                if detail.is_empty() {
+                    return Err("select detail must not be empty when present".into());
+                }
+                validate_text(detail, "select detail", 80, false)?;
+                add_text(stats, detail)?;
+            }
+            validate_identifier(action, "select action", 64)?;
+            if let Some(payload) = payload {
+                validate_payload(payload, "select payload")?;
+            }
+            if let Some(max_width) = max_width {
+                if !(40..=1024).contains(max_width) {
+                    return Err("select max_width must be 40..=1024".into());
+                }
+            }
+            add_text(stats, label)?;
+        }
         UiNode::TextInput {
             label,
             placeholder,

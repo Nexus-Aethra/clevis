@@ -372,6 +372,25 @@ pub enum UiNode {
         #[serde(default)]
         compact: bool,
     },
+    /// Dropdown/menu trigger with an ellipsized primary label, optional secondary
+    /// detail (e.g. reasoning effort) and a renderer-drawn chevron. Clicking
+    /// dispatches `action`; renderers expose it as a button interactive element.
+    Select {
+        id: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        action: String,
+        #[serde(default)]
+        payload: Option<Value>,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        disabled: bool,
+        /// Optional maximum trigger width in pixels (40..=1024; default 280).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_width: Option<u16>,
+    },
     /// Single-line text input that dispatches a submit action on Enter and an
     /// optional change action when an edited value is committed.
     TextInput {
@@ -746,6 +765,7 @@ impl UiNode {
             | Self::Badge { id, .. }
             | Self::KeyValue { id, .. }
             | Self::Button { id, .. }
+            | Self::Select { id, .. }
             | Self::TextInput { id, .. }
             | Self::ListItem { id, .. }
             | Self::Graph { id, .. }
@@ -796,6 +816,9 @@ impl UiNode {
         if self.id() == node_id {
             return match self {
                 Self::Button {
+                    action, payload, ..
+                }
+                | Self::Select {
                     action, payload, ..
                 }
                 | Self::TextInput {

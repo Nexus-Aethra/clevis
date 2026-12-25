@@ -1974,3 +1974,77 @@ fn markdown_node_validates_round_trips_and_rejects_unsafe_content() {
     let error = validate_contribution(&bad_ms).unwrap_err();
     assert!(error.contains("reasoning_ms"), "{error}");
 }
+
+#[test]
+fn select_node_is_a_backward_compatible_menu_trigger() {
+    let doc = contribution(
+        UiSlot::Center,
+        vec![UiNode::Select {
+            id: "model.selector".into(),
+            label: "magpie/opencode-go/deepseek-v4.1-flash-free".into(),
+            detail: Some("max".into()),
+            action: "model.menu.toggle".into(),
+            payload: None,
+            selected: false,
+            disabled: false,
+            max_width: Some(280),
+        }],
+    );
+    validate_contribution(&doc).unwrap();
+    assert_eq!(
+        doc.root.find_action("model.selector"),
+        Some(("model.menu.toggle", None))
+    );
+    let raw = serde_json::to_value(&doc).unwrap();
+    assert_eq!(raw["root"]["children"][0]["type"], "select");
+    assert_eq!(raw["root"]["children"][0]["detail"], "max");
+    let minimal: UiNode = serde_json::from_value(json!({
+        "type": "select",
+        "id": "minimal",
+        "label": "model",
+        "action": "open"
+    }))
+    .unwrap();
+    assert!(matches!(
+        minimal,
+        UiNode::Select {
+            detail: None,
+            selected: false,
+            disabled: false,
+            max_width: None,
+            ..
+        }
+    ));
+    let empty_detail = contribution(
+        UiSlot::Center,
+        vec![UiNode::Select {
+            id: "bad".into(),
+            label: "model".into(),
+            detail: Some(String::new()),
+            action: "open".into(),
+            payload: None,
+            selected: false,
+            disabled: false,
+            max_width: None,
+        }],
+    );
+    assert!(validate_contribution(&empty_detail)
+        .unwrap_err()
+        .contains("select detail"));
+    let narrow = contribution(
+        UiSlot::Center,
+        vec![UiNode::Select {
+            id: "bad".into(),
+            label: "model".into(),
+            detail: None,
+            action: "open".into(),
+            payload: None,
+            selected: false,
+            disabled: false,
+            max_width: Some(10),
+        }],
+    );
+    assert!(validate_contribution(&narrow)
+        .unwrap_err()
+        .contains("select max_width"));
+}
