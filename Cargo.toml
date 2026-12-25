@@ -6,6 +6,7 @@ members = [
   "crates/foundation/clevis-manifest",
   "crates/foundation/clevis-codegen",
   "crates/foundation/clevis-trust",
+  "crates/foundation/clevis-repo",
   "crates/foundation/clevis-ui",
   "crates/runtime/clevis-build",
   "crates/runtime/clevis-package",

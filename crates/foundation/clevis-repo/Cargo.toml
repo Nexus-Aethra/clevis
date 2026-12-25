@@ -1,0 +1,16 @@
+[package]
+name = "clevis-repo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clevis-manifest = { path = "../clevis-manifest" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1"
+
+[dev-dependencies]
+clevis-manifest = { path = "../clevis-manifest" }
+clevis-trust = { path = "../clevis-trust" }
