@@ -139,14 +139,14 @@ fn parse_repo_args(args: &[String]) -> Result<RepoArgs, String> {
 fn print_repo_help() {
     println!("usage: clevis repo [options] <command> [args]");
     println!("options:");
-    println!("  --config-root DIR   config root holding clevis.conf (default: $HOME/.clevis; Windows: %APPDATA%\\Clevis)");
-    println!("  --config FILE       explicit clevis.conf path (also CLEVIS_CONFIG)");
-    println!("  --data-dir DIR      explicit data_dir override (also CLEVIS_DATA_DIR; config data_dir is used when omitted)");
-    println!("config: <config-root>/clevis.conf records 'data_dir <path>'; the config root holds only this tiny bootstrap file.");
+    println!("  --config-root DIR   config root holding clevis.conf (Unix: $HOME/.clevis; Windows: %USERPROFILE%\\.clevis; also CLEVIS_HOME)");
+    println!("  --config FILE       explicit clevis.conf path (legacy env alias: CLEVIS_CONFIG)");
+    println!("  --data-dir DIR      explicit data_dir override (also CLEVIS_DATA_DIR; relative flag values normalize to absolute)");
+    println!("config: <config-root>/clevis.conf records absolute 'data_dir <path>'; config root holds only this tiny bootstrap file.");
     println!("commands:");
     println!("  init                                  initialize <data_dir>/kernel/repo (genesis revision 0; creates data_dir and records first-time data_dir in config)");
     println!("  config show                           show config root/file and resolved data_dir");
-    println!("  config set-data-dir DIR               write 'data_dir DIR' into clevis.conf (small config only)");
+    println!("  config set-data-dir DIR               write absolute 'data_dir DIR' into clevis.conf (relative DIR normalizes to absolute; small config only)");
     println!(
         "  import-legacy <plugin_dir> [--message TEXT]  import legacy plugin tree as revision 1"
     );

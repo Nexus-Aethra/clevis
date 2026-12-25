@@ -1,20 +1,23 @@
-//! Bootstrap configuration location and data_dir resolution.
+//! Bootstrap configuration location and data_dir resolution (v2.1 rules).
 //!
 //! Layout rule for the dual-root model:
-//! - The config root (default `$HOME/.clevis` on Unix and `%APPDATA%\\Clevis`
-//!   on Windows, matching Clevis' existing Windows packaging convention) only
-//!   holds the tiny `clevis.conf` bootstrap file (and at most equally small
-//!   bootstrap files later). Repo metadata, immutable packages, revisions,
-//!   stores and plugin data must never be written here.
+//! - The config root (Unix: `$HOME/.clevis`; Windows: `%USERPROFILE%\.clevis`,
+//!   per design v2.1) only holds the tiny `clevis.conf` bootstrap file (and at
+//!   most equally small bootstrap files later). Repo metadata, immutable
+//!   packages, revisions, stores and plugin data must never be written here.
+//!   `%APPDATA%\Clevis` is deliberately NOT a default or fallback config root.
 //! - `data_dir` is chosen by the user and recorded as `data_dir <path>` in
-//!   `clevis.conf` (the same line-based DSL used by the host config). All
-//!   repository files live under `<data_dir>/kernel/repo/` and all physical
-//!   DB/store data lives under `<data_dir>/`.
+//!   `clevis.conf` (the same line-based DSL used by the host config). It must
+//!   be an absolute path: relative config values (including `$VAR` expansion
+//!   results that remain relative) fail closed with `DATA_DIR_NOT_ABSOLUTE`.
+//!   CLI `--data-dir`/`config set-data-dir` selections are normalized to
+//!   absolute paths before being written.
+//! - All repository files live under `<data_dir>/kernel/repo/` and all
+//!   physical DB/store data lives under `<data_dir>/`. Config roots only keep
+//!   small control/config files.
 //! - Plugin and v-kernel instance business data belongs only in kernel-managed
 //!   physical stores under `<data_dir>/stores/` (implemented by later phases);
-//!   it is never written into this config file or JSON metadata. This crate
-//!   only writes paths/hashes/package metadata, and its config file only
-//!   records control paths.
+//!   it is never written into this config file or JSON metadata.
 
 use crate::error::RepoError;
 use crate::util::{atomic_write_file, lexical_absolute, path_is_within, MAX_CONFIG_BYTES};
@@ -24,6 +27,24 @@ use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE_NAME: &str = "clevis.conf";
 pub const CONFIG_FORMAT_VERSION: u32 = 1;
+
+/// Platform flavor used when resolving the default config root. Kept injectable
+/// so Windows path rules can be tested on Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigPlatform {
+    Unix,
+    Windows,
+}
+
+impl ConfigPlatform {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Unix
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoConfigPaths {
@@ -67,24 +88,58 @@ pub struct RepoConfig {
     pub data_dir: Option<PathBuf>,
 }
 
-/// Default config root when neither CLI flags nor environment override it.
+/// Resolves the default config root from an injectable platform and env lookup.
 ///
-/// Unix follows the requested `.clevis` root under the user's home directory.
-/// Windows follows Clevis' existing installer convention of `%APPDATA%\\Clevis`.
-pub fn default_config_root() -> PathBuf {
-    if cfg!(windows) {
-        if let Some(appdata) = env_nonempty("APPDATA") {
-            return PathBuf::from(appdata).join("Clevis");
+/// Rules (design v2.1):
+/// - Unix: `$HOME/.clevis`; missing HOME is a clear error (never cwd/`.clevis`).
+/// - Windows: `%USERPROFILE%/.clevis`; fallbacks are `$HOME/.clevis` and then
+///   `%HOMEDRIVE%%HOMEPATH%/.clevis`; if all are absent a clear error asks for
+///   `--config-root`/`--config` or `CLEVIS_HOME`. `%APPDATA%\Clevis` is never
+///   consulted.
+pub fn resolve_platform_config_root<F>(
+    platform: ConfigPlatform,
+    get_env: F,
+) -> Result<PathBuf, RepoError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let env_value = |name: &str| -> Option<String> {
+        get_env(name)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    match platform {
+        ConfigPlatform::Unix => env_value("HOME")
+            .map(|home| PathBuf::from(home).join(".clevis"))
+            .ok_or_else(|| {
+                RepoError::config(
+                    ".clevis/clevis.conf",
+                    "cannot determine default config root: HOME is not set; pass --config-root DIR or --config FILE, or set CLEVIS_HOME",
+                )
+            }),
+        ConfigPlatform::Windows => {
+            if let Some(profile) = env_value("USERPROFILE") {
+                return Ok(PathBuf::from(profile).join(".clevis"));
+            }
+            if let Some(home) = env_value("HOME") {
+                return Ok(PathBuf::from(home).join(".clevis"));
+            }
+            if let (Some(drive), Some(path)) = (env_value("HOMEDRIVE"), env_value("HOMEPATH")) {
+                let drive = drive.trim_end_matches(['\\', '/']);
+                let separator = if path.starts_with(['\\', '/']) { "" } else { "\\" };
+                return Ok(PathBuf::from(format!("{drive}{separator}{path}")).join(".clevis"));
+            }
+            Err(RepoError::config(
+                ".clevis/clevis.conf",
+                "cannot determine default config root: USERPROFILE is not set (fallbacks HOME and HOMEDRIVE+HOMEPATH are also unavailable); pass --config-root DIR or --config FILE, or set CLEVIS_HOME",
+            ))
         }
-        if let Some(profile) = env_nonempty("USERPROFILE") {
-            return PathBuf::from(profile).join(".clevis");
-        }
-        return PathBuf::from(".clevis");
     }
-    if let Some(home) = env_nonempty("HOME") {
-        return PathBuf::from(home).join(".clevis");
-    }
-    PathBuf::from(".clevis")
+}
+
+/// Default config root for the running platform from the process environment.
+pub fn default_config_root() -> Result<PathBuf, RepoError> {
+    resolve_platform_config_root(ConfigPlatform::current(), |name| std::env::var(name).ok())
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -92,6 +147,40 @@ fn env_nonempty(name: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Pure Windows absolute-path check: drive-rooted (`D:\\...` or `D:/...`) or
+/// UNC (`\\\\server\\share` / `//server/share`). Drive-relative forms such
+/// as `D:foo` and `D:` alone? `D:\\` is accepted; plain `D:` is a drive prefix
+/// and rejected.
+pub fn is_windows_absolute_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    value.starts_with("\\\\") || value.starts_with("//")
+}
+
+/// Pure data_dir absolute-path check independent of the host OS path flavor:
+/// accepts POSIX absolute paths and Windows drive/UNC absolute paths, rejects
+/// everything relative (including `D:foo`).
+pub fn is_absolute_data_dir_path(value: &str) -> bool {
+    value.starts_with('/') || is_windows_absolute_path(value)
+}
+
+fn normalize_cli_data_dir(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if !cfg!(windows) && is_windows_absolute_path(&raw) {
+        // Preserve Windows absolute syntax for config validation/tests on Unix;
+        // actual filesystem operations with Windows drive paths require Windows.
+        PathBuf::from(raw.as_ref())
+    } else {
+        lexical_absolute(path)
+    }
 }
 
 impl RepoConfigPaths {
@@ -109,12 +198,14 @@ impl RepoConfigPaths {
             lexical_absolute(file)
         } else if let Some(root) = explicit_config_root {
             lexical_absolute(root).join(CONFIG_FILE_NAME)
-        } else if let Some(file) = env_nonempty("CLEVIS_CONFIG") {
-            lexical_absolute(Path::new(&file))
+        } else if let Some(home) = env_nonempty("CLEVIS_HOME") {
+            lexical_absolute(Path::new(&home)).join(CONFIG_FILE_NAME)
         } else if let Some(root) = env_nonempty("CLEVIS_CONFIG_ROOT") {
             lexical_absolute(Path::new(&root)).join(CONFIG_FILE_NAME)
+        } else if let Some(file) = env_nonempty("CLEVIS_CONFIG") {
+            lexical_absolute(Path::new(&file))
         } else {
-            lexical_absolute(&default_config_root()).join(CONFIG_FILE_NAME)
+            lexical_absolute(&default_config_root()?).join(CONFIG_FILE_NAME)
         };
         let config_root = config_file
             .parent()
@@ -147,7 +238,7 @@ impl RepoConfig {
                 ));
             }
         }
-        let (config_exists, data_dir) = load_config_file(&paths.config_file, &paths.config_root)?;
+        let (config_exists, data_dir) = load_config_file(&paths.config_file)?;
         Ok(Self {
             config_root: paths.config_root,
             config_file: paths.config_file,
@@ -161,15 +252,30 @@ impl RepoConfig {
         explicit_data_dir: Option<&Path>,
     ) -> Result<(PathBuf, DataDirSource), RepoError> {
         let (data_dir, source) = if let Some(dir) = explicit_data_dir {
-            (dir.to_path_buf(), DataDirSource::Flag)
+            (normalize_cli_data_dir(dir), DataDirSource::Flag)
         } else if let Some(dir) = &self.data_dir {
+            if !is_absolute_data_dir_path(&dir.to_string_lossy()) {
+                return Err(RepoError::data_dir(
+                    dir,
+                    "DATA_DIR_NOT_ABSOLUTE: configured data_dir must be an absolute path",
+                ));
+            }
             (dir.clone(), DataDirSource::Config)
         } else if let Some(env_dir) = env_nonempty("CLEVIS_DATA_DIR") {
-            (PathBuf::from(env_dir), DataDirSource::Env)
+            if !is_absolute_data_dir_path(&env_dir) {
+                return Err(RepoError::data_dir(
+                    Path::new(&env_dir),
+                    "DATA_DIR_NOT_ABSOLUTE: data_dir from CLEVIS_DATA_DIR must be an absolute path",
+                ));
+            }
+            (
+                normalize_cli_data_dir(Path::new(&env_dir)),
+                DataDirSource::Env,
+            )
         } else {
             return Err(RepoError::config(
                 &self.config_file,
-                "data_dir is not configured; set `data_dir <path>` in this file, pass --data-dir DIR, or run `clevis repo config set-data-dir DIR`",
+                "DATA_DIR_REQUIRED: data_dir is not configured; set `data_dir <absolute path>` in this file, pass --data-dir DIR, or run `clevis repo config set-data-dir DIR`",
             ));
         };
         validate_data_dir_location(&self.config_root, &data_dir)?;
@@ -178,7 +284,7 @@ impl RepoConfig {
 
     pub fn view(&self, explicit_data_dir: Option<&Path>) -> RepoConfigView {
         let (effective, source) = if let Some(dir) = explicit_data_dir {
-            (Some(dir.to_path_buf()), Some(DataDirSource::Flag))
+            (Some(normalize_cli_data_dir(dir)), Some(DataDirSource::Flag))
         } else if let Some(dir) = &self.data_dir {
             (Some(dir.clone()), Some(DataDirSource::Config))
         } else if let Some(env_dir) = env_nonempty("CLEVIS_DATA_DIR") {
@@ -202,11 +308,22 @@ impl RepoConfig {
 }
 
 pub fn validate_data_dir_location(config_root: &Path, data_dir: &Path) -> Result<(), RepoError> {
-    if path_is_within(data_dir, config_root) {
+    let config_root = lexical_absolute(config_root);
+    let data_dir = normalize_cli_data_dir(data_dir);
+    if path_is_within(&data_dir, &config_root) {
         return Err(RepoError::data_dir(
-            data_dir,
+            &data_dir,
             format!(
-                "data_dir must be outside the config root {}; the config root only holds the small bootstrap config",
+                "DATA_DIR_INSIDE_CONFIG_ROOT: data_dir must be outside the config root {}; the config root only holds the small bootstrap config",
+                config_root.display()
+            ),
+        ));
+    }
+    if path_is_within(&config_root, &data_dir) {
+        return Err(RepoError::data_dir(
+            &data_dir,
+            format!(
+                "DATA_DIR_CONTAINS_CONFIG_ROOT: config root {} must not be inside data_dir",
                 config_root.display()
             ),
         ));
@@ -216,7 +333,8 @@ pub fn validate_data_dir_location(config_root: &Path, data_dir: &Path) -> Result
 
 /// Persists `data_dir` into `<config_root>/clevis.conf` using the existing
 /// line-based `clevis.conf` convention. Only this small config file is written;
-/// repository/package data is never created inside the config root.
+/// repository/package data is never created inside the config root. Relative
+/// CLI selections are normalized to absolute paths before writing.
 pub fn set_data_dir(config_root: &Path, data_dir: &Path) -> Result<PathBuf, RepoError> {
     let config_root = lexical_absolute(config_root);
     set_data_dir_file(&config_root.join(CONFIG_FILE_NAME), &config_root, data_dir)
@@ -230,7 +348,7 @@ pub fn set_data_dir_file(
 ) -> Result<PathBuf, RepoError> {
     let config_root = lexical_absolute(config_root);
     let config_file = lexical_absolute(config_file);
-    let data_dir_abs = lexical_absolute(data_dir);
+    let data_dir_abs = normalize_cli_data_dir(data_dir);
     validate_data_dir_location(&config_root, &data_dir_abs)?;
     let data_dir_text = data_dir_abs.to_string_lossy().into_owned();
     if data_dir_text.contains('\n') || data_dir_text.contains('\r') {
@@ -308,10 +426,7 @@ pub fn set_data_dir_file(
     Ok(config_file)
 }
 
-fn load_config_file(
-    config_file: &Path,
-    config_root: &Path,
-) -> Result<(bool, Option<PathBuf>), RepoError> {
+fn load_config_file(config_file: &Path) -> Result<(bool, Option<PathBuf>), RepoError> {
     let meta = match fs::symlink_metadata(config_file) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((false, None)),
@@ -366,14 +481,18 @@ fn load_config_file(
             ));
         }
         let unquoted = strip_quotes(value);
-        let (expanded, from_env) = expand_config_value(unquoted, config_file, line_no)?;
-        let path = PathBuf::from(expanded);
-        let resolved = if from_env || path.is_absolute() {
-            lexical_absolute(&path)
-        } else {
-            lexical_absolute(&config_root.join(path))
-        };
-        data_dir = Some(resolved);
+        let (expanded, _from_env) = expand_config_value(unquoted, config_file, line_no)?;
+        let expanded = expand_tilde_prefix(&expanded, config_file, line_no)?;
+        if !is_absolute_data_dir_path(&expanded) {
+            return Err(RepoError::data_dir(
+                Path::new(&expanded),
+                format!(
+                    "DATA_DIR_NOT_ABSOLUTE: config file {} line {line_no}: data_dir must be an absolute path (relative paths are rejected), got {unquoted:?}",
+                    config_file.display()
+                ),
+            ));
+        }
+        data_dir = Some(normalize_cli_data_dir(Path::new(&expanded)));
     }
     Ok((true, data_dir))
 }
@@ -389,6 +508,31 @@ fn strip_quotes(value: &str) -> &str {
         }
     }
     trimmed
+}
+
+fn expand_tilde_prefix(
+    value: &str,
+    config_file: &Path,
+    line_no: usize,
+) -> Result<String, RepoError> {
+    if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
+        let home = env_nonempty("HOME")
+            .or_else(|| env_nonempty("USERPROFILE"))
+            .ok_or_else(|| {
+                RepoError::config(
+                    config_file,
+                    format!("config line {line_no}: cannot expand ~: HOME/USERPROFILE is not set"),
+                )
+            })?;
+        let rest = value[1..].trim_start_matches(['/', '\\']);
+        let joined = if rest.is_empty() {
+            PathBuf::from(home)
+        } else {
+            PathBuf::from(home).join(rest)
+        };
+        return Ok(joined.to_string_lossy().into_owned());
+    }
+    Ok(value.to_string())
 }
 
 fn expand_config_value(
@@ -450,6 +594,7 @@ fn expand_config_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempDir(PathBuf);
@@ -472,6 +617,14 @@ mod tests {
         TempDir(path)
     }
 
+    fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        move |name: &str| map.get(name).cloned()
+    }
+
     #[test]
     fn config_root_only_holds_small_config_and_data_dir_is_resolved() {
         let temp = temp_dir("basic");
@@ -484,7 +637,7 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec![CONFIG_FILE_NAME.to_string()]);
-        assert!(data_root.exists() == false);
+        assert!(!data_root.exists());
         let config = RepoConfig::load(Some(&config_root), None).unwrap();
         let (resolved, source) = config.resolve_data_dir(None).unwrap();
         assert_eq!(source, DataDirSource::Config);
@@ -494,13 +647,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_data_dir_inside_config_root() {
+    fn rejects_data_dir_inside_or_containing_config_root() {
         let temp = temp_dir("inside");
         let config_root = temp.0.join("config");
         let inside = config_root.join("data");
         let error = set_data_dir(&config_root, &inside).unwrap_err();
         assert!(
-            error.to_string().contains("outside the config root"),
+            error.to_string().contains("DATA_DIR_INSIDE_CONFIG_ROOT")
+                && error.to_string().contains("outside the config root"),
+            "{error}"
+        );
+        let error = set_data_dir(&config_root, &temp.0).unwrap_err();
+        assert!(
+            error.to_string().contains("DATA_DIR_CONTAINS_CONFIG_ROOT"),
             "{error}"
         );
     }
@@ -512,25 +671,123 @@ mod tests {
         let config = RepoConfig::load(Some(&config_root), None).unwrap();
         let error = config.resolve_data_dir(None).unwrap_err();
         assert!(
-            error.to_string().contains("data_dir is not configured"),
+            error.to_string().contains("data_dir is not configured")
+                && error.to_string().contains("DATA_DIR_REQUIRED"),
             "{error}"
         );
     }
 
     #[test]
-    fn relative_data_dir_resolves_against_config_root() {
+    fn relative_data_dir_is_rejected_fail_closed() {
         let temp = temp_dir("relative");
+        let config_root = temp.0.join("cfg");
+        fs::create_dir_all(&config_root).unwrap();
+        for raw in [
+            "data_dir ../data-store\n",
+            "data_dir ./data-store\n",
+            "data_dir relative/data\n",
+            "data_dir D:relative\n",
+        ] {
+            fs::write(config_root.join(CONFIG_FILE_NAME), raw).unwrap();
+            let error = RepoConfig::load(Some(&config_root), None).unwrap_err();
+            assert!(
+                error.to_string().contains("DATA_DIR_NOT_ABSOLUTE"),
+                "raw {raw:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_absolute_data_dir_is_accepted_by_config_validation_on_unix() {
+        let temp = temp_dir("windows");
         let config_root = temp.0.join("cfg");
         fs::create_dir_all(&config_root).unwrap();
         fs::write(
             config_root.join(CONFIG_FILE_NAME),
-            "data_dir ../data-store\n",
+            concat!(r#"data_dir "D:\ClevisData""#, "\n"),
         )
         .unwrap();
         let config = RepoConfig::load(Some(&config_root), None).unwrap();
+        assert_eq!(config.data_dir, Some(PathBuf::from(r"D:\ClevisData")));
         let (resolved, source) = config.resolve_data_dir(None).unwrap();
         assert_eq!(source, DataDirSource::Config);
-        assert_eq!(resolved, lexical_absolute(&temp.0.join("data-store")));
+        assert_eq!(resolved, PathBuf::from(r"D:\ClevisData"));
+
+        // set-data-dir preserves Windows absolute syntax in the small config.
+        let data_dir = Path::new(r"D:\ClevisDataTwo");
+        set_data_dir(&temp.0.join("cfg2"), data_dir).unwrap();
+        let text = fs::read_to_string(temp.0.join("cfg2").join(CONFIG_FILE_NAME)).unwrap();
+        assert!(text.contains(r"D:\ClevisDataTwo"), "{text}");
+    }
+
+    #[test]
+    fn absolute_path_validator_handles_posix_and_windows_forms() {
+        for good in [
+            "/mnt/data",
+            "D:\\ClevisData",
+            "D:/ClevisData",
+            r"\\server\share\clevis",
+            "//server/share/clevis",
+        ] {
+            assert!(is_absolute_data_dir_path(good), "should accept {good:?}");
+        }
+        for bad in ["relative", "./data", "../data", "D:relative", "D:", "", "~"] {
+            assert!(!is_absolute_data_dir_path(bad), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn platform_default_config_root_is_injectable() {
+        // Windows: %USERPROFILE%\.clevis; APPDATA/Clevis is never used.
+        let windows_profile = env_map(&[
+            ("USERPROFILE", r"C:\Users\alice"),
+            ("APPDATA", r"C:\Users\alice\AppData\Roaming"),
+        ]);
+        let root = resolve_platform_config_root(ConfigPlatform::Windows, windows_profile).unwrap();
+        assert_eq!(root, PathBuf::from(r"C:\Users\alice").join(".clevis"));
+        assert!(!root.to_string_lossy().contains("AppData"));
+
+        // Windows fallback: HOME.
+        let windows_home = env_map(&[("HOME", r"D:\home\alice")]);
+        let root = resolve_platform_config_root(ConfigPlatform::Windows, windows_home).unwrap();
+        assert_eq!(root, PathBuf::from(r"D:\home\alice").join(".clevis"));
+
+        // Windows fallback: HOMEDRIVE + HOMEPATH.
+        let windows_drive_home = env_map(&[("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\alice")]);
+        let root =
+            resolve_platform_config_root(ConfigPlatform::Windows, windows_drive_home).unwrap();
+        assert_eq!(root, PathBuf::from(r"C:\Users\alice").join(".clevis"));
+
+        // Windows: APPDATA alone is NOT recognized as a config root.
+        let appdata_only = env_map(&[("APPDATA", r"C:\Users\alice\AppData\Roaming")]);
+        let error =
+            resolve_platform_config_root(ConfigPlatform::Windows, appdata_only).unwrap_err();
+        assert!(
+            error.to_string().contains("USERPROFILE is not set")
+                && error.to_string().contains("--config-root"),
+            "{error}"
+        );
+
+        // Unix: $HOME/.clevis; missing HOME is a clear error, not cwd.
+        let unix_home = env_map(&[("HOME", "/home/alice")]);
+        let root = resolve_platform_config_root(ConfigPlatform::Unix, unix_home).unwrap();
+        assert_eq!(root, PathBuf::from("/home/alice").join(".clevis"));
+        let unix_empty = env_map(&[]);
+        let error = resolve_platform_config_root(ConfigPlatform::Unix, unix_empty).unwrap_err();
+        assert!(error.to_string().contains("HOME is not set"), "{error}");
+    }
+
+    #[test]
+    fn explicit_flag_relative_path_is_normalized_to_absolute() {
+        let temp = temp_dir("flag");
+        let config_root = temp.0.join("cfg");
+        let config = RepoConfig::load(Some(&config_root), None).unwrap();
+        let (resolved, source) = config
+            .resolve_data_dir(Some(Path::new("relative-data")))
+            .unwrap();
+        assert_eq!(source, DataDirSource::Flag);
+        assert!(resolved.is_absolute(), "{resolved:?}");
+        assert!(resolved.ends_with("relative-data"));
     }
 
     #[test]

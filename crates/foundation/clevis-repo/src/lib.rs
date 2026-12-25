@@ -16,13 +16,14 @@
 //!         meta.json
 //! ```
 //!
-//! The config root (default `$HOME/.clevis`; on Windows Clevis' existing
-//! `%APPDATA%\\Clevis` convention) holds only the tiny `clevis.conf` bootstrap
-//! file that records `data_dir <path>`. No packages, revisions, head/format
-//! snapshots, stores or plugin instance data are ever written into the config
-//! root. Plugin/v-kernel business data belongs in kernel-managed physical DB
-//! stores under `<data_dir>/stores/` (later phases); it is never stored in
-//! JSON metadata or the config file.
+//! The config root (Unix: `$HOME/.clevis`; Windows: `%USERPROFILE%\.clevis`,
+//! per v2.1) holds only the tiny `clevis.conf` bootstrap file that records an
+//! absolute `data_dir <path>`. Relative config values fail closed with
+//! `DATA_DIR_NOT_ABSOLUTE` (`%APPDATA%\Clevis` is not a default config root).
+//! No packages, revisions, head/format snapshots, stores or plugin instance
+//! data are ever written into the config root. Plugin/v-kernel business data
+//! belongs in kernel-managed physical DB stores under `<data_dir>/stores/`
+//! (later phases); it is never stored in JSON metadata or the config file.
 //!
 //! # Atomicity and history
 //!
@@ -47,8 +48,9 @@ mod store;
 mod util;
 
 pub use config::{
-    default_config_root, set_data_dir, set_data_dir_file, validate_data_dir_location,
-    DataDirSource, RepoConfig, RepoConfigPaths, RepoConfigView, CONFIG_FILE_NAME,
+    default_config_root, is_absolute_data_dir_path, is_windows_absolute_path,
+    resolve_platform_config_root, set_data_dir, set_data_dir_file, validate_data_dir_location,
+    ConfigPlatform, DataDirSource, RepoConfig, RepoConfigPaths, RepoConfigView, CONFIG_FILE_NAME,
     CONFIG_FORMAT_VERSION,
 };
 pub use error::RepoError;

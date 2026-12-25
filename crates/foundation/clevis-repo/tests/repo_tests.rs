@@ -401,7 +401,7 @@ fn config_validation_and_explicit_override() {
         "{error}"
     );
 
-    // Custom config file path works and relative data_dir resolves against it.
+    // Custom config file path: relative data_dir is rejected fail-closed.
     let custom_dir = env.base().join("custom");
     fs::create_dir_all(&custom_dir).unwrap();
     let custom_file = custom_dir.join("my-clevis.conf");
@@ -410,19 +410,28 @@ fn config_validation_and_explicit_override() {
         "plugin_dir ./plugins\ndata_dir ../relative-data\n",
     )
     .unwrap();
+    let error = RepoConfig::load(None, Some(&custom_file)).unwrap_err();
+    assert!(
+        error.to_string().contains("DATA_DIR_NOT_ABSOLUTE"),
+        "{error}"
+    );
+    fs::write(
+        &custom_file,
+        format!("plugin_dir ./plugins\ndata_dir {}\n", data_one.display()),
+    )
+    .unwrap();
     let config = RepoConfig::load(None, Some(&custom_file)).unwrap();
     assert!(config.config_exists);
     let (resolved, source) = config.resolve_data_dir(None).unwrap();
     assert_eq!(source, clevis_repo::DataDirSource::Config);
-    assert_eq!(resolved, env.base().join("relative-data"));
+    assert_eq!(resolved, data_one);
 
     // set-data-dir preserves other small config lines while replacing data_dir.
-    fs::write(&custom_file, "plugin_dir ./plugins\ndata_dir ../old\n").unwrap();
     clevis_repo::set_data_dir_file(&custom_file, &custom_dir, &data_one).unwrap();
     let text = fs::read_to_string(&custom_file).unwrap();
     assert!(text.contains("plugin_dir ./plugins"));
     assert!(text.contains(&format!("data_dir {}", data_one.display())));
-    assert!(!text.contains("../old"));
+    assert!(!text.contains("../relative-data"));
 
     // Duplicate data_dir is rejected.
     fs::write(&custom_file, "data_dir /tmp/a\ndata_dir /tmp/b\n").unwrap();

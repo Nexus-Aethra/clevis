@@ -36,6 +36,7 @@ fn run_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
         .args(args)
         .env_remove("CLEVIS_CONFIG")
         .env_remove("CLEVIS_CONFIG_ROOT")
+        .env_remove("CLEVIS_HOME")
         .env_remove("CLEVIS_DATA_DIR");
     for (key, value) in envs {
         command.env(key, value);
@@ -45,6 +46,21 @@ fn run_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
 
 fn run(args: &[&str]) -> Output {
     run_with_env(args, &[])
+}
+
+fn run_in_dir_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_clevis"));
+    command
+        .current_dir(dir)
+        .args(args)
+        .env_remove("CLEVIS_CONFIG")
+        .env_remove("CLEVIS_CONFIG_ROOT")
+        .env_remove("CLEVIS_HOME")
+        .env_remove("CLEVIS_DATA_DIR");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("run clevis binary")
 }
 
 fn success_json(output: Output) -> Value {
@@ -734,6 +750,186 @@ fn cli_repo_clear_errors_and_help() {
         } else {
             assert!(stdout.contains("--config-root"));
             assert!(stdout.contains("data_dir"));
+            assert!(stdout.contains("USERPROFILE"));
+            assert!(!stdout.contains("APPDATA"));
         }
     }
+}
+
+#[test]
+fn cli_repo_relative_data_dir_rejected_and_cli_paths_normalized() {
+    let temp = temp_tree("relative");
+    let base = &temp.0;
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+
+    // config set-data-dir relative -> normalized absolute and written absolute.
+    let cfg1 = base.join("cfg1");
+    let cfg1_str = cfg1.to_string_lossy().into_owned();
+    let set = success_json(run_in_dir_with_env(
+        &cwd,
+        &[
+            "repo",
+            "config",
+            "set-data-dir",
+            "relative-data",
+            "--config-root",
+            &cfg1_str,
+        ],
+        &[],
+    ));
+    let expected1 = cwd.join("relative-data");
+    assert_eq!(
+        set["configured_data_dir"],
+        expected1.to_string_lossy().as_ref()
+    );
+    let text = fs::read_to_string(cfg1.join("clevis.conf")).unwrap();
+    assert!(text.contains(&format!("data_dir {}", expected1.display())));
+    assert!(!text.contains("data_dir relative-data"));
+    assert!(!expected1.exists());
+
+    // init --data-dir relative -> normalized absolute, repo created there, config records absolute.
+    let cfg2 = base.join("cfg2");
+    let cfg2_str = cfg2.to_string_lossy().into_owned();
+    let init = success_json(run_in_dir_with_env(
+        &cwd,
+        &[
+            "repo",
+            "init",
+            "--data-dir",
+            "data-two",
+            "--config-root",
+            &cfg2_str,
+        ],
+        &[],
+    ));
+    let expected2 = cwd.join("data-two");
+    assert_eq!(init["data_dir"], expected2.to_string_lossy().as_ref());
+    assert_eq!(init["config_exists"], true);
+    assert!(expected2
+        .join("kernel/repo/.clevis-repo/format.json")
+        .is_file());
+    let text2 = fs::read_to_string(cfg2.join("clevis.conf")).unwrap();
+    assert!(text2.contains(&format!("data_dir {}", expected2.display())));
+    assert_eq!(list_relative_files(&cfg2), vec!["clevis.conf"]);
+
+    // Relative config data_dir fails closed on show/init.
+    let cfg3 = base.join("cfg3");
+    fs::create_dir_all(&cfg3).unwrap();
+    fs::write(cfg3.join("clevis.conf"), "data_dir ../relative-store\n").unwrap();
+    let cfg3_str = cfg3.to_string_lossy().into_owned();
+    for args in [
+        vec!["repo", "config", "show", "--config-root", cfg3_str.as_str()],
+        vec!["repo", "init", "--config-root", cfg3_str.as_str()],
+    ] {
+        expect_failure(run(&args), "DATA_DIR_NOT_ABSOLUTE");
+    }
+    assert_eq!(list_relative_files(&cfg3), vec!["clevis.conf"]);
+
+    // $VAR expansion resulting in a relative path is rejected; absolute is accepted.
+    let cfg4 = base.join("cfg4");
+    fs::create_dir_all(&cfg4).unwrap();
+    fs::write(cfg4.join("clevis.conf"), "data_dir $REL_DATA\n").unwrap();
+    let cfg4_str = cfg4.to_string_lossy().into_owned();
+    expect_failure(
+        run_with_env(
+            &["repo", "config", "show", "--config-root", &cfg4_str],
+            &[("REL_DATA", "still-relative")],
+        ),
+        "DATA_DIR_NOT_ABSOLUTE",
+    );
+    let abs_env_data = base.join("env-data");
+    let abs_env_data_str = abs_env_data.to_string_lossy().into_owned();
+    let show = success_json(run_with_env(
+        &["repo", "config", "show", "--config-root", &cfg4_str],
+        &[("REL_DATA", &abs_env_data_str)],
+    ));
+    assert_eq!(show["effective_data_dir"], abs_env_data_str);
+    assert_eq!(list_relative_files(&cfg4), vec!["clevis.conf"]);
+
+    // Relative CLEVIS_DATA_DIR is rejected on resolution.
+    let cfg5 = base.join("cfg5");
+    let cfg5_str = cfg5.to_string_lossy().into_owned();
+    expect_failure(
+        run_with_env(
+            &["repo", "init", "--config-root", &cfg5_str],
+            &[("CLEVIS_DATA_DIR", "relative-env-data")],
+        ),
+        "DATA_DIR_NOT_ABSOLUTE",
+    );
+
+    // Windows absolute data_dir in clevis.conf validates independent of Unix path semantics.
+    let cfg_win = base.join("cfg-win");
+    fs::create_dir_all(&cfg_win).unwrap();
+    fs::write(
+        cfg_win.join("clevis.conf"),
+        concat!(r#"data_dir "D:\ClevisData""#, "\n"),
+    )
+    .unwrap();
+    let cfg_win_str = cfg_win.to_string_lossy().into_owned();
+    let show_win = success_json(run(&[
+        "repo",
+        "config",
+        "show",
+        "--config-root",
+        &cfg_win_str,
+    ]));
+    assert_eq!(show_win["configured_data_dir"], r"D:\ClevisData");
+    assert_eq!(show_win["effective_data_dir"], r"D:\ClevisData");
+    assert_eq!(show_win["data_dir_source"], "config");
+    assert_eq!(list_relative_files(&cfg_win), vec!["clevis.conf"]);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn cli_repo_default_config_root_without_home_fails_clearly() {
+    let output = run_with_env(&["repo", "config", "show"], &[("HOME", "")]);
+    expect_failure(output, "HOME is not set");
+}
+
+#[test]
+fn cli_repo_clevis_home_env_selects_config_root() {
+    let temp = temp_tree("clevis-home");
+    let base = &temp.0;
+    let env_root = base.join("env-config-root");
+    fs::create_dir_all(&env_root).unwrap();
+    let data_dir = base.join("env-data-dir");
+    fs::write(
+        env_root.join("clevis.conf"),
+        format!("data_dir {}\n", data_dir.display()),
+    )
+    .unwrap();
+    let env_root_str = env_root.to_string_lossy().into_owned();
+    let show = success_json(run_with_env(
+        &["repo", "config", "show"],
+        &[("CLEVIS_HOME", &env_root_str)],
+    ));
+    assert_eq!(show["config_root"], env_root_str);
+    assert_eq!(
+        show["config_file"],
+        env_root.join("clevis.conf").to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        show["effective_data_dir"],
+        data_dir.to_string_lossy().as_ref()
+    );
+    // Explicit --config-root wins over CLEVIS_HOME.
+    let explicit_root = base.join("explicit-config-root");
+    fs::create_dir_all(&explicit_root).unwrap();
+    let explicit_data = base.join("explicit-data");
+    fs::write(
+        explicit_root.join("clevis.conf"),
+        format!("data_dir {}\n", explicit_data.display()),
+    )
+    .unwrap();
+    let explicit_str = explicit_root.to_string_lossy().into_owned();
+    let show2 = success_json(run_with_env(
+        &["repo", "config", "show", "--config-root", &explicit_str],
+        &[("CLEVIS_HOME", &env_root_str)],
+    ));
+    assert_eq!(show2["config_root"], explicit_str);
+    assert_eq!(
+        show2["config_file"],
+        explicit_root.join("clevis.conf").to_string_lossy().as_ref()
+    );
 }
