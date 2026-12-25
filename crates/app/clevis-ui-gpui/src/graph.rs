@@ -1,4 +1,4 @@
-use clevis_ui::{UiGraphEdge, UiGraphNode};
+use clevis_ui::{UiGraphEdge, UiGraphNode, UiTone};
 use std::collections::{HashMap, VecDeque};
 
 pub(crate) const NODE_WIDTH: f32 = 176.0;
@@ -56,6 +56,7 @@ pub(crate) struct GraphArrow {
 pub(crate) struct GraphEdgeRoute {
     pub from: usize,
     pub to: usize,
+    pub tone: UiTone,
     pub segments: Vec<GraphSegment>,
     pub label: Option<GraphLabelPos>,
     pub arrow: GraphArrow,
@@ -167,7 +168,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
         .map(|(position, node)| (node.id.as_str(), position))
         .collect();
     let mut adjacency = vec![Vec::new(); node_count];
-    let mut valid_edges: Vec<(usize, usize, Option<String>)> = Vec::new();
+    let mut valid_edges: Vec<(usize, usize, Option<String>, UiTone)> = Vec::new();
     for edge in edges {
         let (Some(&from), Some(&to)) = (index.get(edge.from.as_str()), index.get(edge.to.as_str()))
         else {
@@ -177,7 +178,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
             continue;
         }
         adjacency[from].push(to);
-        valid_edges.push((from, to, edge.label.clone()));
+        valid_edges.push((from, to, edge.label.clone(), edge.tone));
     }
     for list in &mut adjacency {
         list.sort_unstable();
@@ -185,7 +186,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
     }
     let (components, component_count) = strongly_connected(node_count, &adjacency);
     let mut component_adjacency = vec![Vec::new(); component_count];
-    for &(from, to, _) in &valid_edges {
+    for &(from, to, _, _) in &valid_edges {
         let source = components[from];
         let target = components[to];
         if source != target {
@@ -248,7 +249,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
 
     let mut cross_tracks: HashMap<(usize, usize), usize> = HashMap::new();
     let mut same_pair_counts: HashMap<(usize, usize), usize> = HashMap::new();
-    for &(from, to, _) in &valid_edges {
+    for &(from, to, _, _) in &valid_edges {
         if node_layers[from] == node_layers[to]
             && (positions[from].x - positions[to].x).abs() <= NODE_WIDTH + COLUMN_GAP + 0.5
         {
@@ -265,7 +266,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
     let mut routes = Vec::new();
     let mut max_x = base_width;
     let mut max_y = base_height;
-    for (from, to, label) in valid_edges {
+    for (from, to, label, tone) in valid_edges {
         let from_layer = node_layers[from];
         let to_layer = node_layers[to];
         let from_pos = &positions[from];
@@ -305,6 +306,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
             routes.push(GraphEdgeRoute {
                 from,
                 to,
+                tone,
                 segments,
                 label: label_pos,
                 arrow: GraphArrow {
@@ -368,6 +370,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
             routes.push(GraphEdgeRoute {
                 from,
                 to,
+                tone,
                 segments,
                 label: label_pos,
                 arrow,
@@ -394,6 +397,7 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
             routes.push(GraphEdgeRoute {
                 from,
                 to,
+                tone,
                 segments,
                 label: label_pos,
                 arrow: GraphArrow {
@@ -448,6 +452,7 @@ mod tests {
             from: from.into(),
             to: to.into(),
             label: Some(label.into()),
+            tone: UiTone::Neutral,
         }
     }
 
@@ -488,6 +493,16 @@ mod tests {
             .segments
             .iter()
             .all(|segment| segment.w > 0.0 && segment.h > 0.0)));
+    }
+
+    #[test]
+    fn preserves_edge_tone_in_routes() {
+        let nodes = vec![node("consumer"), node("provider")];
+        let mut danger = edge("consumer", "provider", "/missing");
+        danger.tone = UiTone::Danger;
+        let layout = layout_graph(&nodes, &[danger]);
+        assert_eq!(layout.edges.len(), 1);
+        assert_eq!(layout.edges[0].tone, UiTone::Danger);
     }
 
     #[test]

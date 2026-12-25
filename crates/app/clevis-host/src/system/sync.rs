@@ -34,6 +34,7 @@ impl HostSystem {
             &self.plugins,
             &self.manifests,
             &self.scope_policies,
+            &self.system_id,
         )?;
         snapshot.snapshot_seq = self
             .control
@@ -51,6 +52,7 @@ impl HostSystem {
             &self.plugins,
             &self.manifests,
             &self.scope_policies,
+            &self.system_id,
         )?;
         let payload = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
         self.control

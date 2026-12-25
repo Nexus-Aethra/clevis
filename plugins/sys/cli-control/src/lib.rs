@@ -194,17 +194,25 @@ impl CliControl {
             .map(|generation| generation.plugin_id.clone())
             .collect();
         plugin_ids.extend(self.manifests.keys().cloned());
+        let mut manifests: HashMap<String, Manifest> = HashMap::new();
+        for plugin_id in &plugin_ids {
+            if let Some(path) = self.manifests.get(plugin_id) {
+                let manifest = Manifest::load(path)
+                    .map_err(|e| RpcError::new("MANIFEST", format!("{plugin_id}: {e}")))?;
+                manifests.insert(plugin_id.clone(), manifest);
+            }
+        }
+        let active_ids: std::collections::HashSet<String> = status
+            .current
+            .iter()
+            .map(|generation| generation.plugin_id.clone())
+            .collect();
+        let loadable_ids: std::collections::HashSet<String> = manifests.keys().cloned().collect();
+        let resolution = clevis_rpc::resolve_dependencies(&manifests, &loadable_ids, &active_ids);
 
         let mut plugins = Vec::new();
         for plugin_id in plugin_ids {
-            let manifest = self
-                .manifests
-                .get(&plugin_id)
-                .map(|path| {
-                    Manifest::load(path)
-                        .map_err(|e| RpcError::new("MANIFEST", format!("{plugin_id}: {e}")))
-                })
-                .transpose()?;
+            let manifest = manifests.get(&plugin_id).cloned();
             let current = status
                 .current
                 .iter()
@@ -250,7 +258,13 @@ impl CliControl {
                 generation: current.map(|generation| generation.id).unwrap_or_default(),
                 state: current
                     .map(|generation| generation.state.clone())
-                    .unwrap_or_else(|| "missing".into()),
+                    .unwrap_or_else(|| {
+                        if resolution.pending.contains(&plugin_id) {
+                            "pending".into()
+                        } else {
+                            "missing".into()
+                        }
+                    }),
                 active_calls: current
                     .map(|generation| generation.active_calls)
                     .unwrap_or_default(),
@@ -279,6 +293,11 @@ impl CliControl {
                     .or_else(|| manifest.as_ref().map(|item| item.plugin.priority))
                     .unwrap_or(0),
                 declared_mount,
+                dependencies: resolution
+                    .plugins
+                    .get(&plugin_id)
+                    .cloned()
+                    .unwrap_or_default(),
             });
         }
         plugins.sort_by(|left, right| {

@@ -32,6 +32,7 @@ const RESERVED_PERMISSION_IDS: &[&str] = &["host", "cli", "cli-control"];
 
 pub struct HostSystem {
     pub config: HostConfig,
+    pub system_id: String,
     pub runtime: Arc<Runtime>,
     pub control: Arc<ControlPlaneClient>,
     pub state_store: Arc<PluginStateStore>,
@@ -297,7 +298,9 @@ impl HostSystem {
             .map(|(plugin_id, _)| plugin_id.clone())
             .collect();
         let preloaded: HashSet<String> = HashSet::from([system_id.clone()]);
-        let (load_order, pending) = dependency_order(&enabled, &plugins, &manifests, &preloaded)?;
+        let resolution = dependency_order(&enabled, &plugins, &manifests, &preloaded)?;
+        let load_order = resolution.order.clone();
+        let pending: Vec<String> = resolution.pending.iter().cloned().collect();
 
         for plugin_id in &load_order {
             let record = plugins
@@ -345,7 +348,12 @@ impl HostSystem {
                 .map_err(|e| format!("load plugin {plugin_id}: {e}"))?;
         }
         for plugin_id in &pending {
-            eprintln!("plugin {plugin_id}: pending dependency; not activated");
+            let reason = resolution
+                .plugins
+                .get(plugin_id)
+                .map(|deps| deps.reason.as_str())
+                .unwrap_or("");
+            eprintln!("plugin {plugin_id}: pending dependency ({reason}); not activated");
         }
 
         // 5. Persist reconciled records and paths.
@@ -368,13 +376,14 @@ impl HostSystem {
 
         let system = Self {
             config,
+            system_id,
             runtime,
             control,
             state_store,
             plugins,
             manifests,
             trust_store,
-            pending_plugins: pending.into_iter().collect(),
+            pending_plugins: pending,
             scope_policies,
             autostart_cycle_ran: AtomicBool::new(false),
         };

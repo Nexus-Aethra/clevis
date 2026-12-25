@@ -14,9 +14,24 @@ pub(super) fn build_snapshot(
     plugins: &HashMap<String, PluginRecord>,
     manifests: &HashMap<String, Manifest>,
     scope_policies: &HashMap<String, ScopePolicyInfo>,
+    system_id: &str,
 ) -> Result<ControlSnapshot, String> {
     let status = runtime.status().map_err(|e| e.to_string())?;
     let permissions = runtime.permissions();
+    let active_ids: std::collections::HashSet<String> = status
+        .current
+        .iter()
+        .map(|generation| generation.plugin_id.clone())
+        .collect();
+    let loadable_ids: std::collections::HashSet<String> = plugins
+        .iter()
+        .filter(|(plugin_id, record)| {
+            plugin_id.as_str() != system_id && record.enabled && record.auto_load
+        })
+        .map(|(plugin_id, _)| plugin_id.clone())
+        .collect();
+    let dependency_resolution =
+        clevis_rpc::resolve_dependencies(manifests, &loadable_ids, &active_ids);
     let mut plugin_ids: BTreeSet<String> = status
         .current
         .iter()
@@ -77,6 +92,16 @@ pub(super) fn build_snapshot(
         let trust_class = record
             .map(|item| item.trust_class.clone())
             .unwrap_or_else(|| TRUST_ORDINARY.into());
+        let pending = current.is_none()
+            && dependency_resolution.pending.contains(&plugin_id)
+            && record
+                .map(|item| item.enabled && item.auto_load)
+                .unwrap_or(false);
+        let dependencies = dependency_resolution
+            .plugins
+            .get(&plugin_id)
+            .cloned()
+            .unwrap_or_default();
         snapshots.push(PluginSnapshot {
             plugin_id: plugin_id.clone(),
             version,
@@ -84,7 +109,13 @@ pub(super) fn build_snapshot(
             generation: current.map(|generation| generation.id).unwrap_or_default(),
             state: current
                 .map(|generation| generation.state.clone())
-                .unwrap_or_else(|| "missing".into()),
+                .unwrap_or_else(|| {
+                    if pending {
+                        "pending".into()
+                    } else {
+                        "missing".into()
+                    }
+                }),
             active_calls: current
                 .map(|generation| generation.active_calls)
                 .unwrap_or_default(),
@@ -118,6 +149,7 @@ pub(super) fn build_snapshot(
                 .or_else(|| manifest.map(|item| item.plugin.priority))
                 .unwrap_or(0),
             declared_mount,
+            dependencies,
         });
     }
     snapshots.sort_by(|left, right| {
@@ -211,4 +243,122 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::PluginRecord;
+    use clevis_core::{PermissionStore, Runtime};
+    use clevis_manifest::{ImportSpec, PluginMeta, ProvideSpec};
+    use std::collections::HashSet;
+
+    fn manifest(id: &str, imports: Vec<ImportSpec>, provides: Vec<ProvideSpec>) -> Manifest {
+        Manifest {
+            plugin: PluginMeta {
+                id: id.into(),
+                version: "0.1.0".into(),
+                description: id.into(),
+                mount: Some(format!("/{id}")),
+                state_schema: 1,
+                priority: 0,
+                concurrency: 1,
+                backend: "native".into(),
+                build_backend: None,
+                artifact: None,
+            },
+            types: Vec::new(),
+            imports,
+            provides,
+        }
+    }
+
+    fn import(path: &str, version: u32, optional: bool) -> ImportSpec {
+        ImportSpec {
+            path: path.into(),
+            version,
+            description: path.into(),
+            optional,
+            methods: Vec::new(),
+            method_specs: Vec::new(),
+        }
+    }
+
+    fn record(id: &str) -> PluginRecord {
+        PluginRecord {
+            plugin_id: id.into(),
+            version: "0.1.0".into(),
+            mount: Some(format!("/{id}")),
+            manifest_path: format!("{id}/plugin.clevis"),
+            library_path: format!("{id}/lib{id}.so"),
+            enabled: true,
+            auto_load: true,
+            artifact_hash: String::new(),
+            state_schema: 1,
+            priority: 0,
+            concurrency: 1,
+            declared_mount: Some(format!("/{id}")),
+            trust_class: TRUST_ORDINARY.into(),
+        }
+    }
+
+    #[test]
+    fn snapshot_includes_pending_and_optional_missing_plugins() {
+        let runtime = Runtime::with_policy(
+            PermissionStore::default(),
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(1),
+        );
+        let mut manifests = HashMap::new();
+        manifests.insert(
+            "pending-demo".to_string(),
+            manifest(
+                "pending-demo",
+                vec![import("/missing/required", 1, false)],
+                Vec::new(),
+            ),
+        );
+        manifests.insert(
+            "optional-demo".to_string(),
+            manifest(
+                "optional-demo",
+                vec![import("/common/clevis-gateway", 1, true)],
+                Vec::new(),
+            ),
+        );
+        let mut plugins = HashMap::new();
+        plugins.insert("pending-demo".to_string(), record("pending-demo"));
+        plugins.insert("optional-demo".to_string(), record("optional-demo"));
+        let snapshot = build_snapshot(&runtime, &plugins, &manifests, &HashMap::new(), "nexusdb")
+            .expect("snapshot");
+        assert_eq!(snapshot.plugins.len(), 2);
+
+        let pending = snapshot
+            .plugins
+            .iter()
+            .find(|plugin| plugin.plugin_id == "pending-demo")
+            .expect("pending plugin snapshot");
+        assert_eq!(pending.state, "pending");
+        assert_eq!(pending.dependencies.status, "pending_missing");
+        assert!(pending.dependencies.reason.contains("/missing/required"));
+        let dependency = &pending.dependencies.imports[0];
+        assert_eq!(dependency.path, "/missing/required");
+        assert_eq!(dependency.version, 1);
+        assert!(!dependency.optional);
+        assert_eq!(dependency.status, "pending_missing");
+        assert!(dependency.provider.is_none());
+
+        let optional = snapshot
+            .plugins
+            .iter()
+            .find(|plugin| plugin.plugin_id == "optional-demo")
+            .expect("optional plugin snapshot");
+        assert_eq!(optional.dependencies.status, "optional_missing");
+        let dependency = &optional.dependencies.imports[0];
+        assert_eq!(dependency.path, "/common/clevis-gateway");
+        assert!(dependency.optional);
+        assert_eq!(dependency.status, "optional_missing");
+        assert!(dependency.reason.contains("/common/clevis-gateway"));
+        let _ = HashSet::<String>::new();
+    }
 }

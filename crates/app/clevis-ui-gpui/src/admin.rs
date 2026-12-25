@@ -3,7 +3,9 @@ use crate::i18n;
 use crate::launch::{LaunchEntryView, LAUNCH_SETTINGS_CATEGORY};
 use crate::model::{DetailPage, Notice, PendingAction};
 use crate::render::AppearanceSettings;
-use clevis_rpc::{AuditEvent, ControlSnapshot, PluginSnapshot};
+use clevis_rpc::{
+    AuditEvent, ControlSnapshot, DependencyImport, DependencyProvider, PluginSnapshot,
+};
 use clevis_ui::{
     UiContribution, UiGraphEdge, UiGraphNode, UiIcon, UiNode, UiSlot, UiSurface, UiTextStyle,
     UiTone, UI_PROTOCOL_VERSION,
@@ -485,7 +487,7 @@ fn state_tone(enabled: bool, state: &str) -> UiTone {
     match state {
         "accepting" => UiTone::Success,
         "draining" | "preparing" => UiTone::Warning,
-        "retired" | "unloaded" | "resident_retired" | "missing" => UiTone::Danger,
+        "retired" | "unloaded" | "resident_retired" | "missing" | "pending" => UiTone::Danger,
         _ => UiTone::Neutral,
     }
 }
@@ -751,6 +753,7 @@ fn interface_detail_page(
     description: &str,
     optional: bool,
     methods: Vec<String>,
+    dependency: Option<&DependencyImport>,
 ) -> UiNode {
     let mut header_children = vec![
         badge(&format!("{prefix}.kind"), kind, kind_tone),
@@ -770,6 +773,13 @@ fn interface_detail_page(
             &format!("{prefix}.optional"),
             "optional",
             UiTone::Warning,
+        ));
+    }
+    if let Some(dependency) = dependency {
+        header_children.push(badge(
+            &format!("{prefix}.status"),
+            dependency_status_label(&dependency.status),
+            dependency_status_tone(&dependency.status, dependency.optional),
         ));
     }
     let description = if description.is_empty() {
@@ -796,8 +806,42 @@ fn interface_detail_page(
             clip(description, 500),
             UiTextStyle::Small,
         ),
-        label(&format!("{prefix}.methods.title"), "METHODS"),
     ];
+    if let Some(dependency) = dependency {
+        let provider = match &dependency.provider {
+            Some(provider) => format!(
+                "provider {} v{} · priority {} · {}",
+                provider.plugin_id, provider.version, provider.priority, provider.state
+            ),
+            None => "provider none".to_string(),
+        };
+        children.push(raw_text(
+            &format!("{prefix}.provider"),
+            clip(&provider, 240),
+            UiTextStyle::Small,
+        ));
+        if !dependency.reason.is_empty() {
+            children.push(raw_text(
+                &format!("{prefix}.reason"),
+                clip(&dependency.reason, 400),
+                UiTextStyle::Small,
+            ));
+        }
+        if dependency.provider.is_none() && !dependency.candidates.is_empty() {
+            children.push(raw_text(
+                &format!("{prefix}.candidates"),
+                clip(
+                    &format!(
+                        "candidates: {}",
+                        provider_candidates_summary(&dependency.candidates)
+                    ),
+                    400,
+                ),
+                UiTextStyle::Small,
+            ));
+        }
+    }
+    children.push(label(&format!("{prefix}.methods.title"), "METHODS"));
     if methods.is_empty() {
         children.push(text(
             &format!("{prefix}.methods.empty"),
@@ -839,6 +883,7 @@ fn interface_detail(plugin: &PluginSnapshot, path: &str) -> Option<UiNode> {
             &provide.description,
             false,
             methods,
+            None,
         ));
     }
     if let Some(import) = manifest.imports.iter().find(|import| import.path == path) {
@@ -847,6 +892,11 @@ fn interface_detail(plugin: &PluginSnapshot, path: &str) -> Option<UiNode> {
             .iter()
             .map(|method| format!("rpc {method}"))
             .collect();
+        let dependency = plugin
+            .dependencies
+            .imports
+            .iter()
+            .find(|dependency| dependency.path == import.path);
         return Some(interface_detail_page(
             "admin.detail.interface.import",
             "IMPORT",
@@ -856,6 +906,7 @@ fn interface_detail(plugin: &PluginSnapshot, path: &str) -> Option<UiNode> {
             &import.description,
             import.optional,
             methods,
+            dependency,
         ));
     }
     None
@@ -906,22 +957,53 @@ fn interfaces_page(plugin: &PluginSnapshot) -> Vec<UiNode> {
         nodes.push(label("admin.detail.interfaces.imports.title", "IMPORTS"));
         let mut items = Vec::new();
         for import in &manifest.imports {
-            let subtitle = if import.description.is_empty() {
+            let dependency = plugin
+                .dependencies
+                .imports
+                .iter()
+                .find(|dependency| dependency.path == import.path);
+            let mut subtitle_parts = Vec::new();
+            if !import.description.is_empty() {
+                subtitle_parts.push(import.description.clone());
+            }
+            if let Some(dependency) = dependency {
+                if !dependency.reason.is_empty() {
+                    subtitle_parts.push(dependency.reason.clone());
+                }
+            }
+            let subtitle = if subtitle_parts.is_empty() {
                 None
             } else {
-                Some(import.description.as_str())
+                Some(subtitle_parts.join(" · "))
             };
-            let badge_text = if import.optional {
-                format!("IMPORT · {} methods · optional", import.methods.len())
-            } else {
-                format!("IMPORT · {} methods", import.methods.len())
+            let badge_text = match dependency {
+                Some(dependency) if dependency.status != "active" => format!(
+                    "IMPORT · {} · {}",
+                    if import.optional {
+                        "optional"
+                    } else {
+                        "required"
+                    },
+                    dependency_status_label(&dependency.status)
+                ),
+                _ => {
+                    if import.optional {
+                        format!("IMPORT · {} methods · optional", import.methods.len())
+                    } else {
+                        format!("IMPORT · {} methods", import.methods.len())
+                    }
+                }
             };
+            let badge_tone = dependency
+                .map(|dependency| dependency_status_tone(&dependency.status, dependency.optional))
+                .filter(|tone| *tone != UiTone::Success)
+                .unwrap_or(UiTone::Neutral);
             items.push(list_item(
                 &format!("admin.detail.interface.import.{}", id_part(&import.path)),
                 &import.path,
-                subtitle,
+                subtitle.as_deref(),
                 Some(&badge_text),
-                UiTone::Neutral,
+                badge_tone,
                 "admin.interface.open",
                 Some(json!({"path": import.path})),
                 false,
@@ -960,69 +1042,189 @@ fn interface_missing_page() -> UiNode {
     )
 }
 
-fn overview_page(plugin: &PluginSnapshot) -> UiNode {
-    column(
-        "admin.detail.overview",
-        2,
-        vec![
-            label("admin.detail.overview.title", "OVERVIEW"),
-            grid(
-                "admin.detail.overview.grid",
+fn dependencies_section(plugin: &PluginSnapshot) -> Option<UiNode> {
+    let imports = &plugin.dependencies.imports;
+    let manifest_import_count = plugin
+        .manifest
+        .as_ref()
+        .map(|manifest| manifest.imports.len())
+        .unwrap_or(0);
+    if imports.is_empty() && manifest_import_count == 0 {
+        return None;
+    }
+    let mut children = vec![label("admin.detail.dependencies.title", "DEPENDENCIES")];
+    if !plugin.dependencies.status.is_empty() && plugin.dependencies.status != "active" {
+        if let Some(tone) = plugin_dependency_issue_tone(plugin) {
+            children.push(row(
+                "admin.detail.dependencies.status",
                 2,
                 vec![
-                    mono_field("admin.detail.fact.path", "Path", &plugin.path),
-                    mono_field(
-                        "admin.detail.fact.mount",
-                        "Declared mount",
-                        plugin
-                            .declared_mount
-                            .as_deref()
-                            .or_else(|| {
-                                plugin
-                                    .manifest
-                                    .as_ref()
-                                    .and_then(|manifest| manifest.mount.as_deref())
-                            })
-                            .unwrap_or("-"),
+                    badge(
+                        "admin.detail.dependencies.status.badge",
+                        dependency_status_label(&plugin.dependencies.status),
+                        tone,
                     ),
-                    mono_field(
-                        "admin.detail.fact.manifest_path",
-                        "Manifest path",
-                        &plugin.manifest_path,
-                    ),
-                    mono_field(
-                        "admin.detail.fact.artifact",
-                        "Artifact",
-                        &clip(&plugin.artifact_hash, 36),
-                    ),
-                    kv(
-                        "admin.detail.fact.schema",
-                        "State schema",
-                        plugin.state_schema.to_string(),
-                        UiTone::Neutral,
-                    ),
-                    kv(
-                        "admin.detail.fact.priority",
-                        "Priority",
-                        plugin.priority.to_string(),
-                        UiTone::Neutral,
-                    ),
-                    kv(
-                        "admin.detail.fact.generation",
-                        "Generation",
-                        plugin.generation.to_string(),
-                        UiTone::Neutral,
-                    ),
-                    kv(
-                        "admin.detail.fact.active_calls",
-                        "Active calls",
-                        plugin.active_calls.to_string(),
-                        UiTone::Neutral,
+                    raw_text(
+                        "admin.detail.dependencies.status.reason",
+                        clip(&plugin.dependencies.reason, 400),
+                        UiTextStyle::Small,
                     ),
                 ],
+            ));
+        }
+    }
+    let mut items = Vec::new();
+    for (index, dependency) in imports.iter().enumerate() {
+        let tone = dependency_status_tone(&dependency.status, dependency.optional);
+        let badge_text = format!(
+            "{} · {}",
+            if dependency.optional {
+                "optional"
+            } else {
+                "required"
+            },
+            dependency_status_label(&dependency.status)
+        );
+        let mut item_children = vec![row(
+            &format!("admin.detail.dependency.{index}.header"),
+            2,
+            vec![
+                raw_text(
+                    &format!("admin.detail.dependency.{index}.path"),
+                    clip(&dependency.path, 140),
+                    UiTextStyle::Mono,
+                ),
+                badge(
+                    &format!("admin.detail.dependency.{index}.version"),
+                    format!("expected v{}", dependency.version),
+                    UiTone::Neutral,
+                ),
+                badge(
+                    &format!("admin.detail.dependency.{index}.status"),
+                    badge_text,
+                    tone,
+                ),
+            ],
+        )];
+        let provider_text = match &dependency.provider {
+            Some(provider) => format!(
+                "provider {} v{} · priority {} · {}",
+                provider.plugin_id,
+                provider.version,
+                provider.priority,
+                if provider.state.is_empty() {
+                    "unknown"
+                } else {
+                    provider.state.as_str()
+                }
             ),
-        ],
-    )
+            None => "provider none".to_string(),
+        };
+        item_children.push(raw_text(
+            &format!("admin.detail.dependency.{index}.provider"),
+            clip(&provider_text, 240),
+            UiTextStyle::Small,
+        ));
+        if !dependency.reason.is_empty() {
+            item_children.push(raw_text(
+                &format!("admin.detail.dependency.{index}.reason"),
+                clip(&dependency.reason, 400),
+                UiTextStyle::Small,
+            ));
+        }
+        if dependency.provider.is_none() && !dependency.candidates.is_empty() {
+            item_children.push(raw_text(
+                &format!("admin.detail.dependency.{index}.candidates"),
+                clip(
+                    &format!(
+                        "candidates: {}",
+                        provider_candidates_summary(&dependency.candidates)
+                    ),
+                    400,
+                ),
+                UiTextStyle::Small,
+            ));
+        }
+        items.push(column(
+            &format!("admin.detail.dependency.{index}"),
+            1,
+            item_children,
+        ));
+    }
+    if items.is_empty() {
+        items.push(raw_text(
+            "admin.detail.dependencies.empty",
+            "No dependency status reported",
+            UiTextStyle::Small,
+        ));
+    }
+    children.push(column("admin.detail.dependencies.list", 2, items));
+    Some(column("admin.detail.dependencies", 2, children))
+}
+
+fn overview_page(plugin: &PluginSnapshot) -> UiNode {
+    let mut children = vec![
+        label("admin.detail.overview.title", "OVERVIEW"),
+        grid(
+            "admin.detail.overview.grid",
+            2,
+            vec![
+                mono_field("admin.detail.fact.path", "Path", &plugin.path),
+                mono_field(
+                    "admin.detail.fact.mount",
+                    "Declared mount",
+                    plugin
+                        .declared_mount
+                        .as_deref()
+                        .or_else(|| {
+                            plugin
+                                .manifest
+                                .as_ref()
+                                .and_then(|manifest| manifest.mount.as_deref())
+                        })
+                        .unwrap_or("-"),
+                ),
+                mono_field(
+                    "admin.detail.fact.manifest_path",
+                    "Manifest path",
+                    &plugin.manifest_path,
+                ),
+                mono_field(
+                    "admin.detail.fact.artifact",
+                    "Artifact",
+                    &clip(&plugin.artifact_hash, 36),
+                ),
+                kv(
+                    "admin.detail.fact.schema",
+                    "State schema",
+                    plugin.state_schema.to_string(),
+                    UiTone::Neutral,
+                ),
+                kv(
+                    "admin.detail.fact.priority",
+                    "Priority",
+                    plugin.priority.to_string(),
+                    UiTone::Neutral,
+                ),
+                kv(
+                    "admin.detail.fact.generation",
+                    "Generation",
+                    plugin.generation.to_string(),
+                    UiTone::Neutral,
+                ),
+                kv(
+                    "admin.detail.fact.active_calls",
+                    "Active calls",
+                    plugin.active_calls.to_string(),
+                    UiTone::Neutral,
+                ),
+            ],
+        ),
+    ];
+    if let Some(dependencies) = dependencies_section(plugin) {
+        children.push(dependencies);
+    }
+    column("admin.detail.overview", 2, children)
 }
 
 fn services_page(plugin: &PluginSnapshot) -> UiNode {
@@ -1174,6 +1376,120 @@ fn path_within(import_path: &str, provided_path: &str) -> bool {
             .unwrap_or(false)
 }
 
+fn dependency_status_label(status: &str) -> &str {
+    match status {
+        "active" => "active",
+        "pending_missing" => "pending missing",
+        "version_mismatch" => "version mismatch",
+        "optional_missing" => "optional missing",
+        "conflict" => "conflict",
+        "provider_pending" => "provider pending",
+        "" => "unknown",
+        other => other,
+    }
+}
+
+fn dependency_status_tone(status: &str, optional: bool) -> UiTone {
+    match status {
+        "active" => UiTone::Success,
+        "pending_missing" | "version_mismatch" | "conflict" | "provider_pending" => {
+            if optional {
+                UiTone::Warning
+            } else {
+                UiTone::Danger
+            }
+        }
+        "optional_missing" => UiTone::Warning,
+        _ => UiTone::Neutral,
+    }
+}
+
+fn dependency_issue_badge(status: &str, optional: bool) -> String {
+    match status {
+        "pending_missing" => "MISSING".into(),
+        "version_mismatch" => "VERSION MISMATCH".into(),
+        "conflict" => "CONFLICT".into(),
+        "provider_pending" => "PROVIDER PENDING".into(),
+        "optional_missing" => "OPTIONAL MISSING".into(),
+        other => {
+            if optional {
+                format!("OPTIONAL {}", other.to_uppercase())
+            } else {
+                other.to_uppercase()
+            }
+        }
+    }
+}
+
+fn plugin_dependency_issue_tone(plugin: &PluginSnapshot) -> Option<UiTone> {
+    let imports = &plugin.dependencies.imports;
+    if imports
+        .iter()
+        .any(|import| !import.optional && import.status != "active")
+    {
+        Some(UiTone::Danger)
+    } else if imports
+        .iter()
+        .any(|import| import.optional && import.status != "active")
+    {
+        Some(UiTone::Warning)
+    } else {
+        None
+    }
+}
+
+fn provider_candidates_summary(candidates: &[DependencyProvider]) -> String {
+    candidates
+        .iter()
+        .map(|candidate| {
+            format!(
+                "{} v{} priority {} ({})",
+                candidate.plugin_id, candidate.version, candidate.priority, candidate.state
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn push_graph_edge(
+    edges: &mut Vec<UiGraphEdge>,
+    seen: &mut BTreeSet<(String, String, Option<String>)>,
+    from: &str,
+    to: &str,
+    label: Option<String>,
+    tone: UiTone,
+) {
+    let key = (from.to_string(), to.to_string(), label.clone());
+    if seen.insert(key) {
+        edges.push(UiGraphEdge {
+            from: from.to_string(),
+            to: to.to_string(),
+            label,
+            tone,
+        });
+    }
+}
+
+fn mark_reachable(
+    start: &str,
+    adjacency: &BTreeMap<String, Vec<String>>,
+    reachable: &mut BTreeSet<String>,
+) {
+    let mut stack = vec![start.to_string()];
+    while let Some(current) = stack.pop() {
+        if !reachable.insert(current.clone()) {
+            continue;
+        }
+        if let Some(next) = adjacency.get(&current) {
+            for target in next {
+                if !reachable.contains(target) {
+                    stack.push(target.clone());
+                }
+            }
+        }
+    }
+}
+
 fn build_dependency_graph(
     plugins: &[&PluginSnapshot],
     focused: Option<&str>,
@@ -1209,79 +1525,150 @@ fn build_dependency_graph(
     }
     let mut edges = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut dependencies: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut synthetic_nodes: Vec<UiGraphNode> = Vec::new();
     for plugin in plugins {
-        let Some(from) = node_ids.get(plugin.plugin_id.as_str()) else {
+        let Some(from) = node_ids.get(plugin.plugin_id.as_str()).cloned() else {
             continue;
         };
         let Some(manifest) = &plugin.manifest else {
             continue;
         };
-        for import in &manifest.imports {
-            for provider in plugins {
-                if provider.plugin_id == plugin.plugin_id {
-                    continue;
+        for (import_index, import) in manifest.imports.iter().enumerate() {
+            let dependency = plugin
+                .dependencies
+                .imports
+                .iter()
+                .find(|item| item.path == import.path);
+            let Some(dependency) = dependency else {
+                // Fallback for snapshots that predate dependency resolution:
+                // match manifests directly and keep edges neutral.
+                for provider in plugins {
+                    if provider.plugin_id == plugin.plugin_id {
+                        continue;
+                    }
+                    let provides = provider
+                        .manifest
+                        .as_ref()
+                        .map(|provider_manifest| {
+                            provider_manifest
+                                .provides
+                                .iter()
+                                .any(|provide| path_within(&import.path, &provide.path))
+                        })
+                        .unwrap_or(false);
+                    if !provides {
+                        continue;
+                    }
+                    let Some(to) = node_ids.get(provider.plugin_id.as_str()) else {
+                        continue;
+                    };
+                    push_graph_edge(
+                        &mut edges,
+                        &mut seen,
+                        &from,
+                        to,
+                        Some(clip(&import.path, 60)),
+                        UiTone::Neutral,
+                    );
                 }
-                let provides = provider
-                    .manifest
-                    .as_ref()
-                    .map(|provider_manifest| {
-                        provider_manifest
-                            .provides
-                            .iter()
-                            .any(|provide| path_within(&import.path, &provide.path))
-                    })
-                    .unwrap_or(false);
-                if !provides {
-                    continue;
+                continue;
+            };
+            let status = dependency.status.as_str();
+            let optional = dependency.optional || import.optional;
+            let label = Some(clip(&import.path, 60));
+            if status == "active" {
+                if let Some(provider) = &dependency.provider {
+                    if let Some(to) = node_ids.get(provider.plugin_id.as_str()).cloned() {
+                        push_graph_edge(&mut edges, &mut seen, &from, &to, label, UiTone::Neutral);
+                        continue;
+                    }
                 }
-                let Some(to) = node_ids.get(provider.plugin_id.as_str()) else {
-                    continue;
-                };
-                dependencies
-                    .entry(plugin.plugin_id.as_str())
-                    .or_default()
-                    .insert(provider.plugin_id.as_str());
-                let edge = UiGraphEdge {
-                    from: from.clone(),
-                    to: to.clone(),
-                    label: Some(clip(&import.path, 60)),
-                };
-                let key = (edge.from.clone(), edge.to.clone(), edge.label.clone());
-                if seen.insert(key) {
-                    edges.push(edge);
-                }
-            }
-        }
-    }
-    // Give the graph one root (`Clevis Host`) and connect it so every loaded
-    // plugin is reachable along directed edges from that root.
-    let mut reachable: BTreeSet<&str> = BTreeSet::new();
-    for plugin in plugins {
-        let entry = plugin.plugin_id.as_str();
-        if reachable.contains(entry) {
-            continue;
-        }
-        if let Some(to) = node_ids.get(entry) {
-            edges.push(UiGraphEdge {
-                from: host_id.clone(),
-                to: to.clone(),
-                label: None,
-            });
-        }
-        let mut stack = vec![entry];
-        while let Some(current) = stack.pop() {
-            if !reachable.insert(current) {
                 continue;
             }
-            if let Some(next) = dependencies.get(current) {
-                for &dependency in next {
-                    if !reachable.contains(dependency) {
-                        stack.push(dependency);
+            let tone = if optional {
+                UiTone::Warning
+            } else {
+                UiTone::Danger
+            };
+            if matches!(status, "version_mismatch" | "provider_pending") {
+                if let Some(provider) = &dependency.provider {
+                    if let Some(to) = node_ids.get(provider.plugin_id.as_str()).cloned() {
+                        push_graph_edge(&mut edges, &mut seen, &from, &to, label, tone);
+                        continue;
                     }
                 }
             }
+            let node_id = format!(
+                "admin.map.missing.{}.{}",
+                id_part(&plugin.plugin_id),
+                import_index
+            );
+            let reason = if dependency.reason.is_empty() {
+                format!("no provider provides {} v{}", import.path, import.version)
+            } else {
+                dependency.reason.clone()
+            };
+            let subtitle = format!(
+                "{} v{} · {}",
+                if optional { "optional" } else { "required" },
+                import.version,
+                reason
+            );
+            synthetic_nodes.push(UiGraphNode {
+                id: node_id.clone(),
+                label: clip(&import.path, 70),
+                subtitle: Some(clip(&subtitle, 150)),
+                badge: Some(clip(&dependency_issue_badge(status, optional), 28)),
+                badge_tone: tone,
+                action: "admin.inspect".into(),
+                payload: Some(json!({"plugin_id": plugin.plugin_id})),
+                selected: false,
+                disabled: false,
+            });
+            push_graph_edge(&mut edges, &mut seen, &from, &node_id, label, tone);
         }
+    }
+    nodes.extend(synthetic_nodes.iter().cloned());
+    // Give the graph one root (Clevis Host) and connect every node (plugins
+    // and missing-dependency placeholders) so all are reachable.
+    let mut adjacency: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for edge in &edges {
+        adjacency
+            .entry(edge.from.clone())
+            .or_default()
+            .push(edge.to.clone());
+    }
+    let mut reachable: BTreeSet<String> = BTreeSet::new();
+    for plugin in plugins {
+        let Some(entry) = node_ids.get(plugin.plugin_id.as_str()).cloned() else {
+            continue;
+        };
+        if reachable.contains(&entry) {
+            continue;
+        }
+        push_graph_edge(
+            &mut edges,
+            &mut seen,
+            &host_id,
+            &entry,
+            None,
+            UiTone::Neutral,
+        );
+        mark_reachable(&entry, &adjacency, &mut reachable);
+    }
+    for synthetic in &synthetic_nodes {
+        if reachable.contains(&synthetic.id) {
+            continue;
+        }
+        push_graph_edge(
+            &mut edges,
+            &mut seen,
+            &host_id,
+            &synthetic.id,
+            None,
+            UiTone::Neutral,
+        );
+        mark_reachable(&synthetic.id, &adjacency, &mut reachable);
     }
     edges.sort_by(|left, right| {
         left.from
@@ -1296,6 +1683,24 @@ fn dependency_map_surface(view: &AdminView, snapshot: &ControlSnapshot) -> UiSur
     let plugins = sorted_plugins(snapshot);
     let (nodes, edges) = build_dependency_graph(&plugins, view.focused);
     let import_count = edges.iter().filter(|edge| edge.label.is_some()).count();
+    let pending_plugins = plugins
+        .iter()
+        .filter(|plugin| plugin.enabled && plugin_state(plugin) == "pending")
+        .count();
+    let mut required_issues = 0usize;
+    let mut optional_issues = 0usize;
+    for plugin in &plugins {
+        for import in &plugin.dependencies.imports {
+            if import.status == "active" {
+                continue;
+            }
+            if import.optional {
+                optional_issues += 1;
+            } else {
+                required_issues += 1;
+            }
+        }
+    }
     let zoom_percent = (view.graph_zoom * 100.0).round() as i32;
     let zoom_out_disabled = view.graph_zoom <= crate::graph::MIN_ZOOM + 0.001;
     let zoom_in_disabled = view.graph_zoom >= crate::graph::MAX_ZOOM - 0.001;
@@ -1312,6 +1717,29 @@ fn dependency_map_surface(view: &AdminView, snapshot: &ControlSnapshot) -> UiSur
             format!("{import_count} imports"),
             UiTone::Info,
         ),
+    ];
+    if pending_plugins > 0 {
+        header.push(badge(
+            "admin.map.pending",
+            format!("{pending_plugins} pending"),
+            UiTone::Danger,
+        ));
+    }
+    if required_issues > 0 {
+        header.push(badge(
+            "admin.map.missing.required",
+            format!("{required_issues} missing"),
+            UiTone::Danger,
+        ));
+    }
+    if optional_issues > 0 {
+        header.push(badge(
+            "admin.map.missing.optional",
+            format!("{optional_issues} optional missing"),
+            UiTone::Warning,
+        ));
+    }
+    header.extend([
         badge(
             "admin.map.zoom",
             format!("{zoom_percent}%"),
@@ -1344,7 +1772,7 @@ fn dependency_map_surface(view: &AdminView, snapshot: &ControlSnapshot) -> UiSur
             false,
             false,
         ),
-    ];
+    ]);
     let mut children = vec![
         row("admin.map.header", 2, std::mem::take(&mut header)),
         text(
@@ -1369,7 +1797,7 @@ fn dependency_map_surface(view: &AdminView, snapshot: &ControlSnapshot) -> UiSur
             Some(focused) => format!(
                 "Focused on {focused}: highlighted arrows label its direct imports and dependers."
             ),
-            None => "Clevis Host is the root; arrows point from each depender to the provider it imports (edge labels show the interface path).".into(),
+            None => "Clevis Host is the root; arrows point from each depender to its provider or missing dependency. Red = required missing/pending, yellow = optional missing.".into(),
         };
         children.push(text(
             "admin.map.legend",
@@ -1526,8 +1954,30 @@ fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
         ),
         header,
         text("admin.detail.description", description, UiTextStyle::Muted),
-        row("admin.detail.actions", 2, action_buttons),
     ];
+    if !plugin.dependencies.status.is_empty()
+        && plugin.dependencies.status != "active"
+        && !plugin.dependencies.reason.is_empty()
+    {
+        let tone = plugin_dependency_issue_tone(plugin).unwrap_or(UiTone::Warning);
+        body.push(row(
+            "admin.detail.dependency_banner",
+            2,
+            vec![
+                badge(
+                    "admin.detail.dependency_banner.badge",
+                    dependency_status_label(&plugin.dependencies.status),
+                    tone,
+                ),
+                raw_text(
+                    "admin.detail.dependency_banner.reason",
+                    clip(&plugin.dependencies.reason, 500),
+                    UiTextStyle::Small,
+                ),
+            ],
+        ));
+    }
+    body.push(row("admin.detail.actions", 2, action_buttons));
     if let Some(pending) = view.pending {
         let message = format!("{}? This changes the live control plane.", pending.label);
         body.push(panel(
@@ -2113,6 +2563,7 @@ mod tests {
             state_schema: 0,
             priority: 0,
             declared_mount: None,
+            dependencies: Default::default(),
         }
     }
 
@@ -2698,5 +3149,299 @@ mod launch_tests {
             clevis_ui::validate_contribution(&launch.contribution),
             Ok(())
         );
+    }
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::{build_dependency_graph, dependencies_section, plugin_state, state_tone};
+    use clevis_rpc::{
+        DependencyImport, DependencyProvider, ImportInfo, PluginDependencies, PluginManifestInfo,
+        PluginSnapshot, ProvideInfo,
+    };
+    use clevis_ui::{UiNode, UiTextStyle, UiTone};
+
+    fn import(path: &str, version: u32, optional: bool) -> ImportInfo {
+        ImportInfo {
+            path: path.into(),
+            version,
+            description: String::new(),
+            methods: Vec::new(),
+            optional,
+        }
+    }
+
+    fn manifest(
+        id: &str,
+        mount: &str,
+        imports: Vec<ImportInfo>,
+        provides: Vec<ProvideInfo>,
+    ) -> PluginManifestInfo {
+        PluginManifestInfo {
+            plugin_id: id.into(),
+            version: "0.1.0".into(),
+            description: id.into(),
+            imports,
+            provides,
+            mount: Some(mount.into()),
+            state_schema: 1,
+            priority: 0,
+            concurrency: 1,
+            backend: "native".into(),
+            interface_hash: String::new(),
+        }
+    }
+
+    fn plugin(
+        id: &str,
+        path: &str,
+        state: &str,
+        manifest: PluginManifestInfo,
+        dependencies: PluginDependencies,
+    ) -> PluginSnapshot {
+        PluginSnapshot {
+            plugin_id: id.into(),
+            version: "0.1.0".into(),
+            path: path.into(),
+            generation: if state == "pending" { 0 } else { 1 },
+            state: state.into(),
+            active_calls: 0,
+            services: Vec::new(),
+            manifest: Some(manifest),
+            grants: Vec::new(),
+            inherited_grants: Vec::new(),
+            effective_grants: Vec::new(),
+            retired: Vec::new(),
+            trust_class: "ordinary".into(),
+            enabled: true,
+            auto_load: true,
+            artifact_hash: String::new(),
+            library_path: format!("{id}/lib{id}.so"),
+            manifest_path: format!("{id}/plugin.clevis"),
+            state_schema: 1,
+            priority: 0,
+            declared_mount: Some(path.into()),
+            dependencies,
+        }
+    }
+
+    fn collect_text(node: &UiNode, out: &mut Vec<String>) {
+        match node {
+            UiNode::Column { children, .. }
+            | UiNode::Row { children, .. }
+            | UiNode::Grid { children, .. } => {
+                for child in children {
+                    collect_text(child, out);
+                }
+            }
+            UiNode::Text { text, .. } => out.push(text.clone()),
+            UiNode::Badge { text, .. } => out.push(text.clone()),
+            UiNode::KeyValue { label, value, .. } => {
+                out.push(label.clone());
+                out.push(value.clone());
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn graph_marks_required_missing_red_and_optional_missing_yellow() {
+        let pending = plugin(
+            "pending-demo",
+            "/pending-demo",
+            "pending",
+            manifest(
+                "pending-demo",
+                "/pending-demo",
+                vec![import("/missing/required", 1, false)],
+                Vec::new(),
+            ),
+            PluginDependencies {
+                status: "pending_missing".into(),
+                reason: "no provider provides /missing/required v1".into(),
+                imports: vec![DependencyImport {
+                    path: "/missing/required".into(),
+                    version: 1,
+                    optional: false,
+                    status: "pending_missing".into(),
+                    reason: "no provider provides /missing/required v1".into(),
+                    provider: None,
+                    candidates: Vec::new(),
+                }],
+            },
+        );
+        let agent_tools = plugin(
+            "agent-tools",
+            "/agent/tools",
+            "accepting",
+            manifest(
+                "agent-tools",
+                "/agent/tools",
+                vec![import("/common/clevis-gateway", 1, true)],
+                Vec::new(),
+            ),
+            PluginDependencies {
+                status: "optional_missing".into(),
+                reason: "no provider provides /common/clevis-gateway v1".into(),
+                imports: vec![DependencyImport {
+                    path: "/common/clevis-gateway".into(),
+                    version: 1,
+                    optional: true,
+                    status: "optional_missing".into(),
+                    reason: "no provider provides /common/clevis-gateway v1".into(),
+                    provider: None,
+                    candidates: Vec::new(),
+                }],
+            },
+        );
+        let provider = plugin(
+            "provider",
+            "/provider",
+            "accepting",
+            manifest("provider", "/provider", Vec::new(), Vec::new()),
+            PluginDependencies {
+                status: "active".into(),
+                reason: String::new(),
+                imports: Vec::new(),
+            },
+        );
+        let consumer = plugin(
+            "consumer",
+            "/consumer",
+            "accepting",
+            manifest(
+                "consumer",
+                "/consumer",
+                vec![import("/svc", 1, false)],
+                Vec::new(),
+            ),
+            PluginDependencies {
+                status: "active".into(),
+                reason: String::new(),
+                imports: vec![DependencyImport {
+                    path: "/svc".into(),
+                    version: 1,
+                    optional: false,
+                    status: "active".into(),
+                    reason: String::new(),
+                    provider: Some(DependencyProvider {
+                        plugin_id: "provider".into(),
+                        version: 1,
+                        priority: 0,
+                        state: "active".into(),
+                    }),
+                    candidates: Vec::new(),
+                }],
+            },
+        );
+        let plugins = vec![&pending, &agent_tools, &provider, &consumer];
+        assert_eq!(plugin_state(&pending), "pending");
+        assert_eq!(state_tone(true, "pending"), UiTone::Danger);
+        let (nodes, edges) = build_dependency_graph(&plugins, None);
+
+        let node = |id: &str| {
+            nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("missing node {id}"))
+        };
+        let pending_node = node("admin.map.node.pending-demo");
+        assert_eq!(pending_node.badge_tone, UiTone::Danger);
+        assert_eq!(pending_node.badge.as_deref(), Some("pending"));
+        let required_missing = node("admin.map.missing.pending-demo.0");
+        assert_eq!(required_missing.badge_tone, UiTone::Danger);
+        assert_eq!(required_missing.badge.as_deref(), Some("MISSING"));
+        assert_eq!(required_missing.label, "/missing/required");
+
+        let loaded_node = node("admin.map.node.agent-tools");
+        assert_eq!(loaded_node.badge_tone, UiTone::Success);
+        assert_eq!(loaded_node.badge.as_deref(), Some("accepting"));
+        let optional_missing = node("admin.map.missing.agent-tools.0");
+        assert_eq!(optional_missing.badge_tone, UiTone::Warning);
+        assert_eq!(optional_missing.badge.as_deref(), Some("OPTIONAL MISSING"));
+
+        let pending_edge = edges
+            .iter()
+            .find(|edge| {
+                edge.from == "admin.map.node.pending-demo"
+                    && edge.to == "admin.map.missing.pending-demo.0"
+            })
+            .expect("pending edge");
+        assert_eq!(pending_edge.tone, UiTone::Danger);
+        assert_eq!(pending_edge.label.as_deref(), Some("/missing/required"));
+        let optional_edge = edges
+            .iter()
+            .find(|edge| {
+                edge.from == "admin.map.node.agent-tools"
+                    && edge.to == "admin.map.missing.agent-tools.0"
+            })
+            .expect("optional edge");
+        assert_eq!(optional_edge.tone, UiTone::Warning);
+        let active_edge = edges
+            .iter()
+            .find(|edge| edge.from == "admin.map.node.consumer")
+            .expect("consumer edge");
+        assert_eq!(active_edge.to, "admin.map.node.provider");
+        assert_eq!(active_edge.tone, UiTone::Neutral);
+        assert!(
+            edges
+                .iter()
+                .filter(|edge| edge.from == "admin.map.host")
+                .count()
+                >= 3
+        );
+    }
+
+    #[test]
+    fn dependency_section_reports_expected_version_and_provider_state() {
+        let mismatch = plugin(
+            "mismatch",
+            "/mismatch",
+            "pending",
+            manifest(
+                "mismatch",
+                "/mismatch",
+                vec![import("/svc", 1, false)],
+                Vec::new(),
+            ),
+            PluginDependencies {
+                status: "version_mismatch".into(),
+                reason: "imports /svc v1 but provider provider provides v2".into(),
+                imports: vec![DependencyImport {
+                    path: "/svc".into(),
+                    version: 1,
+                    optional: false,
+                    status: "version_mismatch".into(),
+                    reason: "imports /svc v1 but provider provider provides v2".into(),
+                    provider: Some(DependencyProvider {
+                        plugin_id: "provider".into(),
+                        version: 2,
+                        priority: 5,
+                        state: "active".into(),
+                    }),
+                    candidates: vec![DependencyProvider {
+                        plugin_id: "provider".into(),
+                        version: 2,
+                        priority: 5,
+                        state: "active".into(),
+                    }],
+                }],
+            },
+        );
+        let section = dependencies_section(&mismatch).expect("dependency section");
+        let mut texts = Vec::new();
+        collect_text(&section, &mut texts);
+        let joined = texts.join(" | ");
+        assert!(joined.contains("/svc"), "{joined}");
+        assert!(joined.contains("expected v1"), "{joined}");
+        assert!(joined.contains("version mismatch"), "{joined}");
+        assert!(joined.contains("provider provider v2"), "{joined}");
+        assert!(joined.contains("priority 5"), "{joined}");
+        assert!(joined.contains("active"), "{joined}");
+        assert!(
+            joined.contains("imports /svc v1 but provider provider provides v2"),
+            "{joined}"
+        );
+        let _ = UiTextStyle::Small;
     }
 }

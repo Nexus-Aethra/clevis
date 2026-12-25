@@ -3,6 +3,9 @@ pub use serde;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+mod dependency;
+pub use dependency::*;
+
 pub const RPC_VERSION: u32 = 1;
 pub const CONTROL_PROTOCOL_VERSION: u32 = 1;
 pub const TRUST_ORDINARY: &str = "ordinary";
@@ -538,6 +541,8 @@ pub struct PluginSnapshot {
     pub priority: u32,
     #[serde(default)]
     pub declared_mount: Option<String>,
+    #[serde(default)]
+    pub dependencies: PluginDependencies,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -28,6 +28,7 @@ fn snapshot() -> ControlSnapshot {
                 state_schema: 1,
                 priority: 0,
                 declared_mount: Some("/demo/a".into()),
+                dependencies: Default::default(),
                 manifest: Some(PluginManifestInfo {
                     plugin_id: "plugin-a".into(),
                     version: "0.1.0".into(),
@@ -87,6 +88,7 @@ fn snapshot() -> ControlSnapshot {
                 state_schema: 1,
                 priority: 0,
                 declared_mount: Some("/system/cli-control".into()),
+                dependencies: Default::default(),
                 manifest: Some(PluginManifestInfo {
                     plugin_id: "cli-control".into(),
                     version: "0.1.0".into(),
@@ -286,6 +288,7 @@ fn focused_tree_keeps_children_under_their_parent() {
         state_schema: 1,
         priority: 0,
         declared_mount: Some("/demo/b".into()),
+        dependencies: Default::default(),
         manifest: None,
     });
     let model = Model::from_snapshot(&snapshot);

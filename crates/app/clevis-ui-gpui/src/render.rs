@@ -1664,16 +1664,38 @@ fn render_graph(
             }
             None => true,
         };
-        let line_color = if has_focus {
-            if active {
-                theme.accent()
-            } else {
-                theme.accent().opacity(0.14)
-            }
-        } else {
-            theme.accent().opacity(0.55)
+        let tone_color = match route.tone {
+            UiTone::Danger => Some(theme.danger()),
+            UiTone::Warning => Some(theme.warning()),
+            _ => None,
         };
-        let emphasis = if has_focus && active { 1.8 } else { 1.0 };
+        let line_color = match tone_color {
+            Some(color) => {
+                if has_focus && !active {
+                    color.opacity(0.2)
+                } else {
+                    color
+                }
+            }
+            None => {
+                if has_focus {
+                    if active {
+                        theme.accent()
+                    } else {
+                        theme.accent().opacity(0.14)
+                    }
+                } else {
+                    theme.accent().opacity(0.55)
+                }
+            }
+        };
+        let emphasis = if has_focus && active {
+            1.8
+        } else if tone_color.is_some() {
+            1.6
+        } else {
+            1.0
+        };
         for segment in &route.segments {
             if segment.w <= 0.0 || segment.h <= 0.0 {
                 continue;
@@ -1707,12 +1729,20 @@ fn render_graph(
             );
         }
         if let Some(label) = &route.label {
-            let label_background = if has_focus && active {
+            let label_background = if let Some(color) = tone_color {
+                color.opacity(0.16)
+            } else if has_focus && active {
                 theme.accent().opacity(0.18)
             } else {
                 theme.base_bg()
             };
-            let label_color = if has_focus {
+            let label_color = if let Some(color) = tone_color {
+                if has_focus && !active {
+                    color.opacity(0.4)
+                } else {
+                    color
+                }
+            } else if has_focus {
                 if active {
                     theme.accent_soft()
                 } else {
@@ -1746,14 +1776,25 @@ fn render_graph(
                     ),
             );
         }
-        let arrow_color = if has_focus {
-            if active {
-                theme.accent()
-            } else {
-                theme.accent().opacity(0.18)
+        let arrow_color = match tone_color {
+            Some(color) => {
+                if has_focus && !active {
+                    color.opacity(0.25)
+                } else {
+                    color
+                }
             }
-        } else {
-            theme.accent()
+            None => {
+                if has_focus {
+                    if active {
+                        theme.accent()
+                    } else {
+                        theme.accent().opacity(0.18)
+                    }
+                } else {
+                    theme.accent()
+                }
+            }
         };
         arrows.push((
             route.arrow.direction,
@@ -1842,10 +1883,17 @@ fn render_graph_node(
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
     let selected = node.selected;
+    let tone_color = match node.badge_tone {
+        UiTone::Danger => Some(theme.danger()),
+        UiTone::Warning => Some(theme.warning()),
+        _ => None,
+    };
     let background = if node.disabled {
         theme.surface_bg()
     } else if selected {
         theme.accent().opacity(0.24)
+    } else if let Some(color) = tone_color {
+        color.opacity(0.13)
     } else {
         theme.field_bg()
     };
@@ -1858,6 +1906,8 @@ fn render_graph_node(
         theme.text_faint()
     } else if selected {
         theme.accent_soft()
+    } else if let Some(color) = tone_color {
+        color
     } else {
         theme.text_primary()
     };
@@ -1906,6 +1956,9 @@ fn render_graph_node(
         .gap(px(5.0 * zoom))
         .overflow_hidden()
         .child(header);
+    if let Some(color) = tone_color {
+        card = card.border_1().border_color(color.opacity(0.75));
+    }
     if let Some(subtitle) = &node.subtitle {
         card = card.child(
             div()

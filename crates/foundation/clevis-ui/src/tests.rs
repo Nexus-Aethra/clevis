@@ -271,6 +271,7 @@ fn validates_graph_nodes_edges_and_actions() {
             from: "consumer".into(),
             to: "provider".into(),
             label: Some("/demo/b".into()),
+            tone: UiTone::Danger,
         }],
     };
     let doc = contribution(UiSlot::Center, vec![graph()]);
@@ -291,6 +292,7 @@ fn validates_graph_nodes_edges_and_actions() {
                 from: "a".into(),
                 to: "b".into(),
                 label: None,
+                tone: UiTone::Neutral,
             }],
         }],
     );
@@ -317,6 +319,7 @@ fn validates_graph_nodes_edges_and_actions() {
                 from: "only".into(),
                 to: "only".into(),
                 label: None,
+                tone: UiTone::Neutral,
             }],
         }],
     );

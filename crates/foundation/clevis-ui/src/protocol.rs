@@ -965,6 +965,10 @@ pub struct UiGraphEdge {
     pub to: String,
     #[serde(default)]
     pub label: Option<String>,
+    /// Edge accent tone: Neutral for healthy dependency edges, Danger for a
+    /// blocked required dependency and Warning for a degraded optional one.
+    #[serde(default)]
+    pub tone: UiTone,
 }
 
 fn default_window() -> String {
