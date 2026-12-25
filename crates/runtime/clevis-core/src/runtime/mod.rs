@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{BackendKind, CapabilityAuthority, CapabilityToken, DEFAULT_TOKEN_TTL_MS};
 use crate::events::{EventBus, EventBusStats};
-use crate::loader::{NativeLoader, PluginInstance, SharedLibrary};
+use crate::library_cache::LibraryCache;
+use crate::loader::{NativeLoader, PluginInstance};
 use crate::regions::{RegionStats, SharedRegionManager};
 use crate::tasks::{error_response, TaskManager, TaskState};
 use crate::{rpc_error_from_core, CoreError, PluginSpec, StateStore};
@@ -108,6 +109,7 @@ pub struct Generation {
     pub priority: u32,
     pub declared_mount: Option<String>,
     pub system: bool,
+    pub layer: clevis_manifest::Layer,
     pub backend: BackendKind,
     pub capabilities: u64,
     pub capability_token: CapabilityToken,
@@ -121,7 +123,7 @@ pub struct Generation {
     active_calls: AtomicUsize,
     close_notified: AtomicBool,
     pool: GenerationPool,
-    library: Mutex<Option<Arc<SharedLibrary>>>,
+    library: Mutex<Option<Arc<crate::library_cache::LibraryEntry>>>,
 }
 
 pub(super) enum CloseNotification {
@@ -141,7 +143,7 @@ impl Generation {
         artifact_hash: String,
         config: Vec<u8>,
         instances: Vec<PluginInstance>,
-        library: Arc<SharedLibrary>,
+        library: Arc<crate::library_cache::LibraryEntry>,
         backend: BackendKind,
         capabilities: u64,
         capability_token: CapabilityToken,
@@ -157,6 +159,7 @@ impl Generation {
             priority: spec.priority,
             declared_mount: spec.declared_mount.clone(),
             system: spec.system,
+            layer: spec.layer,
             backend,
             capabilities,
             capability_token,
@@ -377,22 +380,15 @@ impl Generation {
         if let Some(error) = first_error {
             return Err(error);
         }
-        let shared = {
+        // Drop this generation's strong reference; the LibraryCache closes the
+        // underlying dlopen handle when the last generation/instance releases it.
+        let _library = {
             let mut library = self
                 .library
                 .lock()
                 .map_err(|_| CoreError::Poisoned("generation library lock poisoned".into()))?;
             library.take()
         };
-        if let Some(shared) = shared {
-            match Arc::try_unwrap(shared) {
-                Ok(library) => library.close()?,
-                Err(shared) => {
-                    drop(shared);
-                    return Err(CoreError::Load("shared library still referenced".into()));
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -420,6 +416,7 @@ impl Generation {
             priority: 0,
             declared_mount: None,
             system: false,
+            layer: clevis_manifest::Layer::VKernel,
             backend: BackendKind::Native,
             capabilities: 0,
             capability_token,
@@ -505,6 +502,7 @@ pub struct Runtime {
     streams: Mutex<HashMap<u64, StreamEntry>>,
     next_stream: AtomicU64,
     capability_authority: CapabilityAuthority,
+    library_cache: Arc<LibraryCache>,
 }
 
 mod events;

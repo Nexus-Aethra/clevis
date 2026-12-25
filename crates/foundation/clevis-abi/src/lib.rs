@@ -3,13 +3,16 @@ use std::os::raw::c_int;
 
 /// Exact ABI layout version. The host only loads plugins built for this value.
 pub const ABI_VERSION: u32 = 6;
-/// Host API capability version negotiated through PluginDescriptor::api_min/api_max.
+/// Highest HostApi capability version provided by this host.
 ///
-/// v9 appends `interfaces_list`, `gateway_invoke` and `gateway_audit` at the end
-/// of `HostApi` for the host-controlled `/common/clevis-gateway` plugin. Because
-/// the layout grows, plugins must be rebuilt with an `api_max` of at least 9;
-/// older plugins (`api_max = 8`) are rejected by the loader as incompatible.
-pub const HOST_API_VERSION: u32 = 9;
+/// v9 appends `interfaces_list`, `gateway_invoke` and `gateway_audit`.
+/// v10 appends `vkernel_id`, `kernel_data_call` and `kernel_service_call`
+/// at the tail (append-only; `ABI_VERSION` stays 6). The host accepts legacy
+/// plugin ranges intersecting `9..=10` and negotiates the effective version;
+/// plugins with `api_max < 9` are rejected.
+pub const HOST_API_VERSION: u32 = 10;
+/// Lowest legacy HostApi version accepted by this host (v9 plugins).
+pub const HOST_API_MIN_SUPPORTED: u32 = 9;
 pub const PLUGIN_ENTRY_SYMBOL: &[u8] = b"clevis_plugin_entry\0";
 pub const PLUGIN_DESCRIPTOR_SYMBOL: &[u8] = b"clevis_plugin_descriptor\0";
 
@@ -29,6 +32,8 @@ pub const CAP_STREAM: u64 = 1 << 1;
 pub const CAP_STATE_MIGRATION: u64 = 1 << 2;
 pub const CAP_EVENTS: u64 = 1 << 3;
 pub const CAP_SHM: u64 = 1 << 4;
+/// Plugin can serve as a `layer kernel-public` kernel service (HostApi v10).
+pub const CAP_KERNEL_SERVICE: u64 = 1 << 5;
 
 /// Static plugin descriptor exported by plugins through the SDK macro.
 ///
@@ -259,6 +264,59 @@ pub struct HostApi {
         response_cap: usize,
         response_len: *mut usize,
     ) -> c_int,
+    /// Returns the current/bound logical v-kernel id as UTF-8, or
+    /// `STATUS_NOT_FOUND` in kernel/internal scope with no active v-kernel.
+    /// HostApi v10.
+    pub vkernel_id: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Executes a bincode `KernelDataRequest`; response is bincode
+    /// `KernelDataResponse`. Identity comes only from host context/scope.
+    /// HostApi v10.
+    pub kernel_data_call: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        request_ptr: *const u8,
+        request_len: usize,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Calls a selected, pinned kernel-public service method. HostApi v10.
+    pub kernel_service_call: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        service_ptr: *const u8,
+        service_len: usize,
+        method_ptr: *const u8,
+        method_len: usize,
+        payload_ptr: *const u8,
+        payload_len: usize,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+}
+
+/// Negotiates the effective HostApi version for a plugin descriptor range.
+///
+/// The host supports `HOST_API_MIN_SUPPORTED..=HOST_API_VERSION` (currently
+/// `9..=10`). A plugin is compatible when `api_min <= HOST_API_VERSION` and
+/// `api_max >= HOST_API_MIN_SUPPORTED`; the effective version is
+/// `min(api_max, HOST_API_VERSION)`. Legacy v9 plugins negotiate effective 9.
+pub fn negotiate_host_api(api_min: u32, api_max: u32) -> Option<u32> {
+    if api_min > api_max {
+        return None;
+    }
+    if api_min > HOST_API_VERSION || api_max < HOST_API_MIN_SUPPORTED {
+        return None;
+    }
+    let effective = api_max.min(HOST_API_VERSION);
+    if effective < api_min || effective < HOST_API_MIN_SUPPORTED {
+        return None;
+    }
+    Some(effective)
 }
 
 #[repr(C)]
@@ -303,4 +361,42 @@ pub struct PluginApi {
         response_cap: usize,
         response_len: *mut usize,
     ) -> c_int,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_api_v10_negotiates_v9_and_v10_ranges() {
+        assert_eq!(ABI_VERSION, 6);
+        assert_eq!(HOST_API_VERSION, 10);
+        assert_eq!(HOST_API_MIN_SUPPORTED, 9);
+        assert_eq!(CAP_KERNEL_SERVICE, 1 << 5);
+
+        assert_eq!(negotiate_host_api(1, 9), Some(9));
+        assert_eq!(negotiate_host_api(9, 9), Some(9));
+        assert_eq!(negotiate_host_api(1, 10), Some(10));
+        assert_eq!(negotiate_host_api(9, 10), Some(10));
+        assert_eq!(negotiate_host_api(10, 10), Some(10));
+        assert_eq!(negotiate_host_api(10, 12), Some(10));
+
+        assert_eq!(negotiate_host_api(1, 8), None);
+        assert_eq!(negotiate_host_api(8, 8), None);
+        assert_eq!(negotiate_host_api(11, 12), None);
+        assert_eq!(negotiate_host_api(10, 9), None);
+        assert_eq!(negotiate_host_api(12, 11), None);
+    }
+
+    #[test]
+    fn host_api_v10_callbacks_are_appended_after_v9_prefix() {
+        let callback = std::mem::size_of::<unsafe extern "C" fn()>();
+        let vkernel_id = std::mem::offset_of!(HostApi, vkernel_id);
+        let data_call = std::mem::offset_of!(HostApi, kernel_data_call);
+        let service_call = std::mem::offset_of!(HostApi, kernel_service_call);
+        assert!(vkernel_id > std::mem::offset_of!(HostApi, gateway_audit));
+        assert_eq!(data_call, vkernel_id + callback);
+        assert_eq!(service_call, data_call + callback);
+        assert_eq!(std::mem::size_of::<HostApi>(), service_call + callback);
+    }
 }

@@ -908,6 +908,7 @@ dependencies = [
  "arc-swap",
  "bincode",
  "clevis-abi",
+ "clevis-kernel-api",
  "clevis-manifest",
  "clevis-rpc",
  "clevis-trust",
@@ -935,9 +936,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-kernel-api"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clevis-manifest"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "thiserror 1.0.69",
 ]
 
@@ -983,6 +994,7 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "clevis-abi",
+ "clevis-kernel-api",
  "clevis-rpc",
 ]
 

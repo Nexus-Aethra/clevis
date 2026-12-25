@@ -43,9 +43,12 @@ impl Runtime {
         let request_id = request.id;
         let thread_caller = caller_id.to_string();
         let thread_cancel = cancel.clone();
+        let inherited_scope = crate::invocation::current_invocation_scope();
         let spawn = std::thread::Builder::new()
             .name(format!("clevis-task-{task_id}"))
             .spawn(move || {
+                let _inherited_scope =
+                    inherited_scope.map(crate::invocation::enter_invocation_scope);
                 if !runtime.tasks.try_start(task_id, &thread_cancel) {
                     runtime.tasks.complete(
                         task_id,

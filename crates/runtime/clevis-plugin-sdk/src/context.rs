@@ -51,6 +51,14 @@ impl HostContext {
                     return Err(RpcError::new("PERMISSION_DENIED", "permission denied"));
                 }
                 STATUS_NOT_FOUND => return Err(RpcError::new("NOT_FOUND", "not found")),
+                STATUS_NOT_SUPPORTED => {
+                    return Err(RpcError::new("NOT_SUPPORTED", "host call not supported"));
+                }
+                STATUS_UNAVAILABLE => {
+                    return Err(RpcError::new("UNAVAILABLE", "host call unavailable"));
+                }
+                STATUS_CANCELLED => return Err(RpcError::new("CANCELLED", "host call cancelled")),
+                STATUS_TIMEOUT => return Err(RpcError::new("TIMEOUT", "host call timed out")),
                 _ => return Err(RpcError::new("HOST_ERROR", "host call failed")),
             }
         }

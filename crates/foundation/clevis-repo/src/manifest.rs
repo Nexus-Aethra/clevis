@@ -1,19 +1,18 @@
 use crate::error::RepoError;
-use crate::model::{Layer, Requirement, CAP_KERNEL_SERVICE, CAP_SYNC, KERNEL_API_V10};
+use crate::model::{CAP_KERNEL_SERVICE, CAP_SYNC, KERNEL_API_V10};
 use crate::util::{
     host_platform, validate_artifact_name, validate_platform_value, validate_plugin_id_component,
     validate_version_component, MAX_MANIFEST_BYTES,
 };
-use clevis_manifest::Manifest;
+use clevis_manifest::{Layer, Manifest, Requirement};
 use std::path::Path;
 
 /// Parsed manifest plus repo-layer metadata directives.
 ///
-/// The current `main` manifest parser in `clevis-manifest` only understands the
-/// v1 DSL. P1 adds repo-layer metadata without changing that crate (P2 owns
-/// `clevis-manifest` layer/requires parsing and ABI descriptor validation):
-/// - `layer kernel-public | kernel-internal | v-kernel` (default `v-kernel`)
-/// - `requires kernel <service_id> <api_version>` (v-kernel plugins only)
+/// `layer` and `requires kernel <service_id> <api_version>` are parsed and
+/// validated by `clevis-manifest` (design §4.1) and exposed here together
+/// with repository-only bridge metadata:
+/// - layer classification and kernel requirements: `clevis-manifest`
 /// - optional bridge directives `api_min`, `api_max`, `capabilities`, `platform`
 ///
 /// Defaults keep current main plugins valid: layer v-kernel uses
@@ -55,8 +54,6 @@ impl RepoManifest {
         })?;
         let mut keeps = Vec::new();
         let mut depth: usize = 0;
-        let mut layer_explicit: Option<Layer> = None;
-        let mut requires: Vec<Requirement> = Vec::new();
         let mut platform: Option<String> = None;
         let mut api_min: Option<u32> = None;
         let mut api_max: Option<u32> = None;
@@ -78,72 +75,6 @@ impl RepoManifest {
                 let tokens: Vec<&str> = stripped.split_whitespace().collect();
                 let keyword = tokens.first().copied().unwrap_or("");
                 match keyword {
-                    "layer" => {
-                        if tokens.len() != 2 {
-                            return Err(directive_error(
-                                path,
-                                line_no,
-                                "layer requires exactly one value: kernel-public, kernel-internal or v-kernel",
-                            ));
-                        }
-                        if layer_explicit.is_some() {
-                            return Err(directive_error(
-                                path,
-                                line_no,
-                                "duplicate layer directive",
-                            ));
-                        }
-                        let parsed = Layer::parse(tokens[1]).ok_or_else(|| {
-                            directive_error(
-                                path,
-                                line_no,
-                                format!("unsupported layer value {:?}", tokens[1]),
-                            )
-                        })?;
-                        layer_explicit = Some(parsed);
-                        keeps.push(String::new());
-                        continue;
-                    }
-                    "requires" => {
-                        if tokens.len() != 4 || tokens[1] != "kernel" {
-                            return Err(directive_error(
-                                path,
-                                line_no,
-                                "requires syntax is `requires kernel <service_id> <api_version>`",
-                            ));
-                        }
-                        let api_version: u32 = tokens[3].parse().map_err(|_| {
-                            directive_error(
-                                path,
-                                line_no,
-                                format!("invalid kernel API version {:?}", tokens[3]),
-                            )
-                        })?;
-                        let requirement =
-                            Requirement::new(tokens[2], api_version).map_err(|message| {
-                                RepoError::RequirementInvalid {
-                                    path: path.display().to_string(),
-                                    line: line_no,
-                                    message,
-                                }
-                            })?;
-                        if requires
-                            .iter()
-                            .any(|item| item.service_id == requirement.service_id)
-                        {
-                            return Err(directive_error(
-                                path,
-                                line_no,
-                                format!(
-                                    "duplicate requires kernel for service {}",
-                                    requirement.service_id
-                                ),
-                            ));
-                        }
-                        requires.push(requirement);
-                        keeps.push(String::new());
-                        continue;
-                    }
                     "api_min" | "api_max" => {
                         if tokens.len() != 2 {
                             return Err(directive_error(
@@ -250,7 +181,8 @@ impl RepoManifest {
         if let Some(artifact) = &declared_artifact {
             validate_artifact_name(artifact)?;
         }
-        let layer = layer_explicit.unwrap_or(Layer::VKernel);
+        let layer = manifest.plugin.layer;
+        let mut requires = manifest.plugin.requires.clone();
         if layer != Layer::VKernel && !requires.is_empty() {
             return Err(RepoError::layer(
                 "requires kernel is only valid for layer v-kernel plugins",

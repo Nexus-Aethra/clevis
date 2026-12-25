@@ -3,6 +3,7 @@ use clevis_abi::{
     STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_TIMEOUT,
     STATUS_UNAVAILABLE,
 };
+use clevis_kernel_api::VKernelId;
 use clevis_rpc::{decode_request, encode_response, RpcError, RpcRequest, RpcResponse, RPC_VERSION};
 use std::ffi::c_void;
 use std::os::raw::c_int;
@@ -16,6 +17,9 @@ pub(crate) struct HostCallContext {
     pub(crate) runtime: Weak<Runtime>,
     pub(crate) caller_id: String,
     pub(crate) generation_id: u64,
+    /// v-kernel plugins bind their home v-kernel here; kernel-public/internal
+    /// plugins keep `None` and must receive a v-kernel from the active scope.
+    pub(crate) home_vkernel: Option<VKernelId>,
 }
 
 pub(crate) fn host_api() -> HostApi {
@@ -50,6 +54,9 @@ pub(crate) fn host_api() -> HostApi {
         interfaces_list: host_interfaces_list,
         gateway_invoke: host_gateway_invoke,
         gateway_audit: host_gateway_audit,
+        vkernel_id: host_vkernel_id,
+        kernel_data_call: host_kernel_data_call,
+        kernel_service_call: host_kernel_service_call,
     }
 }
 
@@ -144,16 +151,18 @@ mod caller;
 mod events;
 mod gateway;
 mod invoke;
+mod kernel;
 mod permissions;
 mod shm;
 mod state;
 
+pub(crate) use crate::invocation::enter_invocation_caller;
 use async_stream::*;
-pub(crate) use caller::enter_invocation_caller;
 use caller::{host_caller_id, host_caller_mount};
 use events::*;
 use gateway::*;
 use invoke::*;
+use kernel::{host_kernel_data_call, host_kernel_service_call, host_vkernel_id};
 use permissions::*;
 use shm::*;
 use state::*;

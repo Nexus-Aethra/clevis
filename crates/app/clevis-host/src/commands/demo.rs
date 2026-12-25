@@ -99,6 +99,7 @@ fn plugin_spec(manifest: &Manifest) -> PluginSpec {
         priority: manifest.plugin.priority,
         concurrency: manifest.plugin.concurrency,
         system: false,
+        layer: manifest.plugin.layer,
         backend: manifest.plugin.backend.clone(),
         reloadable: true,
         persist_config: true,

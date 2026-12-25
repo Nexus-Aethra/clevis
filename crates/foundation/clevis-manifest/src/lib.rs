@@ -56,6 +56,11 @@ pub struct PluginMeta {
     pub version: String,
     pub description: String,
     pub mount: Option<String>,
+    /// Execution/tier classification; defaults to `Layer::VKernel`.
+    pub layer: Layer,
+    /// Kernel-public services required by a v-kernel plugin
+    /// (`requires kernel <service> <api_version>`).
+    pub requires: Vec<Requirement>,
     pub state_schema: u32,
     pub priority: u32,
     pub concurrency: usize,
@@ -179,6 +184,7 @@ impl TypeExpr {
 
 mod bundle;
 mod hash;
+mod layer;
 mod manifest;
 mod parse;
 mod path;
@@ -188,5 +194,6 @@ mod tests;
 mod validate;
 
 pub use bundle::*;
+pub use layer::*;
 pub use path::*;
 use syntax::*;

@@ -29,7 +29,18 @@ impl Runtime {
             streams: Mutex::new(HashMap::new()),
             next_stream: AtomicU64::new(1),
             capability_authority: CapabilityAuthority::new(),
+            library_cache: Arc::new(LibraryCache::new()),
         }
+    }
+
+    /// Shares one process/kernel LibraryCache across runtimes/generations.
+    pub fn with_library_cache(mut self, cache: Arc<LibraryCache>) -> Self {
+        self.library_cache = cache;
+        self
+    }
+
+    pub fn library_cache(&self) -> Arc<LibraryCache> {
+        self.library_cache.clone()
     }
 
     pub fn with_state_store(mut self, store: Arc<dyn StateStore>) -> Self {

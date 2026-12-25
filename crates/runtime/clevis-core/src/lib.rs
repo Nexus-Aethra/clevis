@@ -6,6 +6,8 @@ use thiserror::Error;
 mod backend;
 mod events;
 mod host_api;
+mod invocation;
+mod library_cache;
 mod loader;
 mod regions;
 mod runtime;
@@ -15,7 +17,13 @@ pub use backend::{
     plugin_backends, BackendKind, CapabilityAuthority, CapabilityToken, PluginBackendInfo,
     CAPABILITY_TOKEN_VERSION, DEFAULT_TOKEN_TTL_MS,
 };
+pub use clevis_kernel_api::VKernelId;
 pub use events::{EventBus, EventBusStats};
+pub use invocation::{
+    current_invocation_caller, current_invocation_scope, current_invocation_vkernel,
+    enter_invocation_scope, resolve_vkernel, InvocationScope, InvocationScopeGuard,
+};
+pub use library_cache::{LibraryCache, LibraryCacheKey, LibraryEntry};
 pub use loader::{inspect_library, plugin_library_path, LibraryInfo};
 pub use regions::{RegionStats, SharedRegionManager};
 pub use runtime::{Generation, GenerationState, Runtime};
@@ -116,6 +124,8 @@ pub struct PluginSpec {
     pub priority: u32,
     pub concurrency: usize,
     pub system: bool,
+    /// Manifest execution layer (`layer` directive; defaults to v-kernel).
+    pub layer: clevis_manifest::Layer,
     /// Selected runtime backend (native/process/wasm).
     pub backend: String,
     /// Whether the runtime may replace this plugin with a new generation.
@@ -144,6 +154,7 @@ impl PluginSpec {
             priority: 0,
             concurrency: 1,
             system: false,
+            layer: clevis_manifest::Layer::VKernel,
             backend: "native".into(),
             reloadable: true,
             persist_config: true,

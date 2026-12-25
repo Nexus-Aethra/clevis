@@ -42,6 +42,7 @@ pub(crate) fn build_plugin_spec(
         priority: manifest.plugin.priority,
         concurrency,
         system,
+        layer: manifest.plugin.layer,
         backend: manifest.plugin.backend.clone(),
         reloadable: manifest.plugin.id != "nexusdb",
         persist_config: !system,

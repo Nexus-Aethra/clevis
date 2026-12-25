@@ -39,7 +39,7 @@ impl Runtime {
             )));
         }
         let id = self.next_generation.fetch_add(1, Ordering::AcqRel);
-        let loaded = NativeLoader::load(&path, spec, self, config, id)?;
+        let loaded = NativeLoader::load(&path, spec, self, config, id, &self.library_cache)?;
         let capabilities = loaded.info.capabilities;
         let token = self.capability_authority.issue(
             &spec.id,
@@ -185,6 +185,7 @@ impl Runtime {
                 request.concurrency
             },
             system: request.system,
+            layer: old_generation.layer,
             backend: if request.backend.is_empty() {
                 old_generation.backend.as_str().to_string()
             } else {
@@ -311,6 +312,7 @@ impl Runtime {
             priority: generation.priority,
             concurrency: 1,
             system: generation.system,
+            layer: generation.layer,
             backend: generation.backend.as_str().to_string(),
             reloadable,
             persist_config,
