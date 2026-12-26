@@ -64,8 +64,7 @@ pub(super) fn finalize_artifact(
             .unwrap_or_else(|| raw.source_hash.clone()),
         lockfile_hash: raw.lockfile_hash.clone(),
         toolchain: raw.toolchain.clone(),
-        target_triple: std::env::var("TARGET")
-            .unwrap_or_else(|_| "x86_64-unknown-linux-gnu".into()),
+        target_triple: clevis_platform::paths::host_target_triple(),
         build_command: raw.build_command.clone(),
         git_url: git.map(|item| item.url.clone()),
         git_commit: git.map(|item| item.commit.clone()),
@@ -165,6 +164,7 @@ pub(super) fn finalize_artifact(
 pub(super) fn signature_sources(library: &Path) -> Vec<PathBuf> {
     let mut paths = vec![clevis_trust::signature_path(library)];
     if let Ok(canonical) = fs::canonicalize(library) {
+        let canonical = clevis_platform::fs::strip_verbatim_prefix(&canonical);
         let candidate = clevis_trust::signature_path(&canonical);
         if !paths.contains(&candidate) {
             paths.push(candidate);

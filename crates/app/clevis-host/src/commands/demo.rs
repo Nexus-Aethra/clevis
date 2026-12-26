@@ -19,8 +19,14 @@ struct DemoConfig {
 
 fn parse_demo_args(args: &[String]) -> Result<DemoConfig, String> {
     let mut config = DemoConfig {
-        plugin_a: PathBuf::from("target/release/libclevis_plugin_a.so"),
-        plugin_b: PathBuf::from("target/release/libclevis_plugin_b.so"),
+        plugin_a: clevis_core::plugin_library_path(
+            std::path::Path::new("target/release"),
+            "clevis_plugin_a",
+        ),
+        plugin_b: clevis_core::plugin_library_path(
+            std::path::Path::new("target/release"),
+            "clevis_plugin_b",
+        ),
         manifest_a: PathBuf::from("plugins/example/plugin-a/plugin.clevis"),
         manifest_b: PathBuf::from("plugins/example/plugin-b/plugin.clevis"),
         plugin_a_v2: None,
@@ -254,9 +260,12 @@ pub fn reload_demo(args: &[String]) -> Result<(), String> {
         return Err("old in-flight call did not finish on v1".into());
     }
 
+    let missing_library = std::env::temp_dir()
+        .join("clevis-definitely-missing")
+        .join(clevis_platform::fs::dynamic_library_filename("plugin"));
     let failed = runtime.reload_plugin(reload_request(
         &manifest_a,
-        "/definitely/missing/plugin.so".into(),
+        missing_library.to_string_lossy().into_owned(),
         b"{}".to_vec(),
     ));
     if failed.is_ok() {
@@ -313,12 +322,22 @@ pub fn retire_demo(args: &[String]) -> Result<(), String> {
         return Err(format!("old generation did not retire: {}", old.state));
     }
     if old.state == "unloaded" {
-        let maps = std::fs::read_to_string("/proc/self/maps").map_err(|e| e.to_string())?;
-        let old_path = config.plugin_a.to_string_lossy();
-        if maps.contains(&*old_path) {
-            return Err("old library path is still present in /proc/self/maps".into());
+        #[cfg(target_os = "linux")]
+        {
+            let maps = std::fs::read_to_string("/proc/self/maps").map_err(|e| e.to_string())?;
+            let old_path = config.plugin_a.to_string_lossy();
+            if maps.contains(&*old_path) {
+                return Err("old library path is still present in /proc/self/maps".into());
+            }
+            println!("old library path removed from /proc/self/maps");
         }
-        println!("old library path removed from /proc/self/maps");
+        #[cfg(not(target_os = "linux"))]
+        {
+            println!(
+                "old generation unloaded (library mapping inspection is Linux-only): {}",
+                config.plugin_a.display()
+            );
+        }
     }
     println!("retire check passed");
     Ok(())

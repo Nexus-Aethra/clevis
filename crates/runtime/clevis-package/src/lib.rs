@@ -257,6 +257,8 @@ fn resolve_autostart_dir(options: &PackageBuildOptions) -> Result<String, String
         options.autostart_dir.clone()
     } else if let Some(value) = std::env::var_os("CLEVIS_AUTOSTART_DIR").filter(|v| !v.is_empty()) {
         PathBuf::from(value)
+    } else if let Some(dir) = clevis_platform::paths::user_autostart_dir() {
+        dir
     } else if let Some(value) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         PathBuf::from(value).join("clevis").join("autostart")
     } else if let Some(value) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
@@ -285,10 +287,10 @@ fn resolve_autostart_dir(options: &PackageBuildOptions) -> Result<String, String
 }
 
 pub(crate) fn autostart_record_path(prepared: &PreparedEntry) -> String {
-    Path::new(&prepared.autostart_dir)
-        .join(format!("{}.json", prepared.autostart_id))
-        .to_string_lossy()
-        .into_owned()
+    // Used inside generated POSIX package scriptlets, so keep forward slashes even
+    // when the package happens to be assembled on Windows.
+    let dir = prepared.autostart_dir.trim_end_matches(['/', '\\']);
+    format!("{dir}/{}.json", prepared.autostart_id)
 }
 
 pub(crate) fn autostart_json(prepared: &PreparedEntry, source: &str) -> Result<Vec<u8>, String> {
@@ -382,12 +384,7 @@ pub(crate) fn run_command(command: &mut Command, label: &str) -> Result<(), Stri
 }
 
 pub(crate) fn require_command(name: &str) -> Result<(), String> {
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(format!("command -v {name} >/dev/null 2>&1"))
-        .status()
-        .map_err(|error| format!("check {name}: {error}"))?;
-    if status.success() {
+    if clevis_platform::paths::find_program(name).is_some() {
         Ok(())
     } else {
         Err(format!("required tool not found: {name}"))
@@ -630,6 +627,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn generated_shell_scripts_parse() {
         let prepared = sample_prepared();
@@ -656,6 +654,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn portable_install_and_uninstall_roundtrip() {
         let root = std::env::temp_dir().join(format!(

@@ -15,6 +15,7 @@ clevis-trust = { path = "../../foundation/clevis-trust" }
 clevis-build = { path = "../../runtime/clevis-build" }
 clevis-package = { path = "../../runtime/clevis-package" }
 clevis-registry = { path = "../../foundation/clevis-registry" }
+clevis-platform = { path = "../../foundation/clevis-platform" }
 crossterm = "0.28"
 ratatui = "0.29"
 serde = { version = "1", features = ["derive"] }

@@ -8,8 +8,8 @@ clevis-abi = { path = "../../foundation/clevis-abi" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }
 clevis-manifest = { path = "../../foundation/clevis-manifest" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
+clevis-platform = { path = "../../foundation/clevis-platform" }
 libloading = "0.8"
-libc = "0.2"
 bincode = "1.3"
 arc-swap = "1"
 serde = { version = "1", features = ["derive"] }

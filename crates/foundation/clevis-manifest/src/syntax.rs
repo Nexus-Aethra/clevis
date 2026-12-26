@@ -95,11 +95,39 @@ pub(super) fn validate_plugin_id(value: &str, line: usize) -> Result<(), Manifes
 }
 
 pub(super) fn validate_relative_artifact(path: &str, line: usize) -> Result<(), ManifestError> {
-    if path.trim().is_empty() || path.starts_with('/') || path.contains("..") {
-        return Err(ManifestError::Invalid {
-            line,
-            message: format!("invalid artifact path: {path}"),
-        });
+    let invalid = || ManifestError::Invalid {
+        line,
+        message: format!("invalid artifact path: {path}"),
+    };
+    if path.is_empty() || path.starts_with('/') || path.ends_with('/') {
+        return Err(invalid());
+    }
+    if path
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err(invalid());
+    }
+    for component in path.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(invalid());
+        }
+        if component.ends_with(' ') || component.ends_with('.') {
+            return Err(invalid());
+        }
+        let stem = component
+            .split('.')
+            .next()
+            .unwrap_or(component)
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit());
+        if reserved {
+            return Err(invalid());
+        }
     }
     Ok(())
 }

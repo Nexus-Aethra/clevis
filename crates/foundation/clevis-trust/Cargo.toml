@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 clevis-manifest = { path = "../clevis-manifest" }
+clevis-platform = { path = "../clevis-platform" }
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

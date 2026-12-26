@@ -9,8 +9,8 @@ clevis-rpc = { path = "../../foundation/clevis-rpc" }
 clevis-registry = { path = "../../foundation/clevis-registry" }
 clevis-manifest = { path = "../../foundation/clevis-manifest" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
+clevis-platform = { path = "../../foundation/clevis-platform" }
 clevis-package = { path = "../../runtime/clevis-package" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-libc = "0.2"

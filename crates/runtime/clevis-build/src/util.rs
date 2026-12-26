@@ -51,6 +51,36 @@ pub(super) fn run_clean(
         "RUSTFMT",
         "RUSTFLAGS",
         "TMPDIR",
+        // Windows process, profile and toolchain discovery variables.
+        "SystemRoot",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "USERNAME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "VCINSTALLDIR",
+        "VSINSTALLDIR",
+        "VCToolsInstallDir",
+        "WindowsSdkDir",
+        "INCLUDE",
+        "LIB",
+        "LIBPATH",
+        "LLVM_PROFILE_FILE",
+        "MSYSTEM",
+        "MINGW_PREFIX",
     ] {
         if let Ok(value) = std::env::var(name) {
             command.env(name, value);
@@ -77,6 +107,22 @@ pub(super) fn tool_version(program: &str, args: &[&str], cwd: &Path) -> String {
             }
         }
         _ => program.to_string(),
+    }
+}
+
+pub(super) fn resolve_tool(env_key: &str, default_name: &str) -> String {
+    if let Ok(value) = std::env::var(env_key) {
+        if !value.trim().is_empty() {
+            return value;
+        }
+    }
+    if let Some(found) = clevis_platform::paths::find_program(default_name) {
+        return found.to_string_lossy().into_owned();
+    }
+    if cfg!(windows) && !default_name.contains('.') {
+        format!("{default_name}.cmd")
+    } else {
+        default_name.to_string()
     }
 }
 

@@ -9,7 +9,7 @@ impl Manifest {
             line: 1,
             message: format!("manifest is not UTF-8: {e}"),
         })?;
-        Self::parse(text)
+        Self::parse(text.strip_prefix('\u{feff}').unwrap_or(text))
     }
 
     pub fn load_dir(dir: impl AsRef<Path>) -> Result<Self, ManifestError> {
@@ -17,6 +17,7 @@ impl Manifest {
     }
 
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut manifest = Manifest {
             plugin: PluginMeta {
                 id: String::new(),

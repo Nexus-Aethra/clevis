@@ -7,7 +7,7 @@ impl BuildBackend for CargoBackend {
     }
 
     fn build(&self, context: &BuildContext<'_>) -> Result<RawArtifact, BuildError> {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let cargo = resolve_tool("CARGO", "cargo");
         let target_dir = context.out_dir.join(".build-cache").join("target");
         fs::create_dir_all(&target_dir).map_err(io_err)?;
         let manifest_path = context.source_dir.join("Cargo.toml");
@@ -35,7 +35,8 @@ impl BuildBackend for CargoBackend {
         let package_name = parse_cargo_package_name(context.source_dir).ok_or_else(|| {
             BuildError::Artifact("cannot read [package] name from Cargo.toml".into())
         })?;
-        let expected = format!("lib{}.so", package_name.replace('-', "_"));
+        let expected =
+            clevis_platform::fs::dynamic_library_filename(&package_name.replace('-', "_"));
         let release = target_dir.join("release");
         let mut library = release.join(&expected);
         if !library.is_file() {
@@ -55,15 +56,7 @@ impl BuildBackend for CargoBackend {
             if let Ok(entries) = fs::read_dir(&release) {
                 let candidates: Vec<PathBuf> = entries
                     .filter_map(|entry| entry.ok().map(|item| item.path()))
-                    .filter(|path| {
-                        path.is_file()
-                            && path.extension().and_then(|ext| ext.to_str()) == Some("so")
-                            && path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .map(|name| name.starts_with("lib"))
-                                .unwrap_or(false)
-                    })
+                    .filter(|path| path.is_file() && clevis_platform::fs::is_dynamic_library(path))
                     .collect();
                 if candidates.len() == 1 {
                     library = candidates[0].clone();
@@ -94,7 +87,7 @@ impl BuildBackend for NpmBackend {
     }
 
     fn build(&self, context: &BuildContext<'_>) -> Result<RawArtifact, BuildError> {
-        let npm = std::env::var("NPM").unwrap_or_else(|_| "npm".into());
+        let npm = resolve_tool("NPM", "npm");
         let cache = context.out_dir.join(".build-cache").join("npm");
         fs::create_dir_all(&cache).map_err(io_err)?;
         let mut install_args = vec![
@@ -165,10 +158,9 @@ impl BuildBackend for NpmBackend {
                         .filter_map(|entry| entry.ok().map(|item| item.path()))
                         .filter(|path| {
                             path.is_file()
-                                && matches!(
-                                    path.extension().and_then(|ext| ext.to_str()),
-                                    Some("so") | Some("node")
-                                )
+                                && (clevis_platform::fs::is_dynamic_library(path)
+                                    || path.extension().and_then(|ext| ext.to_str())
+                                        == Some("node"))
                         })
                         .collect();
                     candidates.sort();
@@ -221,10 +213,7 @@ impl BuildBackend for LocalBackend {
             if let Ok(entries) = fs::read_dir(context.source_dir) {
                 let mut candidates: Vec<PathBuf> = entries
                     .filter_map(|entry| entry.ok().map(|item| item.path()))
-                    .filter(|path| {
-                        path.is_file()
-                            && path.extension().and_then(|ext| ext.to_str()) == Some("so")
-                    })
+                    .filter(|path| path.is_file() && clevis_platform::fs::is_dynamic_library(path))
                     .collect();
                 candidates.sort();
                 if candidates.len() == 1 {

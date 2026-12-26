@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -39,9 +38,7 @@ impl ControlClient {
                 return token.trim().to_string();
             }
         }
-        let mut token_file = self.socket.as_os_str().to_os_string();
-        token_file.push(".token");
-        fs::read_to_string(PathBuf::from(token_file))
+        fs::read_to_string(clevis_platform::ipc::token_path(&self.socket))
             .map(|token| token.trim().to_string())
             .unwrap_or_default()
     }
@@ -66,7 +63,7 @@ impl ControlClient {
             request,
         };
         let envelope_bytes = encode_control(&envelope).map_err(|error| error.to_string())?;
-        let mut stream = UnixStream::connect(&self.socket)
+        let mut stream = clevis_platform::ipc::ControlStream::connect(&self.socket)
             .map_err(|error| format!("connect {}: {error}", self.socket.display()))?;
         stream
             .set_read_timeout(Some(timeout))

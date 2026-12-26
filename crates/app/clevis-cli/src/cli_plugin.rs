@@ -6,7 +6,7 @@ pub(crate) fn permission_command(args: &[String], method: &str) -> Result<(), St
     }
     let plugin_id = args[0].clone();
     let target_service = args[1].clone();
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
@@ -56,7 +56,7 @@ pub(crate) fn plugin_reload(args: &[String]) -> Result<(), String> {
     let mut plugin_id: Option<String> = None;
     let mut library: Option<String> = None;
     let mut manifest: Option<String> = None;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut reload_all = false;
     let mut index = 0;
     while index < args.len() {
@@ -108,7 +108,7 @@ pub(crate) fn plugin_simple(
         return Err(format!("{method} requires <plugin-id>"));
     }
     let plugin_id = args[0].clone();
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut force = false;
     let mut index = 1;
     while index < args.len() {
@@ -136,7 +136,7 @@ pub(crate) fn plugin_admit(args: &[String]) -> Result<(), String> {
     let mut mount: Option<String> = None;
     let mut library: Option<String> = None;
     let mut manifest: Option<String> = None;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -178,7 +178,7 @@ pub(crate) fn scope_command(args: &[String]) -> Result<(), String> {
         return Err("scope requires list|get|set|remove".into());
     }
     let subcommand = args[0].as_str();
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut scope: Option<String> = None;
     let mut default_grants: Vec<String> = Vec::new();
     let mut required_trust: Option<String> = None;
@@ -247,7 +247,7 @@ pub(crate) fn scope_command(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn plugin_status(args: &[String]) -> Result<(), String> {
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -265,7 +265,7 @@ pub(crate) fn plugin_status(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn snapshot(args: &[String]) -> Result<(), String> {
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let subcommand = if args
         .first()
         .map(|value| !value.starts_with("--"))

@@ -2,7 +2,7 @@ use crate::*;
 
 pub(crate) fn apply(args: &[String]) -> Result<(), String> {
     let mut file: Option<PathBuf> = None;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut dry_run = false;
     let mut prune = false;
     let mut namespace: Option<String> = None;
@@ -48,7 +48,7 @@ pub(crate) fn apply(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn audit(args: &[String]) -> Result<(), String> {
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut limit = 50u32;
     let mut plugin_id: Option<String> = None;
     let mut action: Option<String> = None;
@@ -102,7 +102,7 @@ pub(crate) fn config(args: &[String]) -> Result<(), String> {
                 return Err("config get requires <plugin-id>".into());
             }
             let plugin_id = args[1].clone();
-            let mut socket = PathBuf::from(".clevis-control.sock");
+            let mut socket = default_control_socket();
             scan_socket(&args[2..], &mut socket)?;
             let response = control_raw(&socket, "config.get", &json!({"plugin_id": plugin_id}))?;
             println!("{response}");
@@ -113,7 +113,7 @@ pub(crate) fn config(args: &[String]) -> Result<(), String> {
                 return Err("config set requires <plugin-id>".into());
             }
             let plugin_id = args[1].clone();
-            let mut socket = PathBuf::from(".clevis-control.sock");
+            let mut socket = default_control_socket();
             let mut file: Option<PathBuf> = None;
             let mut text: Option<String> = None;
             let mut reload = true;
@@ -155,7 +155,7 @@ pub(crate) fn config(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "reload" => {
-            let mut socket = PathBuf::from(".clevis-control.sock");
+            let mut socket = default_control_socket();
             scan_socket(&args[1..], &mut socket)?;
             let response = control_raw(&socket, "config.reload", &json!({}))?;
             println!("{response}");
@@ -171,7 +171,7 @@ pub(crate) fn call(args: &[String]) -> Result<(), String> {
     }
     let service = args[0].clone();
     let method = args[1].clone();
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut payload_text: Option<String> = None;
     let mut payload_hex: Option<String> = None;
     let mut caller = "cli".to_string();
@@ -214,7 +214,7 @@ pub(crate) fn migrate(args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) != Some("status") {
         return Err("migrate requires status".into());
     }
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     scan_socket(&args[1..], &mut socket)?;
     let response = control_raw(&socket, "migrate.status", &json!({}))?;
     println!("{response}");
@@ -278,7 +278,7 @@ pub(crate) fn build_cmd(args: &[String]) -> Result<(), String> {
 
 pub(crate) fn install_cmd(args: &[String], update: bool) -> Result<(), String> {
     let mut source: Option<String> = None;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -332,7 +332,7 @@ pub(crate) fn backend(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if args[0] == "capabilities" {
-        let mut socket = PathBuf::from(".clevis-control.sock");
+        let mut socket = default_control_socket();
         scan_socket(&args[1..], &mut socket)?;
         let response = control_raw(&socket, "backend.list", &json!({}))?;
         println!("{response}");
@@ -426,7 +426,7 @@ pub(crate) fn trust(args: &[String]) -> Result<(), String> {
                 return Err("trust verify requires <plugin-id>".into());
             }
             let plugin_id = args[1].clone();
-            let mut socket = PathBuf::from(".clevis-control.sock");
+            let mut socket = default_control_socket();
             scan_socket(&args[2..], &mut socket)?;
             let response = control_raw(&socket, "trust.verify", &json!({"plugin_id": plugin_id}))?;
             println!("{response}");
@@ -483,7 +483,7 @@ pub(crate) fn trust(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn tui_command(args: &[String]) -> Result<(), String> {
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut index = 0;
     if args.first().map(String::as_str) == Some("attach") {
         index = 1;

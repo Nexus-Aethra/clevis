@@ -172,8 +172,8 @@ impl HostSystem {
                 ));
             }
             if let Some(old) = existing_plugins.get(&id) {
-                let managed = old.library_path.starts_with(".clevis-packages/")
-                    || old.manifest_path.starts_with(".clevis-packages/");
+                let managed = clevis_platform::fs::is_managed_package_path(&old.library_path)
+                    || clevis_platform::fs::is_managed_package_path(&old.manifest_path);
                 if managed {
                     let manifest_abs = resolve_plugin_path(&config.plugin_dir, &old.manifest_path);
                     let library_abs = resolve_plugin_path(&config.plugin_dir, &old.library_path);
@@ -236,8 +236,8 @@ impl HostSystem {
             if plugins.contains_key(&old.plugin_id) {
                 continue;
             }
-            let managed = old.library_path.starts_with(".clevis-packages/")
-                || old.manifest_path.starts_with(".clevis-packages/");
+            let managed = clevis_platform::fs::is_managed_package_path(&old.library_path)
+                || clevis_platform::fs::is_managed_package_path(&old.manifest_path);
             let manifest_abs = resolve_plugin_path(&config.plugin_dir, &old.manifest_path);
             let library_abs = resolve_plugin_path(&config.plugin_dir, &old.library_path);
             if managed && manifest_abs.is_file() && library_abs.is_file() {

@@ -9,7 +9,7 @@ crate-type = ["cdylib"]
 [dependencies]
 clevis-plugin-sdk = { path = "../../../crates/runtime/clevis-plugin-sdk" }
 clevis-rpc = { path = "../../../crates/foundation/clevis-rpc" }
-nexusdb = { package = "NexusDB", git = "https://github.com/Nexus-Aethra/NexusDB", rev = "2263b60b7e88ca54aca3326b3e1bc404fff1e28e" }
+nexusdb = { package = "NexusDB", git = "https://github.com/Nexus-Aethra/NexusDB", rev = "8b0f232505629a666491e87b9611f3425d796cc3" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

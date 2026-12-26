@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 clevis-registry = { path = "../../foundation/clevis-registry" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
+clevis-platform = { path = "../../foundation/clevis-platform" }
 flate2 = "1"
 rpm = { version = "0.30.2", default-features = false, features = ["payload", "gzip-compression"] }
 serde = { version = "1", features = ["derive"] }
