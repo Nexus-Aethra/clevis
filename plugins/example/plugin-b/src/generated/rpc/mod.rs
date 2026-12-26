@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x7566ebd5dbcae881;
+pub const INTERFACE_HASH: u64 = 0x0e466591cc09d265;
 pub const PLUGIN_ID: &str = "plugin-b";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Demo native plugin B that calls plugin-a through a declared import";
@@ -36,5 +36,7 @@ pub mod provides {
         pub const PING_KIND: &str = "rpc";
         pub const CALL_A: &str = "call_a";
         pub const CALL_A_KIND: &str = "rpc";
+        pub const LARGE: &str = "large";
+        pub const LARGE_KIND: &str = "rpc";
     }
 }

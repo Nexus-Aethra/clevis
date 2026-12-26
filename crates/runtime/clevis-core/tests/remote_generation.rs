@@ -2,6 +2,7 @@ use clevis_bridge_protocol::{
     read_frame, write_frame, BridgeClient, ClientMessage, ExecutionPolicy, ExecutionTarget,
     HostRequest, RemoteReady, ServerMessage, BRIDGE_PROTOCOL_VERSION,
 };
+const HOST_TOKEN: &str = "host-test-token";
 use clevis_core::{PermissionStore, PluginSpec, Runtime};
 use clevis_rpc::{encode_response, RpcError, RpcRequest, RpcResponse, RPC_VERSION};
 use std::os::unix::net::UnixListener;
@@ -21,6 +22,14 @@ struct MockBridge {
 
 impl MockBridge {
     fn start() -> Self {
+        Self::start_with_policy(
+            ExecutionPolicy::default()
+                .with_rule("/demo/probe", ExecutionTarget::Group("g1".into()))
+                .unwrap(),
+        )
+    }
+
+    fn start_with_policy(policy: ExecutionPolicy) -> Self {
         let socket = std::env::temp_dir().join(format!(
             "clevis-core-bridge-test-{}-{}.sock",
             std::process::id(),
@@ -47,8 +56,8 @@ impl MockBridge {
                             read_frame(&mut stream).expect("read hello");
                         assert!(matches!(
                             hello,
-                            Some(ClientMessage::HostHello { protocol })
-                                if protocol == BRIDGE_PROTOCOL_VERSION
+                            Some(ClientMessage::HostHello { protocol, token })
+                                if protocol == BRIDGE_PROTOCOL_VERSION && token == HOST_TOKEN
                         ));
                         write_frame(
                             &mut stream,
@@ -63,7 +72,8 @@ impl MockBridge {
                             Some(ClientMessage::HostRequest { id, request }) => (id, request),
                             other => panic!("unexpected bridge request: {other:?}"),
                         };
-                        let result = handle_request(request, &invokes_thread, &streams_thread);
+                        let result =
+                            handle_request(request, &policy, &invokes_thread, &streams_thread);
                         write_frame(&mut stream, &ServerMessage::HostResponse { id, result })
                             .unwrap();
                     }
@@ -84,7 +94,7 @@ impl MockBridge {
     }
 
     fn client(&self) -> BridgeClient {
-        BridgeClient::new(self.socket.clone())
+        BridgeClient::new(self.socket.clone()).with_token(HOST_TOKEN)
     }
 }
 
@@ -100,17 +110,19 @@ impl Drop for MockBridge {
 
 fn handle_request(
     request: HostRequest,
+    policy: &ExecutionPolicy,
     invokes: &AtomicU64,
     streams: &AtomicU64,
 ) -> Result<Vec<u8>, RpcError> {
     match request {
-        HostRequest::GetPolicy => {
-            let policy = ExecutionPolicy::default()
-                .with_rule("/demo/probe", ExecutionTarget::Group("g1".into()))
-                .unwrap();
-            Ok(bincode::serialize(&policy).unwrap())
-        }
+        HostRequest::GetPolicy => Ok(bincode::serialize(policy).unwrap()),
         HostRequest::EnsureRemote { group, spec } => {
+            if spec.plugin_id != "remote-probe" {
+                return Err(RpcError::new(
+                    "UNEXPECTED_PLUGIN",
+                    format!("unexpected remote plugin {}", spec.plugin_id),
+                ));
+            }
             assert_eq!(group, "g1");
             assert_eq!(spec.plugin_id, "remote-probe");
             assert_eq!(spec.services, vec!["/demo/probe".to_string()]);
@@ -119,6 +131,7 @@ fn handle_request(
                 group,
                 capabilities: clevis_abi::CAP_SYNC | clevis_abi::CAP_STREAM,
                 worker_pid: Some(std::process::id()),
+                worker_epoch: 1,
             };
             Ok(bincode::serialize(&ready).unwrap())
         }
@@ -241,5 +254,50 @@ fn remote_generation_handles_sync_async_and_stream_calls() {
     assert_eq!(bridge.streams.load(Ordering::SeqCst), 1);
 
     drop(runtime);
+    let _ = std::fs::remove_file(&artifact);
+}
+
+#[test]
+fn policy_conflict_is_fatal_and_never_falls_back_to_local() {
+    let policy = ExecutionPolicy::default()
+        .with_rule("/demo/a", ExecutionTarget::Group("g1".into()))
+        .unwrap()
+        .with_rule("/demo/b", ExecutionTarget::Group("g2".into()))
+        .unwrap();
+    let bridge = MockBridge::start_with_policy(policy);
+    let mut permissions = PermissionStore::default();
+    permissions.grant("cli", "/demo");
+    let runtime = Arc::new(Runtime::with_policy(
+        permissions,
+        Duration::from_millis(10),
+        Duration::from_millis(50),
+    ));
+    runtime.set_bridge_client(bridge.client());
+    let artifact = std::env::temp_dir().join(format!(
+        "clevis-core-conflict-artifact-{}-{}.bin",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&artifact, b"not a real library").unwrap();
+    let mut spec = PluginSpec::new("conflict-probe", vec!["/demo/a".into(), "/demo/b".into()]);
+    spec.version = "0.1.0".into();
+    spec.state_schema = 1;
+    spec.mount = Some("/demo".into());
+    spec.declared_mount = Some("/demo".into());
+    let error = runtime
+        .load_plugin(&artifact, spec.clone(), b"{}")
+        .expect_err("conflicting policy must fail closed");
+    let message = error.to_string();
+    assert!(
+        message.contains("POLICY_CONFLICT"),
+        "unexpected error: {message}"
+    );
+    assert_eq!(bridge.invokes.load(Ordering::SeqCst), 0);
+    assert_eq!(bridge.streams.load(Ordering::SeqCst), 0);
+    assert!(!runtime.services().contains(&"/demo/a".to_string()));
+    assert!(!runtime.services().contains(&"/demo/b".to_string()));
     let _ = std::fs::remove_file(&artifact);
 }

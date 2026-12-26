@@ -19,9 +19,10 @@ use clevis_manifest::{is_path_within, normalize_path, Manifest};
 use clevis_rpc::{
     is_system_path, ControlSnapshot, RpcRequest, ScopePolicyInfo, TRUST_ORDINARY, TRUST_SYSTEM,
 };
-use clevis_trust::{artifact_hash_hex, verify_library, TrustStore};
+use clevis_trust::{artifact_hash_hex, hex_encode, verify_library, TrustStore};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -314,9 +315,11 @@ impl HostSystem {
                 .bridge_worker
                 .clone()
                 .unwrap_or_else(resolve_bridge_worker_path);
+            let bridge_token = generate_bridge_token()?;
             let bridge_config = serde_json::json!({
                 "socket": config.bridge_socket.to_string_lossy(),
                 "worker": worker.to_string_lossy(),
+                "token": bridge_token,
             })
             .to_string()
             .into_bytes();
@@ -324,9 +327,10 @@ impl HostSystem {
             runtime
                 .load_plugin(&library, spec, &bridge_config)
                 .map_err(|e| format!("load system plugin {BRIDGE_PLUGIN_ID}: {e}"))?;
-            runtime.set_bridge_client(clevis_bridge_protocol::BridgeClient::new(
-                config.bridge_socket.clone(),
-            ));
+            runtime.set_bridge_client(
+                clevis_bridge_protocol::BridgeClient::new(config.bridge_socket.clone())
+                    .with_token(bridge_token),
+            );
             preloaded.insert(BRIDGE_PLUGIN_ID.to_string());
             bridge_loaded = true;
         }
@@ -465,6 +469,15 @@ mod sync;
 
 use startup::{bootstrap_permissions, compute_paths, dependency_order, load_trust_store};
 pub(crate) use startup::{build_plugin_spec, is_system_manifest};
+
+fn generate_bridge_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|error| format!("open /dev/urandom for bridge token: {error}"))?;
+    file.read_exact(&mut bytes)
+        .map_err(|error| format!("read bridge token entropy: {error}"))?;
+    Ok(hex_encode(&bytes))
+}
 
 fn resolve_bridge_worker_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {

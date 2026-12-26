@@ -29,7 +29,7 @@ mkdir -p "$EXT/plugins/sys/nexusdb" "$EXT/plugins/sys/cli-control" \
 CLEVIS="./target/release/clevis"
 HOST="./target/release/clevis-host"
 SOCK="$EXT/control.sock"
-BRIDGE_SOCK="$EXT/plugin-bridge.sock"
+BRIDGE_SOCK="$EXT/data/plugin-bridge.sock"
 HOST_PID=""
 
 cleanup() {
@@ -205,6 +205,13 @@ PING=$(call_probe ping 'from-e2e')
 assert_eq "$PING" 'pong probe: from-e2e' "remote probe ping"
 LARGE=$(call_probe large)
 assert_eq "${#LARGE}" '8192' "remote probe large payload"
+HEALTH_MARKER=$(call_probe state_get 'probe:health')
+assert_eq "$HEALTH_MARKER" 'ok' "probe health HostApi callback during load"
+HOST_LARGE=$(call_probe host_large 'payload')
+# 900 KiB crosses both the worker HostApi (512 KiB) and bridge SDK (4 KiB)
+# retry buffers while staying below the local plugin buffer, so only bridge
+# retry deduplication can keep the side-effect counter at 1.
+assert_eq "$HOST_LARGE" 'counter:1;len=921610' "large host response retried without duplicate side effect"
 STATE_SET=$(call_probe state_set 'k1=v1')
 assert_contains "$STATE_SET" 'ok' "remote state_set"
 STATE_GET=$(call_probe state_get 'k1')
@@ -221,6 +228,52 @@ STATUS=$(control status)
 assert_contains "$STATUS" '"groups"' "status groups present"
 GROUP_INFO=$(control list_groups)
 assert_contains "$GROUP_INFO" 'probe' "group has probe desired"
+python3 - "$BRIDGE_SOCK" <<'PY'
+import socket, struct, sys
+path = sys.argv[1]
+def enc_str(value):
+    raw = value.encode()
+    return struct.pack("<Q", len(raw)) + raw
+def rejected(payload):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(2.0)
+    sock.connect(path)
+    try:
+        sock.sendall(struct.pack(">I", len(payload)) + payload)
+        try:
+            data = sock.recv(4)
+        except (socket.timeout, ConnectionResetError, BrokenPipeError):
+            return True
+        return data == b""
+    finally:
+        sock.close()
+host_hello = struct.pack("<I", 0) + struct.pack("<I", 1) + enc_str("forged-host-token")
+assert rejected(host_hello), "bridge accepted unauthenticated HostHello"
+worker_hello = (
+    struct.pack("<I", 2)
+    + struct.pack("<I", 1)
+    + enc_str("g1")
+    + enc_str("forged-worker")
+    + struct.pack("<I", 1)
+    + enc_str("forged-worker-token")
+)
+assert rejected(worker_hello), "bridge accepted impersonated WorkerHello"
+print("unauthorized bridge sockets rejected")
+PY
+
+echo "== plugin-bridge 2b: remote state migration callback 1 -> 2 =="
+CARGO_TARGET_DIR="$EXT/target-state2" "$CARGO" build --release -p clevis-plugin-bridge-probe --features state_v2 >/dev/null
+cp "$EXT/target-state2/release/libclevis_plugin_bridge_probe.so" "$EXT/libclevis_plugin_bridge_probe_state2.so"
+"$CLEVIS" trust sign "$EXT/libclevis_plugin_bridge_probe_state2.so" --key "$KEY" >/dev/null
+sed 's/^state 1$/state 2/' plugins/example/plugin-bridge-probe/plugin.clevis > "$EXT/plugin-bridge-probe-state2.clevis"
+RELOAD_STATE=$("$CLEVIS" plugin reload plugin-bridge-probe \
+  --library "$EXT/libclevis_plugin_bridge_probe_state2.so" \
+  --manifest "$EXT/plugin-bridge-probe-state2.clevis" --socket "$SOCK")
+assert_contains "$RELOAD_STATE" '"status":"committed"' "remote state schema migration committed"
+SNAP_STATE=$("$CLEVIS" snapshot --socket "$SOCK")
+assert_contains "$SNAP_STATE" '"state_schema":2' "snapshot shows migrated remote schema"
+MIGRATED=$(call_probe state_get 'probe:migrated')
+assert_eq "$MIGRATED" 'yes' "probe migration HostApi callback"
 
 echo "== plugin-bridge 3: worker crash isolation and automatic restart =="
 set +e
@@ -245,6 +298,15 @@ if [ "$RECOVERED" != "1" ]; then
 fi
 STREAM_CALL=$(call_probe stream_via_host 'again')
 assert_eq "$STREAM_CALL" 'chunk-1:again|chunk-2|chunk-3' "stream works after restart"
+GROUP_AFTER_CRASH=$(control list_groups)
+python3 - "$GROUP_AFTER_CRASH" <<'PY'
+import json, sys
+groups = {g["group_id"]: g for g in json.loads(sys.argv[1])["groups"]}
+g1 = groups["g1"]
+assert g1["state"] == "running", g1
+assert g1["worker_generation"] >= 2, g1
+assert "plugin-bridge-probe" in g1["plugins"], g1
+PY
 
 echo "== plugin-bridge 4: path switch back to local and dynamic group changes =="
 POLICY=$(control set_policy '{"path":"/demo/probe","target":"local"}')
@@ -268,6 +330,28 @@ PING=$(call_probe ping 'restarted')
 assert_eq "$PING" 'pong probe: restarted' "probe works after group restart"
 STOP=$(control stop_group '{"group_id":"g2"}')
 assert_contains "$STOP" '"state":"stopped"' "stop_group response"
+RESTART_STOPPED=$(control restart_group '{"group_id":"g2"}')
+assert_contains "$RESTART_STOPPED" '"state":"running"' "restart_group after stop succeeds"
+"$CLEVIS" plugin reload plugin-bridge-probe --socket "$SOCK" >/dev/null
+PING=$(call_probe ping 'after-stop-restart')
+assert_eq "$PING" 'pong probe: after-stop-restart' "probe works after stop then restart"
+POLICY=$(control set_policy '{"path":"/demo/probe","target":"group:g1"}')
+assert_contains "$POLICY" '"epoch":5' "switch policy to group:g1"
+"$CLEVIS" plugin reload plugin-bridge-probe --socket "$SOCK" >/dev/null
+PING=$(call_probe ping 'direct-g1')
+assert_eq "$PING" 'pong probe: direct-g1' "probe call on group g1"
+POLICY=$(control set_policy '{"path":"/demo/probe","target":"group:g2"}')
+assert_contains "$POLICY" '"epoch":6' "direct switch policy to group:g2"
+"$CLEVIS" plugin reload plugin-bridge-probe --socket "$SOCK" >/dev/null
+PING=$(call_probe ping 'direct-g2')
+assert_eq "$PING" 'pong probe: direct-g2' "probe call after direct g1 -> g2 switch"
+GROUP_DIRECT=$(control list_groups)
+python3 - "$GROUP_DIRECT" <<'PY'
+import json, sys
+groups = {g["group_id"]: g for g in json.loads(sys.argv[1])["groups"]}
+assert "plugin-bridge-probe" in groups["g2"]["plugins"], groups["g2"]
+assert "plugin-bridge-probe" not in groups["g1"]["plugins"], groups["g1"]
+PY
 
 echo "== plugin-bridge 5: invalid policy, default local unchanged and shutdown =="
 expect_fail "default target must be local" control set_policy '{"default_target":"group:g9"}'

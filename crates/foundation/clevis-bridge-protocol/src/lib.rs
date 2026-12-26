@@ -227,6 +227,7 @@ pub struct RemoteReady {
     pub group: String,
     pub capabilities: u64,
     pub worker_pid: Option<u32>,
+    pub worker_epoch: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,12 +371,15 @@ pub enum BridgeHostOp {
     Permissions,
     PluginMounts,
     Reload,
+    WorkerEpoch,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BridgeHostCall {
     pub plugin_id: String,
     pub generation_id: u64,
+    pub worker_epoch: u64,
+    pub call_id: u64,
     pub op: BridgeHostOp,
 }
 
@@ -437,6 +441,7 @@ pub struct BridgeStatus {
 pub enum ClientMessage {
     HostHello {
         protocol: u32,
+        token: String,
     },
     HostRequest {
         id: u64,
@@ -447,6 +452,7 @@ pub enum ClientMessage {
         group_id: String,
         worker_id: String,
         pid: u32,
+        token: String,
     },
     WorkerReply {
         id: u64,
@@ -535,17 +541,28 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], label: &str) -> Result<T, RpcError>
 #[derive(Clone, Debug)]
 pub struct BridgeClient {
     socket_path: PathBuf,
+    token: String,
 }
 
 impl BridgeClient {
     pub fn new(socket_path: impl Into<PathBuf>) -> Self {
         Self {
             socket_path: socket_path.into(),
+            token: String::new(),
         }
+    }
+
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = token.into();
+        self
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     fn connect(&self) -> Result<UnixStream, RpcError> {
@@ -566,6 +583,7 @@ impl BridgeClient {
             &mut stream,
             &ClientMessage::HostHello {
                 protocol: BRIDGE_PROTOCOL_VERSION,
+                token: self.token.clone(),
             },
         )
         .map_err(io_error)?;
@@ -747,8 +765,8 @@ impl BridgeClient {
     }
 
     /// Returns the configured execution target for a plugin's service paths.
-    /// If the bridge socket is unreachable or the policy is default/local,
-    /// callers should fall back to local execution.
+    /// Any lookup or policy error is returned to the caller and must not be
+    /// treated as a local fallback when a bridge client is installed.
     pub fn resolve_target(&self, paths: &[String]) -> Result<ExecutionTarget, RpcError> {
         let policy = self.get_policy()?;
         policy
@@ -785,6 +803,7 @@ mod tests {
             group_id: "g1".into(),
             worker_id: "w1".into(),
             pid: 42,
+            token: "secret".into(),
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &message).unwrap();
@@ -796,11 +815,13 @@ mod tests {
                 group_id,
                 worker_id,
                 pid,
+                token,
             } => {
                 assert_eq!(protocol, BRIDGE_PROTOCOL_VERSION);
                 assert_eq!(group_id, "g1");
                 assert_eq!(worker_id, "w1");
                 assert_eq!(pid, 42);
+                assert_eq!(token, "secret");
             }
             other => panic!("unexpected message: {other:?}"),
         }
@@ -884,7 +905,10 @@ mod tests {
             for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let hello: ClientMessage = read_frame(&mut stream).unwrap().unwrap();
-                assert!(matches!(hello, ClientMessage::HostHello { .. }));
+                assert!(matches!(
+                    hello,
+                    ClientMessage::HostHello { token, .. } if token == "test-token"
+                ));
                 write_frame(
                     &mut stream,
                     &ServerMessage::HelloAck {
@@ -925,7 +949,7 @@ mod tests {
                 }
             }
         });
-        let client = BridgeClient::new(&socket);
+        let client = BridgeClient::new(&socket).with_token("test-token");
         assert_eq!(client.ping().unwrap(), BRIDGE_PROTOCOL_VERSION);
         let policy = client.get_policy().unwrap();
         assert_eq!(policy.epoch, 1);

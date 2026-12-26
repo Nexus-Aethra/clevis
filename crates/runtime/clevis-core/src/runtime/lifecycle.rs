@@ -32,6 +32,125 @@ impl Runtime {
             .insert((plugin_id.to_string(), generation_id));
     }
 
+    fn unregister_pending_remote(&self, plugin_id: &str, generation_id: u64) {
+        self.pending_remote
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(plugin_id.to_string(), generation_id));
+    }
+
+    fn register_remote_epoch(&self, plugin_id: &str, generation_id: u64, worker_epoch: u64) {
+        self.remote_epochs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert((plugin_id.to_string(), generation_id), worker_epoch);
+    }
+
+    /// Advances the worker incarnation epoch for a remote generation. A higher
+    /// epoch proves the previous worker incarnation is gone, so stale event,
+    /// stream and task resources owned by that generation are released before
+    /// the new worker's operations are accepted. Calls from an older epoch are
+    /// rejected so a restarted worker cannot be manipulated by a stale peer.
+    pub(crate) fn advance_remote_epoch(
+        &self,
+        plugin_id: &str,
+        generation_id: u64,
+        worker_epoch: u64,
+    ) -> Result<bool, CoreError> {
+        let changed = {
+            let mut epochs = self
+                .remote_epochs
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let key = (plugin_id.to_string(), generation_id);
+            match epochs.get(&key).copied() {
+                Some(current) if worker_epoch < current => {
+                    return Err(CoreError::GenerationRetired(format!(
+                        "{plugin_id} generation {generation_id} worker epoch {worker_epoch} is older than {current}"
+                    )))
+                }
+                Some(current) if worker_epoch == current => false,
+                Some(_) => {
+                    epochs.insert(key, worker_epoch);
+                    true
+                }
+                None => {
+                    epochs.insert(key, worker_epoch);
+                    true
+                }
+            }
+        };
+        if changed {
+            self.cleanup_remote_worker_resources(plugin_id, generation_id);
+        }
+        Ok(changed)
+    }
+
+    fn cleanup_remote_worker_resources(&self, plugin_id: &str, generation_id: u64) {
+        self.events.unsubscribe_generation(generation_id);
+        let removed_streams: Vec<StreamEntry> = {
+            let mut streams = self
+                .streams
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut removed = Vec::new();
+            let keys: Vec<u64> = streams
+                .iter()
+                .filter(|(_, entry)| entry.generation_id == generation_id)
+                .map(|(id, _)| *id)
+                .collect();
+            for key in keys {
+                if let Some(entry) = streams.remove(&key) {
+                    removed.push(entry);
+                }
+            }
+            removed
+        };
+        drop(removed_streams);
+        self.tasks.cancel_owner(plugin_id);
+        self.bridge_call_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
+
+    pub(crate) fn cached_bridge_response(
+        &self,
+        plugin_id: &str,
+        generation_id: u64,
+        worker_epoch: u64,
+        call_id: u64,
+    ) -> Option<Vec<u8>> {
+        self.bridge_call_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(plugin_id.to_string(), generation_id, worker_epoch, call_id))
+            .cloned()
+    }
+
+    pub(crate) fn cache_bridge_response(
+        &self,
+        plugin_id: &str,
+        generation_id: u64,
+        worker_epoch: u64,
+        call_id: u64,
+        bytes: &[u8],
+    ) {
+        let mut cache = self
+            .bridge_call_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cache.len() >= 8 {
+            if let Some(key) = cache.keys().next().cloned() {
+                cache.remove(&key);
+            }
+        }
+        cache.insert(
+            (plugin_id.to_string(), generation_id, worker_epoch, call_id),
+            bytes.to_vec(),
+        );
+    }
+
     /// Validates that a bridge host call originates from a worker-hosted
     /// generation that is either still loading or currently owns the plugin.
     pub(crate) fn validate_bridge_identity(&self, plugin_id: &str, generation_id: u64) -> bool {
@@ -110,14 +229,14 @@ impl Runtime {
                         generation_id: id,
                     };
                     self.register_pending_remote(&spec.id, id);
-                    let _pending_remote = PendingRemoteGuard {
-                        runtime: self,
-                        plugin_id: spec.id.clone(),
-                        generation_id: id,
+                    let ready = match client.ensure_remote(&group, remote_spec) {
+                        Ok(ready) => ready,
+                        Err(error) => {
+                            self.unregister_pending_remote(&spec.id, id);
+                            return Err(bridge_to_core_error(error, &spec.id));
+                        }
                     };
-                    let ready = client
-                        .ensure_remote(&group, remote_spec)
-                        .map_err(|error| bridge_to_core_error(error, &spec.id))?;
+                    self.register_remote_epoch(&spec.id, id, ready.worker_epoch);
                     let capabilities = ready.capabilities;
                     let token = self.capability_authority.issue(
                         &spec.id,
@@ -141,10 +260,7 @@ impl Runtime {
                 }
                 Ok(clevis_bridge_protocol::ExecutionTarget::Local) => {}
                 Err(error) => {
-                    eprintln!(
-                        "plugin-bridge policy lookup failed for {}: {error}; falling back to local execution",
-                        spec.id
-                    );
+                    return Err(bridge_to_core_error(error, &spec.id));
                 }
             }
         }
@@ -190,6 +306,11 @@ impl Runtime {
         let _pending = PendingImportsGuard::new(self, &spec);
         let (config, config_is_new) = self.resolve_config(&spec.id, config);
         let generation = self.load_generation_arc(&path, &spec, &config)?;
+        let _pending_remote = generation.is_remote().then(|| PendingRemoteGuard {
+            runtime: self,
+            plugin_id: spec.id.clone(),
+            generation_id: generation.id,
+        });
         generation.health()?;
 
         let mut snapshot = (*self.current.load_full()).clone();
@@ -326,6 +447,11 @@ impl Runtime {
             old_generation.config().to_vec()
         };
         let candidate = self.load_generation_arc(&request.library_path, &spec, &config)?;
+        let _pending_remote = candidate.is_remote().then(|| PendingRemoteGuard {
+            runtime: self,
+            plugin_id: spec.id.clone(),
+            generation_id: candidate.id,
+        });
         candidate.health()?;
 
         let mut snapshot = (*self.current.load_full()).clone();
@@ -454,5 +580,50 @@ impl Runtime {
             meta.mount = spec.mount;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advance_epoch_cleans_worker_resources_and_rejects_stale_epoch() {
+        let runtime = Runtime::with_policy(
+            PermissionStore::default(),
+            Duration::from_millis(10),
+            Duration::from_millis(50),
+        );
+        runtime.register_remote_epoch("remote", 7, 1);
+        let stream_id = 99u64;
+        runtime.streams.lock().unwrap().insert(
+            stream_id,
+            StreamEntry {
+                caller_id: "remote".into(),
+                generation_id: 7,
+                service: "/demo".into(),
+                method: "stream".into(),
+                chunks: VecDeque::new(),
+                _lease: None,
+                cancelled: false,
+            },
+        );
+        let subscription = runtime
+            .events
+            .subscribe("remote", Some(7), "/demo/events")
+            .expect("subscribe event");
+        let (task, _cancel) = runtime.tasks.allocate("remote", "/demo", "slow");
+        assert!(runtime.advance_remote_epoch("remote", 7, 2).unwrap());
+        assert!(!runtime.streams.lock().unwrap().contains_key(&stream_id));
+        assert!(runtime.events.owner_of(subscription).is_none());
+        assert_eq!(
+            runtime.tasks.state(task),
+            Some(crate::tasks::TaskState::Cancelled)
+        );
+        assert!(!runtime.advance_remote_epoch("remote", 7, 2).unwrap());
+        assert!(matches!(
+            runtime.advance_remote_epoch("remote", 7, 1),
+            Err(CoreError::GenerationRetired(_))
+        ));
     }
 }

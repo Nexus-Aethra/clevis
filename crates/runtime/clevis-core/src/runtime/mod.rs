@@ -656,6 +656,7 @@ struct PluginMeta {
 
 struct StreamEntry {
     caller_id: String,
+    generation_id: u64,
     service: String,
     method: String,
     chunks: VecDeque<Vec<u8>>,
@@ -694,6 +695,9 @@ impl Drop for PendingRemoteGuard<'_> {
     }
 }
 
+type RemoteGenerationKey = (String, u64);
+type BridgeCallKey = (String, u64, u64, u64);
+
 pub struct Runtime {
     current: ArcSwap<RegistrySnapshot>,
     permissions: ArcSwap<PermissionStore>,
@@ -717,6 +721,8 @@ pub struct Runtime {
     capability_authority: CapabilityAuthority,
     bridge_client: RwLock<Option<clevis_bridge_protocol::BridgeClient>>,
     pending_remote: Mutex<HashSet<(String, u64)>>,
+    remote_epochs: Mutex<HashMap<RemoteGenerationKey, u64>>,
+    bridge_call_cache: Mutex<HashMap<BridgeCallKey, Vec<u8>>>,
 }
 
 mod events;

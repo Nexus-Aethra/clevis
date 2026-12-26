@@ -4,7 +4,7 @@ mod rpc;
 
 use clevis_abi::{CAP_EVENTS, CAP_STATE_MIGRATION, CAP_STREAM, CAP_SYNC};
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
-use clevis_rpc::{RpcError, RpcRequest};
+use clevis_rpc::{decode_typed, encode_typed, RpcError, RpcRequest};
 
 struct BridgeProbe {
     host: HostContext,
@@ -12,7 +12,11 @@ struct BridgeProbe {
 
 impl Plugin for BridgeProbe {
     const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
-    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+    const STATE_SCHEMA: u32 = if cfg!(feature = "state_v2") {
+        2
+    } else {
+        rpc::STATE_SCHEMA
+    };
     const CAPABILITIES: u64 = CAP_SYNC | CAP_STREAM | CAP_EVENTS | CAP_STATE_MIGRATION;
 
     fn new(host: HostContext, _config: &[u8]) -> Result<Self, RpcError> {
@@ -87,11 +91,44 @@ impl Plugin for BridgeProbe {
                 Ok(out)
             }
             LARGE => Ok(vec![b'x'; 8192]),
+            HOST_LARGE => {
+                let reply = self.host.invoke("/demo/b", "large", request.payload)?;
+                let prefix = String::from_utf8_lossy(&reply)
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                Ok(format!("{prefix};len={}", reply.len()).into_bytes())
+            }
             CRASH => {
                 std::process::abort();
             }
             _ => Err(RpcError::new("NOT_FOUND", "unknown probe method")),
         }
+    }
+
+    fn health(&mut self) -> Result<(), RpcError> {
+        // Exercises a HostApi call while the candidate generation is still
+        // pending, before load_plugin installs its routes.
+        self.host.state_set("probe:health", b"ok")?;
+        Ok(())
+    }
+
+    fn migrate_state(
+        &mut self,
+        from_schema: u32,
+        to_schema: u32,
+        snapshot: &[u8],
+    ) -> Result<Vec<u8>, RpcError> {
+        if from_schema == 1 && to_schema == 2 {
+            let entries: Vec<(Vec<u8>, Vec<u8>)> = decode_typed(snapshot)?;
+            self.host.state_set("probe:migrated", b"yes")?;
+            return encode_typed(&entries);
+        }
+        Err(RpcError::new(
+            "NOT_SUPPORTED",
+            format!("unsupported state migration {from_schema} -> {to_schema}"),
+        ))
     }
 }
 

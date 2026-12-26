@@ -27,4 +27,5 @@ provide /demo/probe 1 {
   rpc slow(bytes) -> bytes
   rpc large(bytes) -> bytes
   rpc crash(bytes) -> bytes
+  rpc host_large(bytes) -> bytes
 }

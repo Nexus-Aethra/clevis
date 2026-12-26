@@ -31,6 +31,8 @@ impl Runtime {
             capability_authority: CapabilityAuthority::new(),
             bridge_client: RwLock::new(None),
             pending_remote: Mutex::new(HashSet::new()),
+            remote_epochs: Mutex::new(HashMap::new()),
+            bridge_call_cache: Mutex::new(HashMap::new()),
         }
     }
 

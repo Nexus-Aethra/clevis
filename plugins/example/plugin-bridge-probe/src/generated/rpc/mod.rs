@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xc625cc758e064e9e;
+pub const INTERFACE_HASH: u64 = 0xebfc87f3d108565b;
 pub const PLUGIN_ID: &str = "plugin-bridge-probe";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Fixture plugin that exercises sync, async, stream, event and state host proxies when executed inside a clevis-worker";
@@ -75,5 +75,7 @@ pub mod provides {
         pub const LARGE_KIND: &str = "rpc";
         pub const CRASH: &str = "crash";
         pub const CRASH_KIND: &str = "rpc";
+        pub const HOST_LARGE: &str = "host_large";
+        pub const HOST_LARGE_KIND: &str = "rpc";
     }
 }

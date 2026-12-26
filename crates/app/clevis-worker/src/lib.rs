@@ -15,19 +15,23 @@ use clevis_bridge_protocol::{
     RemotePluginSpec, ServerMessage, WorkerCommand, WorkerLoadReady, BRIDGE_PROTOCOL_VERSION,
 };
 use clevis_rpc::{decode_request, RpcError, RpcRequest};
-use clevis_trust::artifact_hash_hex;
+use clevis_trust::{hex_encode, sha256_bytes};
 use libloading::os::unix::{Library, Symbol, RTLD_LOCAL, RTLD_NOW};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::raw::c_int;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const WORKER_HOST_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 thread_local! {
     static CALLER_STACK: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -54,71 +58,91 @@ fn current_caller() -> Option<String> {
     CALLER_STACK.with(|stack| stack.borrow().last().cloned())
 }
 
+struct TransportState {
+    writer: UnixStream,
+    pending: HashMap<u64, Sender<BridgeHostResult>>,
+    closed: bool,
+}
+
 struct Transport {
-    writer: Mutex<UnixStream>,
-    pending: Mutex<HashMap<u64, Sender<BridgeHostResult>>>,
+    inner: Mutex<TransportState>,
     next_id: AtomicU64,
-    closed: AtomicBool,
 }
 
 impl Transport {
     fn new(writer: UnixStream) -> Self {
         Self {
-            writer: Mutex::new(writer),
-            pending: Mutex::new(HashMap::new()),
+            inner: Mutex::new(TransportState {
+                writer,
+                pending: HashMap::new(),
+                closed: false,
+            }),
             next_id: AtomicU64::new(1),
-            closed: AtomicBool::new(false),
         }
     }
 
     fn send(&self, message: ClientMessage) -> io::Result<()> {
-        let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        write_frame(&mut *writer, &message)
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.closed {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "bridge transport closed",
+            ));
+        }
+        write_frame(&mut inner.writer, &message)
     }
 
     fn host_call(&self, call: BridgeHostCall) -> BridgeHostResult {
-        if self.closed.load(Ordering::Acquire) {
-            return BridgeHostResult::status(STATUS_UNAVAILABLE);
-        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, tx);
-        if let Err(error) = self.send(ClientMessage::WorkerHostCall { id, call }) {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            return BridgeHostResult::error(format!("send host call failed: {error}"));
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.closed {
+                return BridgeHostResult::status(STATUS_UNAVAILABLE);
+            }
+            inner.pending.insert(id, tx);
+            if let Err(error) = write_frame(
+                &mut inner.writer,
+                &ClientMessage::WorkerHostCall { id, call },
+            ) {
+                inner.pending.remove(&id);
+                return BridgeHostResult::error(format!("send host call failed: {error}"));
+            }
         }
-        match rx.recv() {
+        match rx.recv_timeout(WORKER_HOST_CALL_TIMEOUT) {
             Ok(result) => result,
-            Err(_) => BridgeHostResult::status(STATUS_UNAVAILABLE),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending
+                    .remove(&id);
+                BridgeHostResult::status(STATUS_TIMEOUT)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                BridgeHostResult::status(STATUS_UNAVAILABLE)
+            }
         }
     }
 
     fn complete_host_call(&self, id: u64, result: BridgeHostResult) {
-        if let Some(tx) = self
-            .pending
+        let tx = self
+            .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&id)
-        {
+            .pending
+            .remove(&id);
+        if let Some(tx) = tx {
             let _ = tx.send(result);
         }
     }
 
     fn fail_pending(&self) {
-        self.closed.store(true, Ordering::Release);
-        let drained: Vec<Sender<BridgeHostResult>> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain()
-            .map(|(_, tx)| tx)
-            .collect();
+        let drained: Vec<Sender<BridgeHostResult>> = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.closed = true;
+            inner.pending.drain().map(|(_, tx)| tx).collect()
+        };
         for tx in drained {
             let _ = tx.send(BridgeHostResult::status(STATUS_UNAVAILABLE));
         }
@@ -135,6 +159,10 @@ struct WorkerHostCtx {
 
 struct WorkerLibrary {
     _library: Mutex<Library>,
+    // Keep the verified descriptor open so a later load cannot reuse the same
+    // `/proc/self/fd/N` path string for a different inode (glibc deduplicates
+    // dlopen handles by path name).
+    _file: File,
 }
 
 // The library handle is only used while a plugin instance is alive; the slot
@@ -181,7 +209,7 @@ impl PluginSlot {
     }
 }
 
-pub fn run(socket_path: &str, group_id: &str, worker_id: &str) -> Result<(), String> {
+pub fn run(socket_path: &str, group_id: &str, worker_id: &str, token: &str) -> Result<(), String> {
     let mut stream = connect_with_retry(socket_path)?;
     write_frame(
         &mut stream,
@@ -190,6 +218,7 @@ pub fn run(socket_path: &str, group_id: &str, worker_id: &str) -> Result<(), Str
             group_id: group_id.to_string(),
             worker_id: worker_id.to_string(),
             pid: std::process::id(),
+            token: token.to_string(),
         },
     )
     .map_err(|error| format!("send worker hello: {error}"))?;
@@ -352,8 +381,43 @@ fn load_plugin(
     transport: &Arc<Transport>,
     spec: &RemotePluginSpec,
 ) -> Result<PluginSlot, RpcError> {
-    let library = unsafe { Library::open(Some(&spec.library_path), RTLD_LOCAL | RTLD_NOW) }
-        .map_err(|error| {
+    let mut file = File::open(&spec.library_path).map_err(|error| {
+        RpcError::new(
+            "LOAD_ERROR",
+            format!("open plugin library {}: {error}", spec.library_path),
+        )
+    })?;
+    if !spec.artifact_hash.is_empty() {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|error| {
+            RpcError::new(
+                "LOAD_ERROR",
+                format!("read plugin library {}: {error}", spec.library_path),
+            )
+        })?;
+        let actual = hex_encode(&sha256_bytes(&bytes));
+        if actual != spec.artifact_hash {
+            return Err(RpcError::new(
+                "ABI_MISMATCH",
+                format!(
+                    "artifact hash mismatch for {}: worker computed {actual}, expected {}",
+                    spec.plugin_id, spec.artifact_hash
+                ),
+            ));
+        }
+        file.seek(SeekFrom::Start(0)).map_err(|error| {
+            RpcError::new(
+                "LOAD_ERROR",
+                format!("rewind plugin library {}: {error}", spec.library_path),
+            )
+        })?;
+    }
+    // Resolve through the already-open file descriptor so the bytes that were
+    // hashed are the exact inode that dlopen maps, avoiding a path swap between
+    // verification and execution.
+    let load_path = format!("/proc/self/fd/{}", file.as_raw_fd());
+    let library =
+        unsafe { Library::open(Some(&load_path), RTLD_LOCAL | RTLD_NOW) }.map_err(|error| {
             RpcError::new(
                 "LOAD_ERROR",
                 format!("open plugin library {}: {error}", spec.library_path),
@@ -390,22 +454,10 @@ fn load_plugin(
         ));
     }
     validate_descriptor(&descriptor, spec)?;
-    if !spec.artifact_hash.is_empty() {
-        let actual = artifact_hash_hex(std::path::Path::new(&spec.library_path))
-            .map_err(|error| RpcError::new("LOAD_ERROR", error.to_string()))?;
-        if actual != spec.artifact_hash {
-            return Err(RpcError::new(
-                "ABI_MISMATCH",
-                format!(
-                    "artifact hash mismatch for {}: worker computed {actual}, expected {}",
-                    spec.plugin_id, spec.artifact_hash
-                ),
-            ));
-        }
-    }
     let capabilities = descriptor.capabilities;
     let shared_library = Arc::new(WorkerLibrary {
         _library: Mutex::new(library),
+        _file: file,
     });
     let host_ctx = Box::new(WorkerHostCtx {
         plugin_id: spec.plugin_id.clone(),
@@ -682,7 +734,11 @@ fn ctx_plugin_id(host_ctx: *mut c_void) -> Option<(String, Arc<Transport>)> {
     Some((ctx.plugin_id.clone(), ctx.transport.clone()))
 }
 
-fn call_host(host_ctx: *mut c_void, op: BridgeHostOp) -> BridgeHostResult {
+fn call_host_with_call_id(
+    host_ctx: *mut c_void,
+    op: BridgeHostOp,
+    call_id: Option<u64>,
+) -> BridgeHostResult {
     if host_ctx.is_null() {
         return BridgeHostResult::error("null worker host context");
     }
@@ -690,9 +746,15 @@ fn call_host(host_ctx: *mut c_void, op: BridgeHostOp) -> BridgeHostResult {
     let call = BridgeHostCall {
         plugin_id: ctx.plugin_id.clone(),
         generation_id: ctx.generation_id,
+        worker_epoch: 0,
+        call_id: call_id.unwrap_or(0),
         op,
     };
     ctx.transport.host_call(call)
+}
+
+fn call_host(host_ctx: *mut c_void, op: BridgeHostOp) -> BridgeHostResult {
+    call_host_with_call_id(host_ctx, op, None)
 }
 
 unsafe fn input_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
@@ -764,7 +826,14 @@ unsafe extern "C" fn host_invoke(
         Ok(request) => request,
         Err(status) => return status,
     };
-    let result = call_host(host_ctx, BridgeHostOp::Invoke(request));
+    // Keep one logical call id across SDK buffer-size retries so the host
+    // cache deduplicates side-effecting invokes instead of executing twice.
+    let logical_call_id = (1u64 << 63) | request.id;
+    let result = call_host_with_call_id(
+        host_ctx,
+        BridgeHostOp::Invoke(request),
+        Some(logical_call_id),
+    );
     write_result(&result, response_ptr, response_cap, response_len)
 }
 
@@ -1197,6 +1266,38 @@ mod tests {
         let status = unsafe { write_payload(exact.as_mut_ptr(), exact.len(), &mut len, b"hello") };
         assert_eq!(status, STATUS_OK);
         assert_eq!(&exact, b"hello");
+    }
+
+    #[test]
+    fn transport_disconnect_wakens_pending_host_call() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let transport = Arc::new(Transport::new(client));
+        let caller = transport.clone();
+        let call = || BridgeHostCall {
+            plugin_id: "probe".into(),
+            generation_id: 1,
+            worker_epoch: 1,
+            call_id: 1,
+            op: BridgeHostOp::WorkerEpoch,
+        };
+        let thread = thread::spawn(move || caller.host_call(call()));
+        loop {
+            let pending = transport
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending
+                .len();
+            if pending > 0 {
+                break;
+            }
+            thread::yield_now();
+        }
+        drop(server);
+        transport.fail_pending();
+        let result = thread.join().unwrap();
+        assert_eq!(result.status, STATUS_UNAVAILABLE);
+        assert_eq!(transport.host_call(call()).status, STATUS_UNAVAILABLE);
     }
 
     #[test]

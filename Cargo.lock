@@ -829,6 +829,8 @@ dependencies = [
  "clevis-bridge-protocol",
  "clevis-plugin-sdk",
  "clevis-rpc",
+ "clevis-trust",
+ "libc",
  "serde",
  "serde_json",
 ]

@@ -147,9 +147,11 @@ impl Runtime {
         request.service = lease.logical_path.clone();
         let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
         let chunks = lease.generation.stream(request)?;
+        let generation_id = lease.generation.id;
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed);
         let entry = StreamEntry {
             caller_id: caller_id.to_string(),
+            generation_id,
             service: requested_service,
             method,
             chunks: chunks.into(),

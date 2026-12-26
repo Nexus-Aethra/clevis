@@ -16,8 +16,9 @@ pub(super) unsafe extern "C" fn host_bridge_call(
     if host_ctx.is_null() || response_len.is_null() || (request_len > 0 && request_ptr.is_null()) {
         return STATUS_ERROR;
     }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-        || -> Result<Vec<u8>, c_int> {
+    type Reply = (Vec<u8>, Arc<Runtime>);
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Reply, c_int> {
             let ctx = unsafe { &*(host_ctx as *const HostCallContext) };
             if ctx.caller_id != BRIDGE_PLUGIN_ID {
                 return Err(STATUS_PERMISSION_DENIED);
@@ -31,12 +32,42 @@ pub(super) unsafe extern "C" fn host_bridge_call(
             if !runtime.validate_bridge_identity(&call.plugin_id, call.generation_id) {
                 return Err(STATUS_PERMISSION_DENIED);
             }
-            let result = execute_bridge_host_call(&runtime, &call);
-            bincode::serialize(&result).map_err(|_| STATUS_ERROR)
-        },
-    ));
+            runtime
+                .advance_remote_epoch(&call.plugin_id, call.generation_id, call.worker_epoch)
+                .map_err(|error| status_for_core_error(&error))?;
+            let cached = if call.call_id != 0 {
+                runtime.cached_bridge_response(
+                    &call.plugin_id,
+                    call.generation_id,
+                    call.worker_epoch,
+                    call.call_id,
+                )
+            } else {
+                None
+            };
+            let bytes = match cached {
+                Some(bytes) => bytes,
+                None => {
+                    let result = execute_bridge_host_call(&runtime, &call);
+                    let bytes = bincode::serialize(&result).map_err(|_| STATUS_ERROR)?;
+                    if call.call_id != 0 && bytes.len() > response_cap {
+                        runtime.cache_bridge_response(
+                            &call.plugin_id,
+                            call.generation_id,
+                            call.worker_epoch,
+                            call.call_id,
+                            &bytes,
+                        );
+                    }
+                    bytes
+                }
+            };
+            Ok((bytes, runtime))
+        }));
     match result {
-        Ok(Ok(bytes)) => unsafe { write_bytes(response_ptr, response_cap, response_len, &bytes) },
+        Ok(Ok((bytes, _runtime))) => unsafe {
+            write_bytes(response_ptr, response_cap, response_len, &bytes)
+        },
         Ok(Err(status)) => status,
         Err(_) => STATUS_ERROR,
     }
@@ -200,5 +231,6 @@ fn execute_bridge_host_call(runtime: &Arc<Runtime>, call: &BridgeHostCall) -> Br
         BridgeHostOp::Reload => bridge_error(&CoreError::NotSupported(
             "host.reload is disabled; use authenticated plugin.reload or plugin.admit".into(),
         )),
+        BridgeHostOp::WorkerEpoch => BridgeHostResult::ok(Vec::new()),
     }
 }
