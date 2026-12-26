@@ -5,11 +5,11 @@ mod rpc;
 use clevis_manifest::Manifest;
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{
-    ControlSnapshot, ImportInfo, ManifestMethodInfo, PluginManifestInfo, PluginSnapshot,
-    ProvideInfo, ReloadRequest, RpcError, RpcRequest,
+    ControlSnapshot, DependencyResolution, ImportInfo, ManifestMethodInfo, PluginManifestInfo,
+    PluginSnapshot, ProvideInfo, ReloadRequest, RpcError, RpcRequest, RuntimeStatus,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Default, Deserialize)]
 struct Config {
@@ -202,13 +202,7 @@ impl CliControl {
                 manifests.insert(plugin_id.clone(), manifest);
             }
         }
-        let active_ids: std::collections::HashSet<String> = status
-            .current
-            .iter()
-            .map(|generation| generation.plugin_id.clone())
-            .collect();
-        let loadable_ids: std::collections::HashSet<String> = manifests.keys().cloned().collect();
-        let resolution = clevis_rpc::resolve_dependencies(&manifests, &loadable_ids, &active_ids);
+        let resolution = resolve_legacy_dependencies(&status, &manifests);
 
         let mut plugins = Vec::new();
         for plugin_id in plugin_ids {
@@ -314,6 +308,33 @@ impl CliControl {
     }
 }
 
+/// Resolves dependencies for the legacy `/system/cli/snapshot` payload.
+///
+/// This shim only knows manifests loaded via `/system/cli/reload` (or config
+/// paths), not the host's full manifest set. Resolution is authoritative only
+/// when every active plugin's manifest is available, so the active provider
+/// pool is complete. With an incomplete pool, running the resolver would report
+/// actually-active providers as `pending_missing` and mark consumers `pending`;
+/// in that case we return an empty resolution instead of fabricating results.
+fn resolve_legacy_dependencies(
+    status: &RuntimeStatus,
+    manifests: &HashMap<String, Manifest>,
+) -> DependencyResolution {
+    let active_ids: HashSet<String> = status
+        .current
+        .iter()
+        .map(|generation| generation.plugin_id.clone())
+        .collect();
+    let pool_complete = active_ids
+        .iter()
+        .all(|plugin_id| manifests.contains_key(plugin_id));
+    if !pool_complete {
+        return DependencyResolution::default();
+    }
+    let loadable_ids: HashSet<String> = manifests.keys().cloned().collect();
+    clevis_rpc::resolve_dependencies(manifests, &loadable_ids, &active_ids)
+}
+
 fn manifest_info(manifest: &Manifest) -> PluginManifestInfo {
     PluginManifestInfo {
         plugin_id: manifest.plugin.id.clone(),
@@ -388,6 +409,73 @@ fn common_service_path(services: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clevis_manifest::{ImportSpec, PluginMeta, ProvideSpec};
+
+    fn manifest(id: &str, imports: Vec<ImportSpec>, provides: Vec<ProvideSpec>) -> Manifest {
+        Manifest {
+            plugin: PluginMeta {
+                id: id.into(),
+                version: "0.1.0".into(),
+                description: id.into(),
+                mount: Some(format!("/{id}")),
+                state_schema: 1,
+                priority: 0,
+                concurrency: 1,
+                backend: "native".into(),
+                build_backend: None,
+                artifact: None,
+            },
+            types: Vec::new(),
+            imports,
+            provides,
+        }
+    }
+
+    fn import(path: &str, version: u32, optional: bool) -> ImportSpec {
+        ImportSpec {
+            path: path.into(),
+            version,
+            description: path.into(),
+            optional,
+            methods: Vec::new(),
+            method_specs: Vec::new(),
+        }
+    }
+
+    fn provide(path: &str, version: u32) -> ProvideSpec {
+        ProvideSpec {
+            path: path.into(),
+            version,
+            description: path.into(),
+            methods: Vec::new(),
+        }
+    }
+
+    fn active_generation(id: &str) -> clevis_rpc::GenerationInfo {
+        clevis_rpc::GenerationInfo {
+            id: 1,
+            plugin_id: id.into(),
+            version: "0.1.0".into(),
+            artifact_hash: String::new(),
+            state: "accepting".into(),
+            active_calls: 0,
+            services: vec![format!("/{id}")],
+            logical_services: Vec::new(),
+            mount: Some(format!("/{id}")),
+            state_schema: 1,
+            priority: 0,
+            trust_class: "ordinary".into(),
+        }
+    }
+
+    fn status_with(current: Vec<clevis_rpc::GenerationInfo>) -> RuntimeStatus {
+        RuntimeStatus {
+            current,
+            retired: Vec::new(),
+            tasks: Vec::new(),
+            streams: Vec::new(),
+        }
+    }
 
     #[test]
     fn merges_service_paths_into_plugin_path() {
@@ -406,6 +494,75 @@ mod tests {
             common_service_path(&["/demo/a".into(), "/system/status".into()]),
             "/"
         );
+    }
+
+    #[test]
+    fn incomplete_manifest_pool_omits_false_pending_missing() {
+        // Only the consumer manifest was cached (e.g. via /system/cli/reload),
+        // while its provider is actually active but uncached. Resolving over
+        // the partial set would report the active provider as missing.
+        let status = status_with(vec![active_generation("provider")]);
+        let mut manifests = HashMap::new();
+        manifests.insert(
+            "consumer".to_string(),
+            manifest("consumer", vec![import("/svc", 1, false)], Vec::new()),
+        );
+
+        let resolution = resolve_legacy_dependencies(&status, &manifests);
+
+        assert!(
+            resolution.plugins.is_empty(),
+            "no dependency results should be fabricated for an incomplete pool"
+        );
+        assert!(resolution.pending.is_empty());
+        assert!(resolution
+            .plugins
+            .values()
+            .all(|dependency| dependency.status.is_empty()));
+    }
+
+    #[test]
+    fn complete_manifest_pool_resolves_active_provider() {
+        let status = status_with(vec![active_generation("provider")]);
+        let mut manifests = HashMap::new();
+        manifests.insert(
+            "provider".to_string(),
+            manifest("provider", Vec::new(), vec![provide("/provider", 1)]),
+        );
+        manifests.insert(
+            "consumer".to_string(),
+            manifest("consumer", vec![import("/provider", 1, false)], Vec::new()),
+        );
+
+        let resolution = resolve_legacy_dependencies(&status, &manifests);
+
+        let consumer = resolution.plugins.get("consumer").expect("consumer");
+        assert_eq!(consumer.status, "active");
+        let dependency = &consumer.imports[0];
+        assert_eq!(dependency.status, "active");
+        assert_eq!(
+            dependency.provider.as_ref().expect("provider").plugin_id,
+            "provider"
+        );
+    }
+
+    #[test]
+    fn complete_manifest_pool_reports_real_pending_missing() {
+        // With no active plugins the cached set is the whole known pool, so a
+        // genuinely missing required provider must still be reported.
+        let status = status_with(Vec::new());
+        let mut manifests = HashMap::new();
+        manifests.insert(
+            "consumer".to_string(),
+            manifest("consumer", vec![import("/missing", 1, false)], Vec::new()),
+        );
+
+        let resolution = resolve_legacy_dependencies(&status, &manifests);
+
+        assert!(resolution.pending.contains("consumer"));
+        let consumer = resolution.plugins.get("consumer").expect("consumer");
+        assert_eq!(consumer.status, "pending_missing");
+        assert_eq!(consumer.imports[0].status, "pending_missing");
     }
 }
 
