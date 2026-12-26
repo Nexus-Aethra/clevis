@@ -3,7 +3,7 @@
 //! `KernelHarness` initializes an isolated config root + data_dir profile and
 //! opens a kernel without UI/autostart. `VKernelClient` holds a kernel-issued
 //! session handle and exposes direct logical invocations/data operations for
-//! tests and administrators; plugins themselves only see HostApi v10.
+//! tests and administrators; plugins themselves only see HostApi v11.
 
 use clevis_kernel_api::{
     ColumnSpec, DataError, DataErrorCode, KernelDataOp, KernelDataRequest, KernelDataResponse,

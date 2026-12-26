@@ -303,8 +303,8 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
         );
         match expected_layer {
             Layer::KernelPublic => {
-                assert_eq!(entry.api_min, 10);
-                assert_eq!(entry.api_max, 10);
+                assert_eq!(entry.api_min, 11);
+                assert_eq!(entry.api_max, 11);
                 assert_eq!(entry.capabilities, CAP_SYNC | (1 << 5));
             }
             Layer::KernelInternal | Layer::VKernel => {
@@ -905,8 +905,8 @@ fn builtin_layers_requirements_and_resolve_verification() {
     let kp_entry = &kp_outcome.entry;
     assert_eq!(kp_entry.layer, Layer::KernelPublic);
     assert_eq!(kp_entry.trust_class, TrustClass::System);
-    assert_eq!(kp_entry.api_min, 10);
-    assert_eq!(kp_entry.api_max, 10);
+    assert_eq!(kp_entry.api_min, 11);
+    assert_eq!(kp_entry.api_max, 11);
     assert_eq!(kp_entry.capabilities, CAP_SYNC | CAP_KERNEL_SERVICE);
     assert_eq!(
         kp_entry.platform,
@@ -941,7 +941,7 @@ fn builtin_layers_requirements_and_resolve_verification() {
     let error = repo
         .publish_package(&bad_api, PublishRequest::builtin_system())
         .unwrap_err();
-    assert!(error.to_string().contains("HostApi v10"), "{error}");
+    assert!(error.to_string().contains("HostApi v11"), "{error}");
     let bad_caps = write_manifest_package(
         &parent,
         "bad-caps",

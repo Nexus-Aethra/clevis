@@ -773,6 +773,50 @@ fn validates_text_input_fields_and_errors() {
 }
 
 #[test]
+fn live_change_requires_change_action() {
+    let mut input = text_input("q", "query.submit");
+    if let UiNode::TextInput {
+        live_change,
+        change_action,
+        ..
+    } = &mut input
+    {
+        *live_change = true;
+        *change_action = None;
+    }
+    let error =
+        validate_contribution(&contribution(UiSlot::Center, vec![input.clone()])).unwrap_err();
+    assert!(error.contains("live_change"), "{error}");
+    assert!(error.contains("change_action"), "{error}");
+    assert!(error.contains("q"), "{error}");
+
+    // live_change with a declared change_action is valid.
+    if let UiNode::TextInput {
+        live_change,
+        change_action,
+        ..
+    } = &mut input
+    {
+        *live_change = true;
+        *change_action = Some("query.change".into());
+    }
+    validate_contribution(&contribution(UiSlot::Center, vec![input])).unwrap();
+
+    // live_change=false without change_action stays valid (submit-only input).
+    let mut submit_only = text_input("q2", "query.submit");
+    if let UiNode::TextInput {
+        live_change,
+        change_action,
+        ..
+    } = &mut submit_only
+    {
+        *live_change = false;
+        *change_action = None;
+    }
+    validate_contribution(&contribution(UiSlot::Center, vec![submit_only])).unwrap();
+}
+
+#[test]
 fn validate_text_input_value_checks_size_and_control_characters() {
     validate_text_input_value("").unwrap();
     assert!(validate_text_input_value("hello\tnot allowed")
@@ -1799,6 +1843,127 @@ fn design_system_nodes_validate_round_trip_and_reject_invalid_values() {
     );
     let error = validate_contribution(&duplicates).unwrap_err();
     assert!(error.contains("duplicate tab id"), "{error}");
+}
+
+fn sample_tab(id: &str) -> UiTab {
+    UiTab {
+        id: id.into(),
+        label: "Tab".into(),
+        icon: None,
+        action: format!("{id}.action"),
+        payload: None,
+        selected: false,
+        badge: None,
+        badge_tone: UiTone::Neutral,
+    }
+}
+
+fn tabs_node(id: &str, tab_ids: &[&str]) -> UiNode {
+    UiNode::Tabs {
+        id: id.into(),
+        tabs: tab_ids.iter().map(|tab_id| sample_tab(tab_id)).collect(),
+    }
+}
+
+#[test]
+fn tab_ids_share_global_element_id_namespace() {
+    // Distinct ids across separate Tabs strips are accepted.
+    let doc = contribution(
+        UiSlot::Center,
+        vec![
+            tabs_node("tabs.a", &["tab.a1", "tab.a2"]),
+            tabs_node("tabs.b", &["tab.b1"]),
+        ],
+    );
+    validate_contribution(&doc).unwrap();
+
+    // The same tab id in two different Tabs nodes is rejected.
+    let cross_tabs = contribution(
+        UiSlot::Center,
+        vec![
+            tabs_node("tabs.a", &["tab.shared"]),
+            tabs_node("tabs.b", &["tab.shared"]),
+        ],
+    );
+    let error = validate_contribution(&cross_tabs).unwrap_err();
+    assert!(error.contains("duplicate tab id"), "{error}");
+    assert!(error.contains("tab.shared"), "{error}");
+
+    // A tab id colliding with a sibling node id is rejected.
+    let collides_with_node = contribution(
+        UiSlot::Center,
+        vec![button("shared", "ok"), tabs_node("tabs.c", &["shared"])],
+    );
+    let error = validate_contribution(&collides_with_node).unwrap_err();
+    assert!(error.contains("duplicate tab id"), "{error}");
+    assert!(error.contains("shared"), "{error}");
+
+    // A tab id colliding with its own Tabs container id is rejected too.
+    let collides_with_container =
+        contribution(UiSlot::Center, vec![tabs_node("tabs.dup", &["tabs.dup"])]);
+    let error = validate_contribution(&collides_with_container).unwrap_err();
+    assert!(error.contains("duplicate tab id"), "{error}");
+    assert!(error.contains("tabs.dup"), "{error}");
+
+    // A later node reusing an earlier tab id is rejected as a node duplicate.
+    let node_after_tab = contribution(
+        UiSlot::Center,
+        vec![tabs_node("tabs.d", &["taken"]), button("taken", "ok")],
+    );
+    let error = validate_contribution(&node_after_tab).unwrap_err();
+    assert!(error.contains("duplicate node id"), "{error}");
+    assert!(error.contains("taken"), "{error}");
+}
+
+fn empty_state_node(id: &str, action_label: Option<&str>, action: Option<&str>) -> UiNode {
+    UiNode::EmptyState {
+        id: id.into(),
+        icon: None,
+        title: "Nothing here".into(),
+        description: None,
+        action_label: action_label.map(str::to_string),
+        action: action.map(str::to_string),
+        payload: None,
+    }
+}
+
+#[test]
+fn empty_state_action_and_label_must_be_paired() {
+    // Neither label nor action: static empty state is valid.
+    validate_contribution(&contribution(
+        UiSlot::Center,
+        vec![empty_state_node("empty.none", None, None)],
+    ))
+    .unwrap();
+
+    // Both label and action: actionable empty state is valid.
+    validate_contribution(&contribution(
+        UiSlot::Center,
+        vec![empty_state_node(
+            "empty.both",
+            Some("Review"),
+            Some("review"),
+        )],
+    ))
+    .unwrap();
+
+    // Label without action is rejected.
+    let label_only = contribution(
+        UiSlot::Center,
+        vec![empty_state_node("empty.label", Some("Review"), None)],
+    );
+    let error = validate_contribution(&label_only).unwrap_err();
+    assert!(error.contains("action label requires an action"), "{error}");
+
+    // Action without label renders no button but the snapshot still collects
+    // the action, so the phantom element is rejected at validation time.
+    let action_only = contribution(
+        UiSlot::Center,
+        vec![empty_state_node("empty.action", None, Some("review"))],
+    );
+    let error = validate_contribution(&action_only).unwrap_err();
+    assert!(error.contains("action requires an action label"), "{error}");
+    assert!(error.contains("empty.action"), "{error}");
 }
 
 #[test]

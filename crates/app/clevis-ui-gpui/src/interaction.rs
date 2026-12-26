@@ -602,6 +602,7 @@ fn walk(
         UiNode::Card {
             id,
             title,
+            subtitle,
             action: Some(action),
             payload,
             selected,
@@ -617,7 +618,7 @@ fn walk(
             id,
             "card",
             title.clone().unwrap_or_else(|| id.clone()),
-            None,
+            subtitle.clone(),
             action,
             payload.as_ref(),
             *selected,
@@ -650,6 +651,7 @@ fn walk(
         UiNode::EmptyState {
             id,
             title,
+            description,
             action: Some(action),
             payload,
             ..
@@ -664,7 +666,7 @@ fn walk(
             id,
             "empty_state",
             title.clone(),
-            None,
+            description.clone(),
             action,
             payload.as_ref(),
             false,
@@ -733,7 +735,7 @@ pub(crate) fn element_key_for(origin: &ActionOrigin, node_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clevis_ui::{UiContribution, UiTextStyle, UiTone, UI_PROTOCOL_VERSION};
+    use clevis_ui::{UiContribution, UiElevation, UiTextStyle, UiTone, UI_PROTOCOL_VERSION};
     use serde_json::json;
 
     #[test]
@@ -852,6 +854,117 @@ mod tests {
         assert_eq!(elements[0].label, "magpie/model · max");
         assert_eq!(elements[0].action, "model.menu.toggle");
         assert!(elements[0].selected);
+    }
+
+    #[test]
+    fn collects_card_subtitle_and_empty_state_description() {
+        let root = UiNode::Column {
+            id: "root".into(),
+            gap: None,
+            children: vec![
+                UiNode::Card {
+                    id: "card.sub".into(),
+                    title: Some("Session".into()),
+                    subtitle: Some("Active workspace".into()),
+                    tone: None,
+                    padding: Some(12),
+                    elevation: UiElevation::Low,
+                    max_width: None,
+                    align: None,
+                    selected: false,
+                    action: Some("card.open".into()),
+                    payload: None,
+                    children: vec![],
+                },
+                UiNode::Card {
+                    id: "card.plain".into(),
+                    title: Some("Plain".into()),
+                    subtitle: None,
+                    tone: None,
+                    padding: None,
+                    elevation: UiElevation::Flat,
+                    max_width: None,
+                    align: None,
+                    selected: true,
+                    action: Some("card.plain.open".into()),
+                    payload: None,
+                    children: vec![],
+                },
+                UiNode::EmptyState {
+                    id: "empty.desc".into(),
+                    icon: None,
+                    title: "Nothing here".into(),
+                    description: Some("Create one to get started.".into()),
+                    action_label: Some("Create".into()),
+                    action: Some("empty.create".into()),
+                    payload: None,
+                },
+                UiNode::EmptyState {
+                    id: "empty.bare".into(),
+                    icon: None,
+                    title: "No items".into(),
+                    description: None,
+                    action_label: None,
+                    action: Some("empty.refresh".into()),
+                    payload: None,
+                },
+            ],
+        };
+        let surface = UiSurface {
+            owner: "ui-demo".into(),
+            seq: 1,
+            contribution: UiContribution {
+                protocol: UI_PROTOCOL_VERSION,
+                surface_id: "demo.panel".into(),
+                title: None,
+                window: "main".into(),
+                category: None,
+                chrome: None,
+                slot: UiSlot::Center,
+                order: 0,
+                root,
+            },
+        };
+        let mut elements = Vec::new();
+        collect_surface_elements(&surface, &ActionOrigin::Local, &mut elements);
+        assert_eq!(elements.len(), 4);
+
+        let card = elements
+            .iter()
+            .find(|element| element.node_id == "card.sub")
+            .unwrap();
+        assert_eq!(card.kind, "card");
+        assert_eq!(card.label, "Session");
+        assert_eq!(card.subtitle.as_deref(), Some("Active workspace"));
+
+        let plain = elements
+            .iter()
+            .find(|element| element.node_id == "card.plain")
+            .unwrap();
+        assert_eq!(plain.subtitle, None);
+        assert!(plain.selected);
+        // Missing secondary text stays absent from the JSON snapshot.
+        let plain_json = serde_json::to_value(plain).unwrap();
+        assert!(plain_json.get("subtitle").is_none());
+
+        let empty = elements
+            .iter()
+            .find(|element| element.node_id == "empty.desc")
+            .unwrap();
+        assert_eq!(empty.kind, "empty_state");
+        assert_eq!(empty.label, "Nothing here");
+        assert_eq!(
+            empty.subtitle.as_deref(),
+            Some("Create one to get started.")
+        );
+
+        let bare = elements
+            .iter()
+            .find(|element| element.node_id == "empty.bare")
+            .unwrap();
+        assert_eq!(bare.subtitle, None);
+        let bare_json = serde_json::to_value(bare).unwrap();
+        assert!(bare_json.get("subtitle").is_none());
     }
 
     #[test]

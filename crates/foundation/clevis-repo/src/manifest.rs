@@ -1,5 +1,5 @@
 use crate::error::RepoError;
-use crate::model::{CAP_KERNEL_SERVICE, CAP_SYNC, KERNEL_API_V10};
+use crate::model::{CAP_KERNEL_SERVICE, CAP_SYNC, KERNEL_API_V11};
 use crate::util::{
     host_platform, validate_artifact_name, validate_platform_value, validate_plugin_id_component,
     validate_version_component, MAX_MANIFEST_BYTES,
@@ -17,7 +17,7 @@ use std::path::Path;
 ///
 /// Defaults keep current main plugins valid: layer v-kernel uses
 /// api 1..=9 / CAP_SYNC and platform `any`; kernel-public defaults to
-/// api_min=api_max=10 / CAP_SYNC|CAP_KERNEL_SERVICE and host platform;
+/// api_min=api_max=11 / CAP_SYNC|CAP_KERNEL_SERVICE and host platform;
 /// kernel-internal defaults to api 1..=9 / CAP_SYNC and host platform.
 #[derive(Debug, Clone)]
 pub struct RepoManifest {
@@ -195,8 +195,8 @@ impl RepoManifest {
         });
         let (default_min, default_max, default_caps) = match layer {
             Layer::KernelPublic => (
-                KERNEL_API_V10,
-                KERNEL_API_V10,
+                KERNEL_API_V11,
+                KERNEL_API_V11,
                 CAP_SYNC | CAP_KERNEL_SERVICE,
             ),
             Layer::KernelInternal | Layer::VKernel => (1, 9, CAP_SYNC),

@@ -2,7 +2,7 @@ use clevis_kernel_api::VKernelId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallOrigin {
-    /// HostApi v10 callback from a plugin instance (v9 state shim uses LegacyState).
+    /// HostApi v11 callback from a plugin instance (v9 state shim uses LegacyState).
     HostApi,
     /// In-process test/admin VKernelClient data convenience method.
     AdminClient,

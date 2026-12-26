@@ -17,7 +17,7 @@ pub(crate) fn kernel_call_context(
     Ok((core, vk))
 }
 
-/// HostApi v10: returns the active/bound logical v-kernel id, or
+/// HostApi v11: returns the active/bound logical v-kernel id, or
 /// `STATUS_NOT_FOUND` when running in kernel/internal scope without one.
 pub(super) unsafe extern "C" fn host_vkernel_id(
     host_ctx: *mut c_void,

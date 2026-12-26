@@ -57,6 +57,7 @@ pub(crate) fn host_api() -> HostApi {
         vkernel_id: host_vkernel_id,
         kernel_data_call: host_kernel_data_call,
         kernel_service_call: host_kernel_service_call,
+        bridge_call: host_bridge_call,
     }
 }
 
@@ -147,6 +148,7 @@ unsafe fn write_bytes(
 }
 
 mod async_stream;
+mod bridge;
 mod caller;
 mod events;
 mod gateway;
@@ -156,8 +158,12 @@ mod permissions;
 mod shm;
 mod state;
 
-pub(crate) use crate::invocation::enter_invocation_caller;
+// The invocation scope stack in `crate::invocation` is the single source of
+// truth for nested caller identities; both host_api entry points and runtime
+// code resolve callers through these re-exports.
+pub(crate) use crate::invocation::{current_invocation_caller, enter_invocation_caller};
 use async_stream::*;
+use bridge::*;
 use caller::{host_caller_id, host_caller_mount};
 use events::*;
 use gateway::*;

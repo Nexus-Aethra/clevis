@@ -1,4 +1,6 @@
 use super::*;
+// The invocation scope stack in `crate::invocation` is the single source of
+// truth for nested caller identities (multi-instance/v-kernel merge).
 use crate::invocation::current_invocation_caller;
 
 /// Exposes the incoming caller identity to a plugin during its own invocation.

@@ -1,6 +1,6 @@
 # Clevis RPC 与控制协议
 
-当前协议：ABI v6、`HOST_API_VERSION = 9`、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
+当前协议：ABI v6、`HOST_API_VERSION = 11`（最低兼容 `HOST_API_MIN_SUPPORTED = 9`，旧 `1..=9` 描述符协商为 effective 9）、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
 
 ## 1. 插件自描述文件
 
@@ -79,7 +79,7 @@ clevis sdk check plugins/example/plugin-a --lang rust --mode both --out sdk/rust
 ```
 
 - Rust 绑定生成于插件 `src/generated/rpc/mod.rs`，包含 `INTERFACE_HASH`、`STATE_SCHEMA`、`PLUGIN_ID`、`PLUGIN_VERSION`、类型、常量、同步/异步/流式客户端。
-- `clevis-codegen` 提供稳定 IDL IR JSON 与 Rust / C / TypeScript / Python / Go 生成器，支持 `client / server / both / types / docs` 模式；输出含 `sdk.json` 文件 hash 与 interface hash。
+- `clevis-codegen` 提供稳定 IDL IR JSON 与 Rust / C / C++ / TypeScript / Python / Go 生成器，支持 `client / server / both / types / docs` 模式；输出含 `sdk.json` 文件 hash 与 interface hash。
 - `clevis sdk pack` 可打包 SDK 目录。
 
 ## 3. 请求与响应
@@ -131,6 +131,13 @@ state_schema_version: u32,
 加载前校验 size、ABI 版本、API 范围、id/version、interface hash、state schema、artifact hash 与能力位；artifact hash 为全零表示未嵌入，非零必须与库文件的 SHA-256 一致。
 
 `PluginApi` 提供 create/destroy/invoke/health/status/deactivate/stream/migrate_state；`HostApi` v9 提供宿主路由、async task、stream、reload/status、state、grant/revoke/permissions、plugin_mounts、事件总线、共享内存等回调。v7 新增 `caller_id`：返回当前同步/异步/流式调用的调用方身份（嵌套调用按栈恢复；插件构造期间回退为自身 ID），SDK 通过 `HostContext::caller_id()` 暴露。v8 新增 `caller_mount`：返回当前调用方作为挂载插件的生效 mount 路径，内部身份（`host`/`cli`/`cli-control`）返回 `NOT_FOUND`，SDK 通过 `HostContext::caller_mount() -> Result<Option<String>, RpcError>` 暴露；`/common/storage` 用 `caller_id + caller_mount` 校验请求 path 是否位于调用方 mount 内。v9 在 `HostApi` 末尾 append-only 追加 `interfaces_list`、`gateway_invoke`、`gateway_audit` 三个回调，只服务于宿主控制的受信任 provider `/common/clevis-gateway`（契约、权限与审计详见 `doc/clevis-gateway.md`）：`interfaces_list` 返回 bincode `Vec<InterfaceCatalogEntry>`；`gateway_invoke` 接收 bincode `GatewayInvokeRequest`、按真实调用方授权转发并返回 bincode `RpcResponse`；`gateway_audit` 接收 bincode `GatewayAuditRequest`，由宿主强制 actor 后写入审计。由于 `HostApi` 末尾追加了函数指针，`HOST_API_VERSION` 升为 9（`ABI_VERSION` 保持 6），旧 `api_max = 8` 的插件会被 loader 明确拒绝，需用新 SDK 重新编译。
+
+v10 曾由两条并行分支分别在 v9 前缀之后追加尾部回调，合并时两组字段同时保留并统一升到 **v11**（`ABI_VERSION` 仍为 6，append-only，字段顺序固定）：
+
+1. 多实例 / v-kernel 分支追加 `vkernel_id`（返回当前绑定逻辑 v-kernel id，内核作用域无活跃 v-kernel 时 `NOT_FOUND`）、`kernel_data_call`（bincode `KernelDataRequest`/`KernelDataResponse` 数据面）、`kernel_service_call`（调用 pinned kernel-public 服务方法）；
+2. plugin-bridge / worker 进程插件分支追加 `bridge_call`（仅宿主控制的 `/system/plugin-bridge` 系统插件可调用，代 worker 进程内插件回放 HostApi 操作，载荷为 `clevis-bridge-protocol` 的 `BridgeHostCall`）。
+
+因此 v11 的尾部顺序为 `vkernel_id` → `kernel_data_call` → `kernel_service_call` → `bridge_call`，`HostApi` 大小等于 `bridge_call` 偏移加一个函数指针大小。协商规则不变：`effective = min(api_max, HOST_API_VERSION)`，兼容区间为 `9..=11`；旧 SDK 的 `1..=9` 描述符仍协商为 effective 9 并可作为 v-kernel 插件加载，v10 时代的 `10..=10` 描述符协商为 effective 10，新 SDK 描述符为 `11..=11`。`layer kernel-public` 插件在 loader 中要求 effective API 等于当前 `HOST_API_VERSION`（v11）且带 `CAP_KERNEL_SERVICE`；`clevis-repo` 的 kernel-public 清单默认 `api_min=api_max=11`。clevis-worker 进程内的 `HostApi` 同样为 v11 布局，但三个 v-kernel 回调返回 `STATUS_NOT_SUPPORTED`，`bridge_call` 返回 `STATUS_PERMISSION_DENIED`。
 
 `clevis-rpc` 同步新增 `InterfaceCatalogEntry / InterfaceMethodSpec / InterfaceTypeDef / InterfaceTypeField`、`GatewayInvokeRequest`、`GatewayAuditRequest` 与 `GATEWAY_PLUGIN_ID / GATEWAY_SERVICE_PATH / GATEWAY_INTERFACE_VERSION` 常量，并提供 `interface_catalog(manifest, mount_override)` 按 `effective_services` 生成接口目录（含 logical/effective 路径、provider、描述、方法与类型定义）。`ReloadRequest` 末尾新增可选字段 `#[serde(default)] interfaces: Vec<InterfaceCatalogEntry>`：旧控制面 JSON 缺少该字段时缺省为空并沿用旧 generation 的接口目录；`PluginSpec` 同步增加 `interfaces`，reload/remount 时按 logical→effective 映射重新生成并更新接口目录。
 

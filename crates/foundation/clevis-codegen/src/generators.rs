@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+mod cpp;
+
 #[derive(Debug, Clone)]
 pub struct GeneratedFile {
     pub path: String,
@@ -39,7 +41,7 @@ pub struct GeneratedSdk {
     pub files: Vec<GeneratedFile>,
 }
 
-pub const SUPPORTED_LANGUAGES: &[&str] = &["rust", "c", "typescript", "python", "go"];
+pub const SUPPORTED_LANGUAGES: &[&str] = &["rust", "c", "cpp", "typescript", "python", "go"];
 pub const SUPPORTED_MODES: &[&str] = &["client", "server", "both", "types", "docs"];
 pub const SUPPORTED_TRANSPORTS: &[&str] = &["in-process", "ipc", "remote"];
 
@@ -81,6 +83,7 @@ pub fn generate_sdk(
                 generate_rust_sdk(manifest, mode, &package),
             )],
             "c" => generate_c(&ir, mode, &package),
+            "cpp" => cpp::generate_cpp(&ir, mode, &package),
             "typescript" => vec![(
                 format!("src/{package}.ts"),
                 generate_typescript(&ir, mode, &package),
@@ -203,7 +206,7 @@ pub fn generate_docs(ir: &IdlIr, language: &str) -> String {
             for field in &ty.fields {
                 out.push_str(&format!("| {} | {} |\n", field.name, field.ty));
             }
-            out.push_str("\n");
+            out.push('\n');
         }
     }
     out.push_str("## Provides\n\n");
@@ -225,7 +228,7 @@ pub fn generate_docs(ir: &IdlIr, language: &str) -> String {
                 method.name, method.kind, method.input, method.output
             ));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
     out.push_str("## Imports\n\n");
     if ir.imports.is_empty() {
@@ -246,7 +249,7 @@ pub fn generate_docs(ir: &IdlIr, language: &str) -> String {
                 method.name, method.kind, method.input, method.output
             ));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
     out
 }
@@ -479,7 +482,7 @@ fn generate_python(ir: &IdlIr, mode: &str, package: &str) -> String {
                 let expr = TypeExpr::parse(&field.ty).unwrap_or(TypeExpr::Bytes);
                 out.push_str(&format!("    {}: {}\n", field.name, py_type(&expr)));
             }
-            out.push_str("\n");
+            out.push('\n');
         }
     }
     out.push_str("class Transport(Protocol):\n    def call(self, service: str, method: str, payload: bytes) -> bytes: ...\n\n");
@@ -505,7 +508,7 @@ fn generate_python(ir: &IdlIr, mode: &str, package: &str) -> String {
                     .join(", ")
             ));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
     if mode == "server" || mode == "both" {
         out.push_str("class ServerHandler(Protocol):\n    def handle(self, service: str, method: str, payload: bytes) -> bytes: ...\n\n");

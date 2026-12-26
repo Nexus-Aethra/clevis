@@ -62,7 +62,7 @@ pub use model::{
     CatalogView, ChangedEntry, Entry, EntryDetail, EntrySource, Head, ImportLegacyOutcome, Layer,
     PackageMeta, PinsDocument, PluginPin, PublishOutcome, RepoFormat, RepoStatus, Requirement,
     Revision, RevisionDiff, RollbackOutcome, TrustClass, CAP_KERNEL_SERVICE, CAP_SYNC,
-    DEFAULT_GC_GRACE_MS, DEFAULT_RETAIN_REVISIONS, FORMAT_VERSION, KERNEL_API_V10,
+    DEFAULT_GC_GRACE_MS, DEFAULT_RETAIN_REVISIONS, FORMAT_VERSION, KERNEL_API_V11,
     PACKAGE_FORMAT_VERSION,
 };
 pub use repo::{PublishRequest, Repo};

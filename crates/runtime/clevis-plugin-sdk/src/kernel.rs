@@ -368,6 +368,9 @@ mod tests {
             vkernel_id: mock_vkernel_id,
             kernel_data_call: mock_data_call,
             kernel_service_call: mock_service_call,
+            // Bridge is a host-controlled system-plugin-only callback; the
+            // generic SDK mock only needs a valid function pointer.
+            bridge_call: dummy_request_response,
         }
     }
 
@@ -540,13 +543,21 @@ mod tests {
     }
 
     #[test]
-    fn sdk_declares_v10_minimum_and_host_negotiates_legacy_v9() {
-        assert_eq!(crate::SDK_API_MIN, 10);
-        assert_eq!(clevis_abi::HOST_API_VERSION, 10);
+    fn sdk_declares_v11_minimum_and_host_negotiates_legacy_v9() {
+        assert_eq!(crate::SDK_API_MIN, 11);
+        assert_eq!(clevis_abi::HOST_API_VERSION, 11);
         assert_eq!(clevis_abi::ABI_VERSION, 6);
         assert_eq!(clevis_abi::HOST_API_MIN_SUPPORTED, 9);
+        // Legacy v9 SDK range stays effective 9.
         assert_eq!(clevis_abi::negotiate_host_api(1, 9), Some(9));
+        assert_eq!(clevis_abi::negotiate_host_api(9, 9), Some(9));
+        // v10-era descriptors (either feature branch) negotiate effective 10.
         assert_eq!(clevis_abi::negotiate_host_api(10, 10), Some(10));
+        assert_eq!(clevis_abi::negotiate_host_api(9, 10), Some(10));
+        // Merged v11 SDK descriptor.
+        assert_eq!(clevis_abi::negotiate_host_api(11, 11), Some(11));
+        assert_eq!(clevis_abi::negotiate_host_api(9, 11), Some(11));
+        assert_eq!(clevis_abi::negotiate_host_api(12, 11), None);
         assert_eq!(clevis_abi::CAP_KERNEL_SERVICE, 1 << 5);
         let _ = CAP_SYNC;
     }

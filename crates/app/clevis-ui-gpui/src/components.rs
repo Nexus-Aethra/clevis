@@ -12,7 +12,7 @@ use clevis_ui::tokens::{radius, spacing, typography};
 use clevis_ui::{UiButtonShape, UiElevation, UiIcon, UiNode, UiTone, UiToolStatus};
 use gpui::prelude::*;
 use gpui::{
-    div, img, point, px, AnyElement, Context, FontWeight, ObjectFit, PathBuilder, Rgba,
+    div, img, point, px, AnyElement, Context, FontWeight, ObjectFit, PathBuilder, Rgba, Role,
     SharedString, Stateful, Styled, Window,
 };
 
@@ -120,8 +120,24 @@ fn clickable(
                 payload.clone(),
                 cx,
             );
+            // GPUI dispatches mouse clicks in the bubble phase from the
+            // innermost hitbox outward. Once this interactive element handles
+            // the click, stop propagation so an ancestor `clickable` (e.g. an
+            // action Card wrapping IconButton/ListRow/Tabs children) does not
+            // also fire its action. Clicks on blank card areas hit only the
+            // card itself and still reach its handler.
+            cx.stop_propagation();
             cx.notify();
         }))
+}
+
+/// Protocol spacing units are converted to logical pixels at 1 unit = 4px,
+/// matching the row/column renderer (`render::gap_for`) and the 0..=12
+/// validation shared by toolbar/row/column/pane gaps.
+const SPACING_UNIT_PX: f32 = 4.0;
+
+fn spacing_gap_px(gap: Option<u8>, default_units: u8) -> f32 {
+    gap.unwrap_or(default_units) as f32 * SPACING_UNIT_PX
 }
 
 fn label_text(text: &str, size: f32, color: Rgba, weight: FontWeight) -> AnyElement {
@@ -412,7 +428,7 @@ pub(crate) fn render(
         UiNode::IconButton {
             id,
             icon,
-            label: _,
+            label,
             action,
             payload,
             tone,
@@ -462,12 +478,24 @@ pub(crate) fn render(
                 UiButtonShape::Circle => el.rounded_full(),
                 UiButtonShape::Rounded => el.rounded(px(9.0)),
             };
+            // Icon-only buttons have no visible text; expose the required
+            // `label` as the accessible name. A role is required in GPUI 0.3
+            // for the node to enter the accessibility tree at all.
+            let aria_label = SharedString::from(label.clone());
+            let element_id = format!("ui-icon-button:{}:{}:{}", origin_key(origin), id, action);
             if *disabled {
-                return Some(el.into_any_element());
+                return Some(
+                    el.id(SharedString::from(element_id))
+                        .role(Role::Button)
+                        .aria_label(aria_label)
+                        .into_any_element(),
+                );
             }
             el = el.hover(move |style| style.bg(hover_bg));
             Some(
                 clickable(el, origin, id, action, payload.as_ref(), "icon-button", cx)
+                    .role(Role::Button)
+                    .aria_label(aria_label)
                     .into_any_element(),
             )
         }
@@ -718,11 +746,13 @@ pub(crate) fn render(
             )
         }
         UiNode::Toolbar { gap, children, .. } => {
+            // `gap` is a 0..=12 spacing unit (1 unit = 4px), not raw pixels;
+            // default to the same 2-unit (8px) spacing as row/column.
             let mut el = div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(gap.unwrap_or(6) as f32))
+                .gap(px(spacing_gap_px(*gap, 2)))
                 .w_full()
                 .min_w(px(0.));
             for child in children {
@@ -1422,5 +1452,17 @@ mod tests {
         assert!(matches!(UiIcon::ChevronDown, UiIcon::ChevronDown));
         let width = 280u16.clamp(40, 1024) as f32;
         assert_eq!(width, 280.0);
+    }
+
+    #[test]
+    fn toolbar_gap_units_convert_to_pixels() {
+        // Protocol `gap` is a 0..=12 spacing unit; 1 unit = 4px, matching
+        // row/column and the validation in clevis-ui.
+        assert_eq!(spacing_gap_px(Some(12), 2), 48.0);
+        assert_eq!(spacing_gap_px(Some(4), 2), 16.0);
+        assert_eq!(spacing_gap_px(Some(1), 2), 4.0);
+        assert_eq!(spacing_gap_px(Some(0), 2), 0.0);
+        // Omitted gap falls back to the shared 2-unit (8px) default.
+        assert_eq!(spacing_gap_px(None, 2), 8.0);
     }
 }

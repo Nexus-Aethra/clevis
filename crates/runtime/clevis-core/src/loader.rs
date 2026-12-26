@@ -386,7 +386,7 @@ fn validate_library(
 
 /// Enforces the layer-specific descriptor rules in the loader's scope.
 ///
-/// - `kernel-public`: system trust, effective HostApi v10 and
+/// - `kernel-public`: system trust, effective HostApi v11 and
 ///   `CAP_KERNEL_SERVICE` are mandatory (design §4.1, §7.2). Manifest
 ///   signature/kernel-interface review belongs to the host/trust layer and is
 ///   not performed here.
@@ -409,7 +409,7 @@ pub(crate) fn validate_layer_policy(
             }
             if info.effective_api != HOST_API_VERSION {
                 return Err(CoreError::AbiMismatch(format!(
-                    "plugin {} declares layer kernel-public but effective HostApi is {} (requires v{HOST_API_VERSION})",
+                    "plugin {} declares layer kernel-public but effective HostApi {} (requires HostApi v{HOST_API_VERSION})",
                     info.plugin_id, info.effective_api
                 )));
             }
@@ -554,34 +554,42 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_negotiates_v9_and_v10_and_rejects_v8() {
+    fn descriptor_negotiates_v9_v10_v11_and_rejects_v8_and_future() {
         let legacy = validate_descriptor(&descriptor(1, 9, CAP_SYNC), "unused").unwrap();
         assert_eq!(legacy.effective_api, 9);
 
-        let current =
-            validate_descriptor(&descriptor(10, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
-                .unwrap();
-        assert_eq!(current.effective_api, 10);
-
-        let wide = validate_descriptor(&descriptor(1, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
+        // v10-era descriptors from either feature branch keep effective 10.
+        let v10 = validate_descriptor(&descriptor(10, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
             .unwrap();
-        assert_eq!(wide.effective_api, 10);
+        assert_eq!(v10.effective_api, 10);
+
+        let current =
+            validate_descriptor(&descriptor(11, 11, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
+                .unwrap();
+        assert_eq!(current.effective_api, 11);
+
+        let wide = validate_descriptor(&descriptor(1, 11, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
+            .unwrap();
+        assert_eq!(wide.effective_api, 11);
 
         let error = validate_descriptor(&descriptor(1, 8, CAP_SYNC), "unused").unwrap_err();
         assert!(
             matches!(error, CoreError::AbiMismatch(_)),
             "unexpected error: {error}"
         );
-        let error = validate_descriptor(&descriptor(11, 12, CAP_SYNC), "unused").unwrap_err();
+        // Entirely future descriptor (api_min above host) is rejected.
+        let error = validate_descriptor(&descriptor(12, 12, CAP_SYNC), "unused").unwrap_err();
         assert!(matches!(error, CoreError::AbiMismatch(_)));
+        // Malformed inverted range is rejected.
         let error = validate_descriptor(&descriptor(10, 9, CAP_SYNC), "unused").unwrap_err();
         assert!(matches!(error, CoreError::AbiMismatch(_)));
     }
 
     #[test]
-    fn kernel_public_requires_v10_capability_and_system_trust() {
-        let kp = validate_descriptor(&descriptor(10, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
+    fn kernel_public_requires_v11_capability_and_system_trust() {
+        let kp = validate_descriptor(&descriptor(11, 11, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
             .unwrap();
+        assert_eq!(kp.effective_api, 11);
         assert!(validate_layer_policy(Layer::KernelPublic, true, &kp).is_ok());
         assert!(validate_layer_policy(Layer::KernelPublic, false, &kp).is_err());
         assert!(validate_layer_policy(Layer::VKernel, false, &kp).is_ok());
@@ -596,7 +604,16 @@ mod tests {
         assert!(error.to_string().contains("HostApi"), "{error}");
         assert!(validate_layer_policy(Layer::VKernel, false, &old_v9).is_ok());
 
-        let missing_cap = validate_descriptor(&descriptor(10, 10, CAP_SYNC), "unused").unwrap();
+        // A v10-era kernel-public descriptor negotiates effective 10 and is
+        // rejected by the strict kernel-public v11 gate.
+        let old_v10 =
+            validate_descriptor(&descriptor(10, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
+                .unwrap();
+        assert_eq!(old_v10.effective_api, 10);
+        let error = validate_layer_policy(Layer::KernelPublic, true, &old_v10).unwrap_err();
+        assert!(error.to_string().contains("HostApi v11"), "{error}");
+
+        let missing_cap = validate_descriptor(&descriptor(11, 11, CAP_SYNC), "unused").unwrap();
         let error = validate_layer_policy(Layer::KernelPublic, true, &missing_cap).unwrap_err();
         assert!(error.to_string().contains("CAP_KERNEL_SERVICE"), "{error}");
     }

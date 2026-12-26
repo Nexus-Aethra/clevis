@@ -1,4 +1,4 @@
-//! Clevis plugin SDK for ABI v6 / HostApi v10.
+//! Clevis plugin SDK for ABI v6 / HostApi v11.
 //!
 //! Plugins run inside a kernel/v-kernel host process (design v2.1). A
 //! `v-kernel` plugin instance is logically isolated per v-kernel while code
@@ -6,11 +6,14 @@
 //! data directories, store paths, physical table names or raw SQL handles:
 //! logical data access goes through [`HostContext::kernel_data_call`] and
 //! [`HostContext::kernel_service_call`], and the current logical v-kernel
-//! identity is observable via [`HostContext::vkernel_id`].
+//! identity is observable via [`HostContext::vkernel_id`]. The host-controlled
+//! `plugin-bridge` system plugin additionally uses
+//! [`HostContext::bridge_call`] to proxy HostApi operations for worker-hosted
+//! plugins.
 //!
-//! New plugins are built with `api_min = 10` (see [`SDK_API_MIN`]). The host
+//! New plugins are built with `api_min = 11` (see [`SDK_API_MIN`]). The host
 //! still loads legacy v9 plugins as v-kernel plugins with effective HostApi 9;
-//! kernel-public plugins must be rebuilt against HostApi v10 with
+//! kernel-public plugins must be rebuilt against HostApi v11 with
 //! `CAP_KERNEL_SERVICE`.
 
 pub use clevis_abi;
@@ -39,9 +42,10 @@ pub fn __clevis_encode_bincode<T: clevis_rpc::serde::Serialize>(value: &T) -> Ve
 
 /// Minimum HostApi version emitted by the current SDK descriptor macro.
 ///
-/// New plugins require HostApi v10; hosts negotiate legacy v9 plugins down to
+/// New plugins require HostApi v11 (the merged v-kernel + plugin-bridge
+/// layout); hosts still negotiate legacy v9 plugins (`1..=9`) down to
 /// effective API 9 when loading v-kernel plugins.
-pub const SDK_API_MIN: u32 = 10;
+pub const SDK_API_MIN: u32 = 11;
 
 pub trait Plugin {
     const INTERFACE_HASH: u64 = 0;

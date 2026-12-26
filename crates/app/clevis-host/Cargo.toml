@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 clevis-core = { path = "../../runtime/clevis-core" }
+clevis-bridge-protocol = { path = "../../foundation/clevis-bridge-protocol" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }
 clevis-repo = { path = "../../foundation/clevis-repo" }
 clevis-kernel-api = { path = "../../foundation/clevis-kernel-api" }

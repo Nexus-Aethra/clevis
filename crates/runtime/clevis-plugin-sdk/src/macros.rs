@@ -1,8 +1,8 @@
 /// Exports the plugin entry point, static descriptor and ABI callbacks.
 ///
-/// The descriptor advertises `api_min = SDK_API_MIN` (HostApi v10) and
-/// `api_max = HOST_API_VERSION`. Hosts may still load legacy v9 binaries
-/// through API negotiation; kernel-public plugins require HostApi v10,
+/// The descriptor advertises `api_min = SDK_API_MIN` (HostApi v11) and
+/// `api_max = HOST_API_VERSION` (also v11). Hosts may still load legacy v9
+/// binaries through API negotiation; kernel-public plugins require HostApi v11,
 /// system trust and `CAP_KERNEL_SERVICE`.
 #[macro_export]
 macro_rules! export_plugin {
@@ -18,8 +18,9 @@ macro_rules! export_plugin {
 }
 
 /// Exports a legacy HostApi v9 fixture/plugin descriptor (`api_min=1`,
-/// `api_max=9`). Used to verify the host's 9..=10 negotiation and legacy
-/// v-kernel state compatibility; production plugins use `export_plugin!`.
+/// `api_max=9`). Used to verify the host's 9..=11 negotiation (effective 9)
+/// and legacy v-kernel state compatibility; production plugins use
+/// `export_plugin!`.
 #[macro_export]
 macro_rules! export_plugin_legacy_v9 {
     ($plugin:ty, $id:literal, $version:literal) => {
@@ -317,14 +318,14 @@ mod tests {
     export_plugin!(MockPlugin, "mock-plugin", "0.1.0");
 
     #[test]
-    fn exported_descriptor_uses_v10_sdk_api_range() {
+    fn exported_descriptor_uses_v11_sdk_api_range() {
         let descriptor = unsafe { *clevis_plugin_descriptor() };
         assert_eq!(descriptor.abi_version, ABI_VERSION);
         assert_eq!(descriptor.abi_version, 6);
         assert_eq!(descriptor.api_min, crate::SDK_API_MIN);
-        assert_eq!(descriptor.api_min, 10);
+        assert_eq!(descriptor.api_min, 11);
         assert_eq!(descriptor.api_max, HOST_API_VERSION);
-        assert_eq!(descriptor.api_max, 10);
+        assert_eq!(descriptor.api_max, 11);
         assert_eq!(descriptor.capabilities, CAP_SYNC);
         assert_eq!(
             descriptor.descriptor_size as usize,

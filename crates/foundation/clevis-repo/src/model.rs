@@ -14,7 +14,10 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const PACKAGE_FORMAT_VERSION: u32 = 1;
 pub const CAP_SYNC: u64 = 1;
 pub const CAP_KERNEL_SERVICE: u64 = 1 << 5;
-pub const KERNEL_API_V10: u32 = 10;
+/// HostApi version required by `layer kernel-public` plugins after the
+/// multi-instance + plugin-bridge merge (v10 carried two divergent tail
+/// layouts; both merged into v11).
+pub const KERNEL_API_V11: u32 = 11;
 pub const DEFAULT_RETAIN_REVISIONS: u64 = 32;
 pub const DEFAULT_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -112,9 +115,9 @@ pub fn validate_layer_rules(
                     trust_class.as_str()
                 )));
             }
-            if !(api_min <= KERNEL_API_V10 && api_max >= KERNEL_API_V10) {
+            if !(api_min <= KERNEL_API_V11 && api_max >= KERNEL_API_V11) {
                 return Err(RepoError::layer(format!(
-                    "layer kernel-public requires HostApi v{KERNEL_API_V10} compatibility (api range {api_min}..={api_max})"
+                    "layer kernel-public requires HostApi v{KERNEL_API_V11} compatibility (api range {api_min}..={api_max})"
                 )));
             }
             if capabilities & CAP_KERNEL_SERVICE == 0 {

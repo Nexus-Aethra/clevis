@@ -103,7 +103,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 | `key_value` | `id, label, value, tone?` | 键值行；渲染端通常以上下结构展示 label 与 value |
 | `button` | `id, label, action, payload?, tone?, selected?, disabled?, compact?` | 交互按钮，`action` 为稳定的动作名；`compact: true` 使用更紧凑的工具栏/面包屑样式（默认 false） |
 | `select` | `id, label, detail?, action, payload?, selected?, disabled?, max_width?` | 下拉/菜单触发器：主标签自动省略，`detail` 为可选次级标签（存在时非空、≤ 80 bytes，如 reasoning effort），渲染端自绘 chevron；`max_width` 为 40..=1024 的最大宽度（默认 280px）；点击派发 `action`；在 `elements` 中以 `button` 类型暴露 |
-| `text_input` | `id, label?, placeholder?, value?, action, change_action?, payload?, disabled?, autofocus?` | 单行文本输入框：`action`（必需，Enter 提交动作），可选 `change_action`（失焦/切换焦点且文本变化时提交）；`label` ≤ 160 bytes、`placeholder` ≤ 240 bytes（存在时非空）；`value` 为声明/初始文本，单行且 ≤ 8 KiB、禁止控制字符（含换行/tab/NUL）；`payload` 为 ≤ 16 KiB 静态 JSON；`disabled` 默认 false；`autofocus` 默认 false（可选，`true` 时渲染端在该输入出现于当前可见窗口且未聚焦时自动聚焦）；可选字段为 `None`/`false` 时序列化省略 |
+| `text_input` | `id, label?, placeholder?, value?, action, change_action?, payload?, disabled?, autofocus?, live_change?` | 单行文本输入框：`action`（必需，Enter 提交动作），可选 `change_action`（失焦/切换焦点且文本变化时提交）；`label` ≤ 160 bytes、`placeholder` ≤ 240 bytes（存在时非空）；`value` 为声明/初始文本，单行且 ≤ 8 KiB、禁止控制字符（含换行/tab/NUL）；`payload` 为 ≤ 16 KiB 静态 JSON；`disabled` 默认 false；`autofocus` 默认 false（可选，`true` 时渲染端在该输入出现于当前可见窗口且未聚焦时自动聚焦）；`live_change` 默认 false，为 `true` 时必须同时声明 `change_action`（渲染端每次文本编辑即派发该动作，缺失时校验失败）；可选字段为 `None`/`false` 时序列化省略 |
 | `list_item` | `id, title, subtitle?, badge?, badge_tone?, icon?, action, payload?, selected?, disabled?, depth?` | 列表/导航行：标题、可选副标题与尾部 badge；`icon` 为可选语义图标 `folder` / `folder_open`（用于文件夹式树行）；`depth` 为可选 0..=8 嵌套层级提示（用于树形缩进）；点击触发 `action` |
 | `graph` | `id, nodes[], edges[]` | 渲染端自动布局的有向依赖图；每个节点含 `id,label,subtitle?,badge?,badge_tone?,action,payload?,selected?,disabled?`，每条边含 `from,to,label?`（`from` 依赖 / 导入 `to`，渲染端以箭头指向 `to`）；不携带像素坐标或颜色，根节点由节点与边组合表达（本地管理图以 Clevis Host 为根） |
 | `divider` | `id` | 分隔线 |
@@ -124,10 +124,10 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 - `overlay` 限制：`width`/`height` 1..=2048，`x`/`y` ±10000，`z` ±1000，`scale` 0.1..=4.0，`opacity` 0..=1；`animation.duration_ms` 与 `motion.duration_ms` 1..=10000；`motion.dx`/`dy` ±512、`scale_delta` ±0.5；禁止 `overlay` 嵌套 `overlay`；`image`/`svg`/`overlay` 的可选 `action` 遵循同一动作标识符规则、`payload` 遵循同一静态 JSON 限制；协议不执行贡献者代码；
 - `list_item` 限制：`title` ≤ 120 bytes、`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`depth` 必须为 0..=8；`icon` 仅接受 `folder` / `folder_open`；`grid.columns` 必须为 1..=4；`row/column.gap` 必须为 0..=12；`spacer.size` 必须为 1..=12；
 - `graph` 限制：`nodes` ≤ 64、`edges` ≤ 128；graph 节点 ID 在整份文档内唯一，`label` 必填且 ≤ 120 bytes，`subtitle` ≤ 160 bytes、`badge` ≤ 32 bytes、`action` 合法；`edges` 的 `from/to` 必须引用已存在节点且禁止自环，`label` ≤ 120 bytes；
-- `text_input` 限制：`id` 与 `action` 必需，`action` 与可选 `change_action` 必须是合法动作标识符；`label` ≤ 160 bytes、`placeholder` ≤ 240 bytes（提供时不得为空）；`value` ≤ `MAX_INPUT_VALUE_BYTES`（8 KiB）且必须是单行文本，禁止控制字符（含换行、制表、NUL）；`payload` JSON ≤ 16 KiB；`autofocus` 为可选布尔（默认 false，旧文档省略时保持原行为）；`validate_text_input_value` 公开同一校验供桥与插件复用；
+- `text_input` 限制：`id` 与 `action` 必需，`action` 与可选 `change_action` 必须是合法动作标识符；`label` ≤ 160 bytes、`placeholder` ≤ 240 bytes（提供时不得为空）；`value` ≤ `MAX_INPUT_VALUE_BYTES`（8 KiB）且必须是单行文本，禁止控制字符（含换行、制表、NUL）；`payload` JSON ≤ 16 KiB；`autofocus` 为可选布尔（默认 false，旧文档省略时保持原行为）；`live_change` 为可选布尔（默认 false），为 `true` 时必须提供合法的 `change_action`，否则校验失败（渲染端在缺少 `change_action` 时会静默不派发，故在协议入口拒绝该组合）；`validate_text_input_value` 公开同一校验供桥与插件复用；
 - 按钮、`text_input` 与 `list_item` 的 `payload` JSON ≤ 16 KiB；动作名与 node/surface/owner/window/category 使用受限字符集（字母数字与 `._-`）；`category` 若提供必须为 1..64 字节合法标识符；
 - 最多保存 `MAX_SURFACES = 128` 个 surface；重复 `(owner, surface_id)` 为更新；
-- 未知 type/字段、重复节点 id、非法动作名都会导致 `BAD_REQUEST`。
+- 未知 type/字段、重复节点 id 或重复 tab id（tab id 与节点 id 共用整份文档的全局元素 ID 命名空间：跨 `tabs` 容器重名、tab 与节点重名均拒绝）、`text_input.live_change=true` 缺少 `change_action`、`empty_state` 的 `action` 与 `action_label` 不成对（只给其中一个均拒绝）、非法动作名都会导致 `BAD_REQUEST`。
 
 ### 2.3 组合与渲染规则
 
@@ -368,11 +368,11 @@ clevis call /ui/render/r-gpui type_text --socket .clevis-ui/control.sock \
   - `section_header`：小号大写分区标题，可带前置图标与右侧计数。
   - `list_row`：前置图标 + 标题/副标题 + 右侧副文本 + hover/selected/disabled 状态，用于侧栏项目与会话行。
   - `toolbar`：紧凑横向动作条。
-  - `tabs`：分段页签条，每个页签自带 `id/label/icon/action/payload/selected/badge`，点击派发各自动作。
+  - `tabs`：分段页签条，每个页签自带 `id/label/icon/action/payload/selected/badge`，点击派发各自动作；页签 `id` 与节点 `id` 同属整份文档的全局唯一元素 ID 命名空间（跨 `tabs` 容器、与节点 id 重名均校验失败），渲染端直接以 tab id 生成交互元素 ID。
   - `card`：带 `title/subtitle/tone/padding/elevation/max_width/align/selected/action` 的浮层卡片，elevation 映射到 GPUI `shadow_sm/md/lg`。
   - `code_block`：等宽只读代码块，支持 `language` 头与 `max_lines` 截断。
   - `tool_call_card`：工具名、参数摘要、`pending|running|success|error` 状态、耗时（毫秒）与可选详情，用于富消息流中的工具调用。
-  - `empty_state`：空态/错误态占位（图标、标题、描述、可选动作按钮）。
+  - `empty_state`：空态/错误态占位（图标、标题、描述、可选动作按钮）；动作按钮的 `action_label` 与 `action` 必须成对提供（只给标签或只给动作均校验失败）：渲染端仅在二者齐备时绘制按钮，而元素快照在存在 `action` 时即收集该动作，成对校验可避免按钮不渲染却收集到幽灵动作元素。
   - `spinner`：渲染端自绘的不确定进度指示（强调色），使用 GPUI 循环动画真实旋转并尊重 `reduce_motion`（开启时静态渲染）。
   - `select`：下拉/菜单选择触发器，省略号主标签 + 可选 `detail` 次级标签 + 渲染端 chevron，点击派发 `action`。
   - `composer`：圆角 composer 壳层（`model` pill + `hint` 快捷键提示），子节点承载 `text_input` 与工具栏，固定在中栏底部。

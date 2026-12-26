@@ -10,6 +10,7 @@ clevis-manifest = { path = "../../foundation/clevis-manifest" }
 clevis-kernel-api = { path = "../../foundation/clevis-kernel-api" }
 clevis-store = { path = "../clevis-store" }
 clevis-repo = { path = "../../foundation/clevis-repo" }
+clevis-bridge-protocol = { path = "../../foundation/clevis-bridge-protocol" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
 libloading = "0.8"
 libc = "0.2"

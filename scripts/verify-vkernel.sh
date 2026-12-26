@@ -266,8 +266,8 @@ plugin_get() {
   res="$(vk data "$vk_id" --request "$req")"
   python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] is True, d; print(bytes(d["payload"]).decode())' "$res"
 }
-assert_eq "$(plugin_get alpha)" "plugin-alpha-row" "plugin HostApi v10 data callback alpha"
-assert_eq "$(plugin_get beta)" "plugin-beta-row" "plugin HostApi v10 data callback beta"
+assert_eq "$(plugin_get alpha)" "plugin-alpha-row" "plugin HostApi v11 data callback alpha"
+assert_eq "$(plugin_get beta)" "plugin-beta-row" "plugin HostApi v11 data callback beta"
 expect_fail "kernel_service_call unavailable without kernel-public artifact" vk call alpha /demo/legacy kernel_service_call --payload x
 assert_contains "$OUT" "UNAVAILABLE" "kernel-public service clear unavailable error"
 
