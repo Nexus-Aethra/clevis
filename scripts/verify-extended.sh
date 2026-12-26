@@ -409,12 +409,84 @@ REV=$(git -C "$GIT_REPO" rev-parse HEAD)
 GIT_OUT=$(./target/release/clevis build "$GIT_REPO" --backend git --rev "$REV" --out "$EXT/git-build")
 assert_contains "$GIT_OUT" "\"git_commit\":\"$REV\"" "git backend provenance commit"
 
-for lang in rust c typescript python go; do
+for lang in rust c cpp typescript python go; do
   ./target/release/clevis sdk generate plugins/example/plugin-a --lang "$lang" --mode both --out "$EXT/sdk/$lang" >/dev/null
   CHECK=$(./target/release/clevis sdk check plugins/example/plugin-a --lang "$lang" --mode both --out "$EXT/sdk/$lang")
   assert_contains "$CHECK" '"ok":true' "sdk check $lang"
 done
 gcc -std=c11 -fsyntax-only -I "$EXT/sdk/c/include" "$EXT/sdk/c/src/plugin_a.c"
+g++ -std=c++17 -Wall -Wextra -Werror -I "$EXT/sdk/cpp/include" \
+  -c "$EXT/sdk/cpp/src/plugin_a.cpp" -o "$EXT/sdk/cpp/plugin_a.o"
+printf '#include "plugin_a.hpp"\n' > "$EXT/sdk/cpp/header_check.cpp"
+g++ -std=c++17 -Wall -Wextra -Werror -I "$EXT/sdk/cpp/include" \
+  -fsyntax-only "$EXT/sdk/cpp/header_check.cpp"
+cat > "$EXT/sdk/cpp/smoke.cpp" <<'CPP_SMOKE'
+#include "plugin_a.hpp"
+
+#include <cassert>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+using namespace clevis::sdk::plugin_a;
+
+class FakeTransport : public Transport {
+ public:
+  std::string last_service;
+  std::string last_method;
+  std::vector<std::uint8_t> last_payload;
+
+  std::vector<std::uint8_t> call(
+      const std::string& service, const std::string& method,
+      const std::vector<std::uint8_t>& payload) override {
+    last_service = service;
+    last_method = method;
+    last_payload = payload;
+    return std::vector<std::uint8_t>{0x01, 0x02, 0x03};
+  }
+};
+
+class FakeHandler : public ServerHandler {
+ public:
+  bool called = false;
+
+  std::vector<std::uint8_t> handle(
+      const std::string&, const std::string&,
+      const std::vector<std::uint8_t>&) override {
+    called = true;
+    return {};
+  }
+};
+
+int main() {
+  FakeTransport transport;
+  Client client(transport);
+  const std::vector<std::uint8_t> payload{0xAA};
+  auto reply = client.ping(payload);
+  assert(reply.size() == 3);
+  assert(transport.last_service == IMPORT_DEMO_B_PATH);
+  assert(transport.last_method == "ping");
+  assert(transport.last_payload.size() == 1);
+  assert(transport.last_payload[0] == 0xAA);
+
+  FakeHandler handler;
+  ServerHandler& base = handler;
+  auto handled = base.handle(PROVIDE_DEMO_A_PATH, "ping", {});
+  assert(handler.called);
+  assert(handled.empty());
+
+  assert(std::string(PLUGIN_ID) == "plugin-a");
+  assert(std::string(PACKAGE_NAME) == "plugin_a");
+  assert(INTERFACE_HASH != 0);
+  assert(STATE_SCHEMA == 1u);
+  assert(!INTERFACES.empty());
+  return 0;
+}
+CPP_SMOKE
+g++ -std=c++17 -Wall -Wextra -Werror -I "$EXT/sdk/cpp/include" \
+  "$EXT/sdk/cpp/smoke.cpp" "$EXT/sdk/cpp/src/plugin_a.cpp" \
+  -o "$EXT/sdk/cpp/smoke"
+"$EXT/sdk/cpp/smoke"
 python3 -m py_compile "$EXT/sdk/python/src/plugin_a.py"
 mkdir -p "$EXT/sdk/go-mod"
 cp "$EXT/sdk/go/plugin_a/plugin_a.go" "$EXT/sdk/go-mod/"

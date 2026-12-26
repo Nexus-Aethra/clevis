@@ -46,7 +46,7 @@
 
 - `clevis-build`：Cargo/npm/Git/Local BuildBackend，provenance `artifact.json`、源树/lockfile hash、工具链、目标三元组、不可变发布目录与 `.sig` 伴随签名；
 - install/update 包管理：校验后复制到 `.clevis-packages/<id>/<version>-<hash12>/`，重启保留并优先使用 DB 记录；
-- 多语言 SDK：稳定 IDL IR JSON 与 Rust/C/TypeScript/Python/Go 生成器、`sdk.json` 文件 hash、`sdk generate/check/list/pack`；
+- 多语言 SDK：稳定 IDL IR JSON 与 Rust/C/C++/TypeScript/Python/Go 生成器、`sdk.json` 文件 hash、`sdk generate/check/list/pack`；
 - CLI：`rpc`、`idl export`、`sdk`、`grant/revoke`、`scope`、`plugin`（含 `admit`）、`snapshot`、`apply`、`audit`、`config`、`call`、`migrate status`、`trust`、`backend list/info/capabilities`、`tui`；
 - TUI：保持 k9s 风格深色分层配色；新增命令面板、reload/rollback/unload/disable/enable、聚合节点 trust/scope policy/子树授权展示、`grant/revoke [path]`、`scope`、`admit`、审计/历史/配置浮层与危险操作确认。
 
@@ -67,9 +67,9 @@ cargo build --release --workspace
 - `cargo test --workspace`：49 passed、0 failed，doc-tests 全部通过，无编译警告；
 - `cargo build --release --workspace`：通过，无警告；
 - `./scripts/demo.sh`：Stage 1/2/3 全通过（含挂载路由 `/team/alpha/a`、重启持久）；
-- `./scripts/verify-extended.sh`：扩展 1–9 全通过（认证/信任、apply/挂载、reload/rollback/restore、disable/prune/namespace、审计/迁移/构建/bench、构建安装/重启持久、插件 state schema 迁移、Delete 闭包与审计、npm/Git 与五语言 SDK）；
+- `./scripts/verify-extended.sh`：扩展 1–9 全通过（认证/信任、apply/挂载、reload/rollback/restore、disable/prune/namespace、审计/迁移/构建/bench、构建安装/重启持久、插件 state schema 迁移、Delete 闭包与审计、npm/Git 与六语言 SDK，其中 C++ SDK 经 `g++ -std=c++17 -Wall -Wextra -Werror` 编译检查）；
 - `./scripts/verify-permissions.sh`：权限 1–7 全通过（聚合子树授权/边界/revoke、scope 默认继承与移除、未签名准入拒绝、签名系统准入、普通调用方/授权系统路由拒绝、系统 scope 默认与控制面写路径保护、审计、重启持久、篡改制品 fail-closed）；
-- 历史验证包含 `<plugin_dir>/plugin.clevis`、`clevis rpc check` 四插件全部一致、C/Python/Go 生成代码语法与编译检查。
+- 历史验证包含 `<plugin_dir>/plugin.clevis`、`clevis rpc check` 四插件全部一致、C/C++/Python/Go 生成代码语法与编译检查。
 
 ## 4. 关键文件
 
