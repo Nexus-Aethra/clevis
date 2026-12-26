@@ -415,11 +415,22 @@ for lang in rust c cpp typescript python go; do
   assert_contains "$CHECK" '"ok":true' "sdk check $lang"
 done
 gcc -std=c11 -fsyntax-only -I "$EXT/sdk/c/include" "$EXT/sdk/c/src/plugin_a.c"
+if ! command -v g++ >/dev/null 2>&1; then
+  echo "g++ is required for C++ SDK verification" >&2
+  exit 1
+fi
 g++ -std=c++17 -Wall -Wextra -Werror -I "$EXT/sdk/cpp/include" \
   -c "$EXT/sdk/cpp/src/plugin_a.cpp" -o "$EXT/sdk/cpp/plugin_a.o"
 printf '#include "plugin_a.hpp"\n' > "$EXT/sdk/cpp/header_check.cpp"
 g++ -std=c++17 -Wall -Wextra -Werror -I "$EXT/sdk/cpp/include" \
   -fsyntax-only "$EXT/sdk/cpp/header_check.cpp"
+for cpp_mode in server types; do
+  ./target/release/clevis sdk generate plugins/example/plugin-a --lang cpp \
+    --mode "$cpp_mode" --out "$EXT/sdk/cpp-$cpp_mode" >/dev/null
+  printf '#include "plugin_a.hpp"\n' > "$EXT/sdk/cpp-$cpp_mode/header_check.cpp"
+  g++ -std=c++17 -Wall -Wextra -Werror -I "$EXT/sdk/cpp-$cpp_mode/include" \
+    -fsyntax-only "$EXT/sdk/cpp-$cpp_mode/header_check.cpp"
+done
 cat > "$EXT/sdk/cpp/smoke.cpp" <<'CPP_SMOKE'
 #include "plugin_a.hpp"
 

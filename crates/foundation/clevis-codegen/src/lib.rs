@@ -586,11 +586,11 @@ provide /common/registry 2 {
         assert!(header.contains("inline constexpr const char* PLUGIN_ID = \"cpp-demo\";"));
         assert!(header.contains("PLUGIN_VERSION = \"1.2.3\";"));
         assert!(header.contains("PLUGIN_DESCRIPTION = \"C++ SDK demo\";"));
-        assert!(header.contains("inline constexpr std::uint64_t INTERFACE_HASH = 0x"));
+        assert!(header.contains("inline constexpr ::std::uint64_t INTERFACE_HASH = 0x"));
         assert!(header.contains("ULL;"));
         assert!(header.contains("STATE_SCHEMA = 1u;"));
         assert!(header.contains("PACKAGE_NAME = \"cpp_demo\";"));
-        assert!(header.contains("inline const std::vector<InterfaceInfo> INTERFACES = {"));
+        assert!(header.contains("inline const ::std::vector<InterfaceInfo> INTERFACES = {"));
         assert!(header.contains(
             "InterfaceInfo{\"/common/registry\", 2u, \"provide\", \"Registry service\"}"
         ));
@@ -612,17 +612,17 @@ provide /common/registry 2 {
         assert!(header.contains("struct Empty {"));
 
         // Primitive and container mappings.
-        assert!(header.contains("std::string name = {};"));
-        assert!(header.contains("std::uint32_t count = {};"));
-        assert!(header.contains("std::vector<std::string> tags = {};"));
-        assert!(header.contains("std::optional<std::string> note = {};"));
-        assert!(header.contains("std::vector<std::uint8_t> blob = {};"));
+        assert!(header.contains("::std::string name = {};"));
+        assert!(header.contains("::std::uint32_t count = {};"));
+        assert!(header.contains("::std::vector<::std::string> tags = {};"));
+        assert!(header.contains("::std::optional<::std::string> note = {};"));
+        assert!(header.contains("::std::vector<::std::uint8_t> blob = {};"));
         assert!(header.contains("double ratio = {};"));
         assert!(header.contains("bool flag = {};"));
-        assert!(header.contains("std::int8_t level = {};"));
-        assert!(header.contains("std::vector<Text> localized = {};"));
+        assert!(header.contains("::std::int8_t level = {};"));
+        assert!(header.contains("::std::vector<Text> localized = {};"));
         assert!(header.contains("Meta meta = {};"));
-        assert!(header.contains("std::vector<Entry> entries = {};"));
+        assert!(header.contains("::std::vector<Entry> entries = {};"));
 
         // Dependency topology: leaves before dependents, Entry before ListResponse.
         let pos = |needle: &str| {
@@ -646,7 +646,7 @@ provide /common/registry 2 {
         assert!(header.contains("class Transport {"));
         assert!(header.contains("virtual ~Transport() = default;"));
         assert!(header.contains(
-            "virtual std::vector<std::uint8_t> call(\n      const std::string& service,\n      const std::string& method,\n      const std::vector<std::uint8_t>& payload) = 0;"
+            "virtual ::std::vector<::std::uint8_t> call(\n      const ::std::string& service,\n      const ::std::string& method,\n      const ::std::vector<::std::uint8_t>& payload) = 0;"
         ));
 
         assert!(header.contains("class Client {"));
@@ -654,7 +654,7 @@ provide /common/registry 2 {
         assert!(header.contains("Transport& transport_ref_;"));
         assert!(header.contains("class ServerHandler {"));
         assert!(header.contains("virtual ~ServerHandler() = default;"));
-        assert!(header.contains("virtual std::vector<std::uint8_t> handle("));
+        assert!(header.contains("virtual ::std::vector<::std::uint8_t> handle("));
 
         // Import/provide path constants.
         assert!(header.contains("IMPORT_COMMON_STORAGE_PATH = \"/common/storage\";"));
@@ -704,14 +704,14 @@ import /other/storage 1 {
         let source = cpp_file(&sdk, ".cpp");
 
         // Keyword fields and methods get a trailing underscore.
-        assert!(header.contains("std::string delete_ = {};"));
-        assert!(header.contains("std::uint32_t class_ = {};"));
+        assert!(header.contains("::std::string delete_ = {};"));
+        assert!(header.contains("::std::uint32_t class_ = {};"));
         assert!(header.contains("bool namespace_ = {};"));
         assert!(header.contains(
-            "std::vector<std::uint8_t> delete_(const std::vector<std::uint8_t>& payload);"
+            "::std::vector<::std::uint8_t> delete_(const ::std::vector<::std::uint8_t>& payload);"
         ));
         assert!(header.contains(
-            "std::vector<std::uint8_t> class_(const std::vector<std::uint8_t>& payload);"
+            "::std::vector<::std::uint8_t> class_(const ::std::vector<::std::uint8_t>& payload);"
         ));
 
         // The second `delete` import method is disambiguated, never duplicated.
@@ -734,6 +734,51 @@ import /other/storage 1 {
             .iter()
             .any(|f| f.path == "include/delete.hpp"));
         assert!(keyword_pkg.files.iter().any(|f| f.path == "src/delete.cpp"));
+    }
+
+    #[test]
+    fn cpp_sdk_avoids_std_shadowing_and_reserved_identifiers() {
+        let manifest = Manifest::parse(
+            r#"
+plugin std-demo 0.1.0
+description Reserved identifier and std shadowing coverage
+
+struct std {
+  value: string
+}
+
+struct Collide {
+  class: u32
+  class_: u32
+  a__b: bool
+  _Hidden: string
+}
+"#,
+        )
+        .unwrap();
+        let sdk = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let header = cpp_file(&sdk, ".hpp");
+
+        // A manifest type named `std` must not shadow the C++ standard library.
+        assert!(header.contains("struct std {"));
+        assert!(header.contains("::std::string value = {};"));
+        assert!(!header.contains("  std::string value"));
+
+        // Keyword escaping followed by deduplication must not create `class__2`.
+        assert!(header.contains("::std::uint32_t class_ = {};"));
+        assert!(header.contains("::std::uint32_t class_2 = {};"));
+        assert!(!header.contains("class__"));
+        // Double underscores and leading-underscore names are normalized.
+        assert!(header.contains("bool a_b = {};"));
+        assert!(header.contains("::std::string id_Hidden = {};"));
+        assert!(!header.contains("__"));
+
+        // A package named `std` also keeps qualified standard types intact.
+        let std_pkg = generate_sdk(&manifest, "cpp", "both", Some("std"), "in-process").unwrap();
+        let pkg_header = cpp_file(&std_pkg, ".hpp");
+        assert!(pkg_header.contains("namespace std {"));
+        assert!(pkg_header.contains("::std::string value = {};"));
+        assert!(pkg_header.contains("#ifndef CLEVIS_STD_SDK_HPP"));
     }
 
     #[test]
@@ -795,7 +840,7 @@ description Bare plugin without types or interfaces
         let sdk = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
         let header = cpp_file(&sdk, ".hpp");
         let source = cpp_file(&sdk, ".cpp");
-        assert!(header.contains("inline const std::vector<InterfaceInfo> INTERFACES = {};"));
+        assert!(header.contains("inline const ::std::vector<InterfaceInfo> INTERFACES = {};"));
         assert!(header.contains("class Client {"));
         assert!(header.contains("class ServerHandler {"));
         assert!(!header.contains("IMPORT_"));
