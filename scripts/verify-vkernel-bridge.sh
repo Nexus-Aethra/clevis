@@ -77,16 +77,63 @@ ALPHA_BRIDGE_SOCK="$DATA_DIR/run/bridge-alpha.sock"
 BETA_BRIDGE_SOCK="$DATA_DIR/run/bridge-beta.sock"
 HOST_PID=""
 
-teardown() {
-  if [ -n "$HOST_PID" ]; then
-    kill "$HOST_PID" 2>/dev/null || true
-    wait "$HOST_PID" 2>/dev/null || true
-    HOST_PID=""
-  fi
-  # Fallback for any worker whose bridge shutdown did not reap it.
-  pkill -f "clevis-worker --socket $DATA_DIR/run/bridge-" 2>/dev/null || true
+# Workers spawned for THIS run only, matched by the EXT-specific socket
+# prefix, so a same-named clevis-worker on a shared machine cannot cause false
+# failures or be killed by this script.
+bridge_workers() {
+  ps -eo pid=,args= 2>/dev/null \
+    | grep -F "clevis-worker --socket $DATA_DIR/run/bridge-" \
+    | grep -v grep || true
 }
-cleanup() { teardown; }
+bridge_worker_pids() {
+  bridge_workers | awk '{print $1}'
+}
+bridge_worker_for() {
+  bridge_workers | grep -F "$1" || true
+}
+wait_for_host_exit() {
+  local pid="$1" i
+  for i in $(seq 1 80); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+wait_for_scoped_workers_gone() {
+  local i
+  for i in $(seq 1 50); do
+    [ -z "$(bridge_worker_pids)" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+teardown() {
+  # Ask the host to terminate; an in-band bridge shutdown normally reaps the
+  # workers first. Poll for real exit instead of a fixed sleep.
+  if [ -n "$HOST_PID" ] && kill -0 "$HOST_PID" 2>/dev/null; then
+    kill -TERM "$HOST_PID" 2>/dev/null || true
+    if ! wait_for_host_exit "$HOST_PID"; then
+      kill -KILL "$HOST_PID" 2>/dev/null || true
+    fi
+    wait "$HOST_PID" 2>/dev/null || true
+  fi
+  # Scoped fallback for any worker whose bridge shutdown did not reap it.
+  local pids
+  pids="$(bridge_worker_pids)"
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null || true
+    if ! wait_for_scoped_workers_gone; then
+      pids="$(bridge_worker_pids)"
+      # shellcheck disable=SC2086
+      kill -KILL $pids 2>/dev/null || true
+    fi
+  fi
+}
+cleanup() {
+  teardown || true
+  rm -rf "$EXT"
+}
 trap cleanup EXIT
 
 assert_contains() {
@@ -117,14 +164,28 @@ payload=json.loads(sys.argv[1]); expression=sys.argv[2]
 if not eval(expression, {}, {"d": payload}):
     raise SystemExit(f"assertion failed: {expression}: {payload}")' "$payload" "$expression"
 }
+assert_mode() {
+  local path="$1" expected="$2" label="$3" mode
+  mode="$(stat -c '%a' "$path" 2>/dev/null || echo missing)"
+  assert_eq "$mode" "$expected" "$label ($path)"
+}
 expect_fail() {
-  local label="$1"; shift
+  # usage: expect_fail LABEL ERE_PATTERN -- command...
+  # Requires both a non-zero exit and a real error code/message matching
+  # PATTERN, so an unrelated failure (usage/transport/timeout) cannot fake pass.
+  local label="$1" pattern="$2"; shift 2
+  [ "${1:-}" = "--" ] && shift
   set +e
+  local OUT code
   OUT="$("$@" 2>&1)"
-  local code=$?
+  code=$?
   set -e
   if [ "$code" -eq 0 ]; then
-    echo "EXPECTED FAILURE ($label): $OUT" >&2
+    echo "EXPECTED FAILURE ($label): command unexpectedly succeeded: $OUT" >&2
+    exit 1
+  fi
+  if ! grep -Eqi "$pattern" <<<"$OUT"; then
+    echo "EXPECTED FAILURE ($label): exited $code but output did not match /$pattern/; output: $OUT" >&2
     exit 1
   fi
 }
@@ -162,9 +223,12 @@ CREATE_ALPHA="$(vk create alpha --display-name Alpha \
   --kernel-services nexusdb,storage-data \
   --plugins plugin-a,plugin-b,plugin-bridge-probe)"
 assert_json "$CREATE_ALPHA" 'd["ok"] is True and d["vkernel"] == "alpha"' "create alpha"
+# beta explicitly lists plugin-bridge too: the bootstrap auto-preload plus
+# the explicit --plugins entry must dedupe to a single load (no already-loaded
+# error, no duplicate mounts/grants).
 CREATE_BETA="$(vk create beta --display-name Beta \
   --kernel-services nexusdb,storage-data \
-  --plugins plugin-a,plugin-b)"
+  --plugins plugin-a,plugin-b,plugin-bridge)"
 assert_json "$CREATE_BETA" 'd["ok"] is True and d["vkernel"] == "beta"' "create beta"
 
 vk start alpha >/dev/null
@@ -179,6 +243,34 @@ assert_json "$STATUS_ALPHA" '(d.get("info") or d).get("running") is True' "statu
 # Each v-kernel bootstraps its own bridge plugin + socket.
 [ -S "$ALPHA_BRIDGE_SOCK" ] || { echo "alpha bridge socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
 [ -S "$BETA_BRIDGE_SOCK" ] || { echo "beta bridge socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
+
+# Socket hardening: bridge sockets 0600, private run directory 0700.
+assert_mode "$ALPHA_BRIDGE_SOCK" 600 "alpha bridge socket mode"
+assert_mode "$BETA_BRIDGE_SOCK" 600 "beta bridge socket mode"
+assert_mode "$DATA_DIR/run" 700 "bridge run directory mode"
+
+# Negative auth: a forged HostHello (wrong token) on the alpha socket must be
+# rejected and the connection closed, never accepted as a host peer.
+python3 - "$ALPHA_BRIDGE_SOCK" <<'PY'
+import socket, struct, sys
+path = sys.argv[1]
+def enc_str(value):
+    raw = value.encode()
+    return struct.pack("<Q", len(raw)) + raw
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(2.0)
+sock.connect(path)
+payload = struct.pack("<I", 0) + struct.pack("<I", 1) + enc_str("forged-host-token")
+sock.sendall(struct.pack(">I", len(payload)) + payload)
+try:
+    data = sock.recv(4)
+except (socket.timeout, ConnectionResetError, BrokenPipeError):
+    data = b""
+assert data == b"", "bridge accepted an unauthenticated forged HostHello"
+sock.close()
+print("forged HostHello rejected and closed")
+PY
+
 ALPHA_PING="$(vk_payload alpha /system/plugin-bridge/control ping)"
 assert_contains "$ALPHA_PING" '"ok":true' "alpha bridge control ping"
 BETA_STATUS="$(vk_payload beta /system/plugin-bridge/control status)"
@@ -208,18 +300,17 @@ vk start alpha >/dev/null
 # Grants are persisted per v-kernel and re-applied; re-grant for the live runtime.
 vk grant alpha plugin-bridge-probe /demo/a >/dev/null
 vk grant alpha plugin-bridge-probe /demo/b >/dev/null
-sleep 0.3
 
 echo "== vk-bridge 3: real clevis-worker child executes probe over the bridge =="
 PROBE_PING="$(vk_payload alpha /demo/probe ping --payload from-alpha)"
 assert_eq "$PROBE_PING" 'pong probe: from-alpha' "remote probe ping via worker"
 
-WORKER_PID="$(pgrep -f "clevis-worker --socket $ALPHA_BRIDGE_SOCK" | head -1 || true)"
+WORKER_PID="$(bridge_worker_for bridge-alpha.sock | awk '{print $1}' | head -1)"
 [ -n "$WORKER_PID" ] || { echo "no clevis-worker for alpha bridge socket" >&2; cat "$EXT/host.log" >&2; exit 1; }
 WORKER_PPID="$(ps -o ppid= -p "$WORKER_PID" | tr -d ' ')"
 assert_eq "$WORKER_PPID" "$HOST_PID" "worker is a child of the clevis-host process"
-WORKER_COUNT="$(pgrep -x clevis-worker | wc -l | tr -d ' ')"
-assert_eq "$WORKER_COUNT" "1" "exactly one worker process (alpha g1)"
+WORKER_COUNT="$(bridge_worker_pids | wc -l | tr -d ' ')"
+assert_eq "$WORKER_COUNT" "1" "exactly one scoped worker process (alpha g1)"
 
 PROBE_STATE_SET="$(vk_payload alpha /demo/probe state_set --payload 'k1=v1')"
 assert_contains "$PROBE_STATE_SET" 'ok' "remote probe state_set"
@@ -246,11 +337,22 @@ assert_contains "$BETA_B" 'pong B' "beta plugin-b still local"
 BETA_STATUS_2="$(vk_payload beta /system/plugin-bridge/control status)"
 assert_contains "$BETA_STATUS_2" '"default_target":"local"' "beta policy remains local"
 assert_not_contains "$BETA_STATUS_2" "/demo/probe" "beta never received alpha policy"
-BETA_WORKER="$(pgrep -f "clevis-worker --socket $BETA_BRIDGE_SOCK" || true)"
+BETA_WORKER="$(bridge_worker_for bridge-beta.sock)"
 assert_eq "$BETA_WORKER" "" "no worker spawned for beta"
-WORKER_COUNT_2="$(pgrep -x clevis-worker | wc -l | tr -d ' ')"
+WORKER_COUNT_2="$(bridge_worker_pids | wc -l | tr -d ' ')"
 assert_eq "$WORKER_COUNT_2" "1" "still only the alpha worker"
-expect_fail "beta does not host the probe" vk call beta /demo/probe ping --payload x
+# Metadata proof: the explicit --plugins plugin-bridge entry is recorded once
+# and the probe plugin (and thus its route/grant) is absent from beta.
+assert_json "$(vk status beta)" \
+  '"plugin-bridge" in ((d.get("info") or d).get("plugins") or []) and "plugin-bridge-probe" not in ((d.get("info") or d).get("plugins") or [])' \
+  "beta records explicit plugin-bridge but not plugin-bridge-probe"
+# The probe call must be refused for the specific missing/ungranted route. The
+# host authorization gate runs before routing, so the observed code is
+# PERMISSION_DENIED; NOT_FOUND/unknown are accepted if ordering changes. The
+# route name is required so an unrelated usage/transport failure cannot pass.
+expect_fail "beta does not host the probe" \
+  '(PERMISSION_DENIED|NOT_FOUND|not found|未找到|no (route|provider|service)|unknown (route|service|path)).*demo/probe|demo/probe.*(PERMISSION_DENIED|NOT_FOUND|not found|未找到)' \
+  -- vk call beta /demo/probe ping --payload x
 
 echo "== vk-bridge 5: data plane isolation via vk data (TablePut/TableGet) =="
 declare_table() {
@@ -283,35 +385,30 @@ assert_json "$(vk status beta)" '(d.get("info") or d).get("running") is False' "
 vk start beta >/dev/null
 assert_json "$(vk status beta)" '(d.get("info") or d).get("running") is True' "beta restarted"
 assert_contains "$(vk_payload beta /demo/a ping --payload after-restart)" 'pong A' "beta local call after restart"
-BETA_WORKER_2="$(pgrep -f "clevis-worker --socket $BETA_BRIDGE_SOCK" || true)"
+BETA_WORKER_2="$(bridge_worker_for bridge-beta.sock)"
 assert_eq "$BETA_WORKER_2" "" "beta restart still spawns no worker"
 
 echo "== vk-bridge 7: graceful bridge shutdown + host stop cleans processes =="
 SHUTDOWN="$(vk_payload alpha /system/plugin-bridge/control shutdown)"
 assert_contains "$SHUTDOWN" '"ok":true' "alpha bridge control shutdown"
 for _ in $(seq 1 50); do
-  [ -z "$(pgrep -f "clevis-worker --socket $ALPHA_BRIDGE_SOCK" || true)" ] && break
+  [ -z "$(bridge_worker_for bridge-alpha.sock)" ] && break
   sleep 0.1
 done
-assert_eq "$(pgrep -f "clevis-worker --socket $ALPHA_BRIDGE_SOCK" || true)" "" "alpha worker reaped by bridge shutdown"
+assert_eq "$(bridge_worker_for bridge-alpha.sock)" "" "alpha worker reaped by bridge shutdown"
 vk stop alpha >/dev/null 2>&1 || true
 vk stop beta >/dev/null 2>&1 || true
 
 teardown
-trap - EXIT
-for _ in $(seq 1 50); do
-  if [ -n "$HOST_PID" ] && kill -0 "$HOST_PID" 2>/dev/null; then sleep 0.1; else break; fi
-done
-if pgrep -x clevis-worker >/dev/null 2>&1; then
-  echo "ASSERT FAILED: clevis-worker still running after host stop" >&2
-  pgrep -af clevis-worker >&2
-  exit 1
-fi
-if pgrep -x clevis-host >/dev/null 2>&1; then
-  echo "ASSERT FAILED: clevis-host still running after stop" >&2
-  pgrep -af clevis-host >&2
+# Scoped post-teardown verification (shared-machine safe; no global pgrep -x).
+WORKERS_LEFT="$(bridge_worker_pids)"
+assert_eq "$WORKERS_LEFT" "" "no clevis-worker for this run after host stop"
+if [ -n "$HOST_PID" ] && kill -0 "$HOST_PID" 2>/dev/null; then
+  echo "ASSERT FAILED: clevis-host $HOST_PID still running after stop" >&2
+  ps -o pid=,args= -p "$HOST_PID" >&2 || true
   exit 1
 fi
 
+trap - EXIT
 rm -rf "$EXT"
 echo "verify-vkernel-bridge: ALL PASSED"

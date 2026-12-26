@@ -551,12 +551,14 @@ mod tests {
         // Legacy v9 SDK range stays effective 9.
         assert_eq!(clevis_abi::negotiate_host_api(1, 9), Some(9));
         assert_eq!(clevis_abi::negotiate_host_api(9, 9), Some(9));
-        // v10-era descriptors (either feature branch) negotiate effective 10.
-        assert_eq!(clevis_abi::negotiate_host_api(10, 10), Some(10));
-        assert_eq!(clevis_abi::negotiate_host_api(9, 10), Some(10));
-        // Merged v11 SDK descriptor.
+        // v10-only descriptors are rejected: incompatible dual v10 layouts.
+        assert_eq!(clevis_abi::negotiate_host_api(1, 10), None);
+        assert_eq!(clevis_abi::negotiate_host_api(9, 10), None);
+        assert_eq!(clevis_abi::negotiate_host_api(10, 10), None);
+        // Merged v11 SDK descriptor and v11-capable spanning ranges.
         assert_eq!(clevis_abi::negotiate_host_api(11, 11), Some(11));
         assert_eq!(clevis_abi::negotiate_host_api(9, 11), Some(11));
+        assert_eq!(clevis_abi::negotiate_host_api(10, 11), Some(11));
         assert_eq!(clevis_abi::negotiate_host_api(12, 11), None);
         assert_eq!(clevis_abi::CAP_KERNEL_SERVICE, 1 << 5);
         let _ = CAP_SYNC;

@@ -717,12 +717,20 @@ impl Kernel {
         // worker path and token, load the plugin before any selected plugin and
         // install its BridgeClient. Policy and worker groups therefore stay
         // isolated per v-kernel; without the artifact the runtime is unchanged.
-        let bridge = self.bootstrap_vkernel_bridge(&runtime, &vk_id)?;
+        let bridge = self.bootstrap_vkernel_bridge(&runtime, &vk_id, &entries)?;
+        let bridge_loaded = bridge.is_some();
         if let Some(bridge) = &bridge {
             entries.insert(BRIDGE_PLUGIN_ID.to_string(), bridge.entry.clone());
             loaded.push(BRIDGE_PLUGIN_ID.to_string());
         }
         for plugin_id in order {
+            // bootstrap_vkernel_bridge already loaded plugin-bridge exactly
+            // once. An explicit `--plugins ...,plugin-bridge` selection must
+            // not load it a second time (already-loaded error / duplicate
+            // mounts and grants); it stays in `entries`/`loaded` from bootstrap.
+            if bridge_loaded && plugin_id == BRIDGE_PLUGIN_ID {
+                continue;
+            }
             let entry = entries.get(&plugin_id).expect("ordered plugin exists");
             let system = entry.trust_class == "system";
             let library = entry.library_path()?;
@@ -796,9 +804,17 @@ impl Kernel {
         &self,
         runtime: &Arc<Runtime>,
         vk_id: &VKernelId,
+        entries: &BTreeMap<String, CatalogEntry>,
     ) -> Result<Option<VKernelBridgeBootstrap>, CoreError> {
-        let Some(entry) = self.core.catalog_entry(BRIDGE_PLUGIN_ID) else {
-            return Ok(None);
+        // Reuse the artifact already resolved for an explicit
+        // `--plugins ...,plugin-bridge` selection (layer/pin validated),
+        // otherwise auto-preload the catalog entry for the implicit path.
+        let entry = match entries.get(BRIDGE_PLUGIN_ID) {
+            Some(entry) => entry.clone(),
+            None => match self.core.catalog_entry(BRIDGE_PLUGIN_ID) {
+                Some(entry) => entry,
+                None => return Ok(None),
+            },
         };
         let system = entry.trust_class == "system";
         let library = entry.library_path()?;
@@ -817,6 +833,20 @@ impl Kernel {
         })?;
         let run_dir = self.core.profile.data_dir.join("run");
         let socket_path = run_dir.join(format!("bridge-{}.sock", vk_id.as_str()));
+        // `struct sockaddr_un.sun_path` is 108 bytes including the trailing
+        // NUL, so the path itself may be at most 107 bytes. Fail with a clear
+        // BRIDGE_INIT error before creating the directory/binding instead of
+        // surfacing an opaque bind(2) failure on long data dirs or v-kernel ids.
+        let socket_path_len = std::os::unix::ffi::OsStrExt::as_bytes(socket_path.as_os_str()).len();
+        if socket_path_len >= 108 {
+            return Err(CoreError::kernel(
+                "BRIDGE_INIT",
+                format!(
+                    "bridge socket path {} is {socket_path_len} bytes; Unix sun_path allows at most 107 bytes before the NUL terminator (shorten --data-dir or the v-kernel id)",
+                    socket_path.display()
+                ),
+            ));
+        }
         fs::create_dir_all(&run_dir).map_err(|error| {
             CoreError::kernel(
                 "BRIDGE_INIT",

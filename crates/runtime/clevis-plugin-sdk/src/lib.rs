@@ -44,7 +44,9 @@ pub fn __clevis_encode_bincode<T: clevis_rpc::serde::Serialize>(value: &T) -> Ve
 ///
 /// New plugins require HostApi v11 (the merged v-kernel + plugin-bridge
 /// layout); hosts still negotiate legacy v9 plugins (`1..=9`) down to
-/// effective API 9 when loading v-kernel plugins.
+/// effective API 9 when loading v-kernel plugins. v10-only descriptors are
+/// rejected fail-closed because the two v10 branch layouts were incompatible
+/// (see `clevis_abi::negotiate_host_api`).
 pub const SDK_API_MIN: u32 = 11;
 
 pub trait Plugin {

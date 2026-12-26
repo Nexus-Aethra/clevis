@@ -134,10 +134,12 @@ impl Runtime {
         };
         drop(removed_streams);
         self.tasks.cancel_owner(plugin_id);
+        // Only drop idempotency responses owned by this retired generation;
+        // other remote generations (and their worker epochs) keep their cache.
         self.bridge_call_cache
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clear();
+            .retain(|(_, cached_generation, _, _), _| *cached_generation != generation_id);
     }
 
     pub(crate) fn cached_bridge_response(

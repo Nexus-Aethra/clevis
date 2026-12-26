@@ -26,7 +26,9 @@ pub struct LibraryInfo {
     pub state_schema: u32,
     pub api_min: u32,
     pub api_max: u32,
-    /// Negotiated HostApi version for this plugin (`9` or `10`).
+    /// Negotiated HostApi version for this plugin: `9` for legacy v9 ranges or
+    /// `11` for the merged v11 layout. v10-only descriptors are rejected
+    /// fail-closed by [`negotiate_host_api`] (incompatible dual v10 layout).
     pub effective_api: u32,
     pub capabilities: u64,
     pub artifact_hash: String,
@@ -393,6 +395,10 @@ fn validate_library(
 /// - `kernel-internal`: system trust is mandatory.
 /// - `v-kernel`: no extra descriptor capability requirement; legacy v9
 ///   plugins negotiate effective API 9.
+///
+/// v10-only descriptors never reach this layer check: `validate_descriptor`
+/// rejects them during negotiation because the two v10 branch layouts are
+/// ABI-incompatible and the host only provides the merged v11 table.
 pub(crate) fn validate_layer_policy(
     layer: Layer,
     system_trust: bool,
@@ -554,14 +560,27 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_negotiates_v9_v10_v11_and_rejects_v8_and_future() {
+    fn descriptor_negotiates_v9_and_v11_but_rejects_v10_and_v8_and_future() {
         let legacy = validate_descriptor(&descriptor(1, 9, CAP_SYNC), "unused").unwrap();
         assert_eq!(legacy.effective_api, 9);
 
-        // v10-era descriptors from either feature branch keep effective 10.
-        let v10 = validate_descriptor(&descriptor(10, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
-            .unwrap();
-        assert_eq!(v10.effective_api, 10);
+        // v10-only descriptors from either feature branch are fail-closed:
+        // the dual v10 tail layouts are incompatible and must be rebuilt v11.
+        for (api_min, api_max) in [(1, 10), (9, 10), (10, 10)] {
+            let error = validate_descriptor(
+                &descriptor(api_min, api_max, CAP_SYNC | CAP_KERNEL_SERVICE),
+                "unused",
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, CoreError::AbiMismatch(_)),
+                "expected AbiMismatch for {api_min}..={api_max}, got: {error}"
+            );
+            assert!(
+                error.to_string().contains("incompatible HostApi range"),
+                "unexpected error for {api_min}..={api_max}: {error}"
+            );
+        }
 
         let current =
             validate_descriptor(&descriptor(11, 11, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
@@ -604,14 +623,12 @@ mod tests {
         assert!(error.to_string().contains("HostApi"), "{error}");
         assert!(validate_layer_policy(Layer::VKernel, false, &old_v9).is_ok());
 
-        // A v10-era kernel-public descriptor negotiates effective 10 and is
-        // rejected by the strict kernel-public v11 gate.
-        let old_v10 =
+        // A v10-only kernel-public descriptor is rejected during descriptor
+        // negotiation (fail-closed dual-layout v10), before the layer gate.
+        let error =
             validate_descriptor(&descriptor(10, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
-                .unwrap();
-        assert_eq!(old_v10.effective_api, 10);
-        let error = validate_layer_policy(Layer::KernelPublic, true, &old_v10).unwrap_err();
-        assert!(error.to_string().contains("HostApi v11"), "{error}");
+                .unwrap_err();
+        assert!(matches!(error, CoreError::AbiMismatch(_)), "{error}");
 
         let missing_cap = validate_descriptor(&descriptor(11, 11, CAP_SYNC), "unused").unwrap();
         let error = validate_layer_policy(Layer::KernelPublic, true, &missing_cap).unwrap_err();

@@ -22,6 +22,15 @@ pub const ABI_VERSION: u32 = 6;
 /// `9..=11` and negotiates the effective version; legacy v9 plugins
 /// (`api_max = 9`) still negotiate effective 9, while plugins with
 /// `api_max < 9` are rejected.
+///
+/// v10 is NOT a compatible merge point: the two branches occupied the first
+/// v10 tail slot with different function pointers (`vkernel_id` vs
+/// `bridge_call`), so a descriptor whose newest supported version is exactly
+/// v10 (`api_max == 10`) must be rejected fail-closed. `PluginDescriptor` has
+/// no layout discriminator and the loader hands every plugin the single merged
+/// v11 table; silently loading a stale v10 binary would misinterpret callback
+/// slots and jump through the wrong function pointer. Rebuild such plugins with
+/// the merged v11 SDK.
 pub const HOST_API_VERSION: u32 = 11;
 /// Lowest legacy HostApi version accepted by this host (v9 plugins).
 pub const HOST_API_MIN_SUPPORTED: u32 = 9;
@@ -330,14 +339,27 @@ pub struct HostApi {
 ///
 /// The host supports `HOST_API_MIN_SUPPORTED..=HOST_API_VERSION` (currently
 /// `9..=11`). A plugin is compatible when `api_min <= HOST_API_VERSION` and
-/// `api_max >= HOST_API_MIN_SUPPORTED`; the effective version is
-/// `min(api_max, HOST_API_VERSION)`. Legacy v9 plugins (e.g. `1..=9`)
-/// negotiate effective 9; the merged SDK advertises `11..=11`.
+/// `api_max >= HOST_API_MIN_SUPPORTED`; for v11-capable ranges the effective
+/// version is `min(api_max, HOST_API_VERSION)`. Legacy v9 plugins (e.g.
+/// `1..=9`) negotiate effective 9; the merged SDK advertises `11..=11`.
+///
+/// Descriptors whose newest supported version is exactly v10 (`api_max == 10`,
+/// covering `1..=10`, `9..=10` and `10..=10`) are rejected with `None`. HostApi
+/// v10 was an incompatible dual layout on the two feature branches (the first
+/// v10 tail slot was `vkernel_id` on multi-instance and `bridge_call` on
+/// plugin-bridge), and the descriptor carries no layout field, so the host
+/// cannot safely map either v10 binary onto the merged v11 table. Rebuild
+/// against the v11 SDK. Ranges that already reach v11 (`api_max >= 11`,
+/// including a spanning `10..=11`) negotiate effective 11.
 pub fn negotiate_host_api(api_min: u32, api_max: u32) -> Option<u32> {
     if api_min > api_max {
         return None;
     }
     if api_min > HOST_API_VERSION || api_max < HOST_API_MIN_SUPPORTED {
+        return None;
+    }
+    // Fail closed on the mutually incompatible v10-only layouts.
+    if api_max == 10 {
         return None;
     }
     let effective = api_max.min(HOST_API_VERSION);
@@ -396,7 +418,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_api_v11_negotiates_v9_v10_and_v11_ranges() {
+    fn host_api_v11_negotiates_v9_and_v11_but_rejects_dual_layout_v10() {
         assert_eq!(ABI_VERSION, 6);
         assert_eq!(HOST_API_VERSION, 11);
         assert_eq!(HOST_API_MIN_SUPPORTED, 9);
@@ -405,14 +427,17 @@ mod tests {
         // Legacy v9 plugins (including the old 1..=9 SDK range) keep effective 9.
         assert_eq!(negotiate_host_api(1, 9), Some(9));
         assert_eq!(negotiate_host_api(9, 9), Some(9));
-        // v10-era multi-instance / plugin-bridge descriptors.
-        assert_eq!(negotiate_host_api(1, 10), Some(10));
-        assert_eq!(negotiate_host_api(9, 10), Some(10));
-        assert_eq!(negotiate_host_api(10, 10), Some(10));
-        // Merged v11 SDK descriptor.
+        // v10-only descriptors are fail-closed: the two branches shipped
+        // incompatible v10 tail layouts (vkernel_id vs bridge_call) and the
+        // descriptor has no layout discriminator, so none may negotiate 10.
+        assert_eq!(negotiate_host_api(1, 10), None);
+        assert_eq!(negotiate_host_api(9, 10), None);
+        assert_eq!(negotiate_host_api(10, 10), None);
+        // Merged v11 SDK descriptor and ranges that already reach v11.
         assert_eq!(negotiate_host_api(11, 11), Some(11));
         assert_eq!(negotiate_host_api(9, 11), Some(11));
         assert_eq!(negotiate_host_api(10, 11), Some(11));
+        assert_eq!(negotiate_host_api(1, 11), Some(11));
         assert_eq!(negotiate_host_api(11, 12), Some(11));
 
         assert_eq!(negotiate_host_api(1, 8), None);
