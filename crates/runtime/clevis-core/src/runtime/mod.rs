@@ -97,6 +97,19 @@ impl GenerationPool {
     }
 }
 
+enum GenerationExecution {
+    Local {
+        pool: GenerationPool,
+        library: Mutex<Option<Arc<SharedLibrary>>>,
+    },
+    Remote {
+        client: clevis_bridge_protocol::BridgeClient,
+        plugin_id: String,
+        generation_id: u64,
+        group: String,
+    },
+}
+
 pub struct Generation {
     pub id: u64,
     pub plugin_id: String,
@@ -120,8 +133,7 @@ pub struct Generation {
     state: AtomicU8,
     active_calls: AtomicUsize,
     close_notified: AtomicBool,
-    pool: GenerationPool,
-    library: Mutex<Option<Arc<SharedLibrary>>>,
+    execution: GenerationExecution,
 }
 
 pub(super) enum CloseNotification {
@@ -169,11 +181,69 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Preparing as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
-            pool: GenerationPool {
-                idle: Mutex::new(instances),
-                available: Condvar::new(),
+            execution: GenerationExecution::Local {
+                pool: GenerationPool {
+                    idle: Mutex::new(instances),
+                    available: Condvar::new(),
+                },
+                library: Mutex::new(Some(library)),
             },
-            library: Mutex::new(Some(library)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_remote(
+        id: u64,
+        spec: &PluginSpec,
+        artifact_path: PathBuf,
+        artifact_hash: String,
+        config: Vec<u8>,
+        backend: BackendKind,
+        capabilities: u64,
+        capability_token: CapabilityToken,
+        client: clevis_bridge_protocol::BridgeClient,
+        group: String,
+    ) -> Self {
+        Self {
+            id,
+            plugin_id: spec.id.clone(),
+            version: spec.version.clone(),
+            artifact_path,
+            artifact_hash,
+            interface_hash: spec.interface_hash,
+            state_schema: spec.state_schema,
+            priority: spec.priority,
+            declared_mount: spec.declared_mount.clone(),
+            system: spec.system,
+            backend,
+            capabilities,
+            capability_token,
+            logical_services: normalized_logical_services(spec),
+            imports: spec.imports.clone(),
+            interfaces: RwLock::new(spec.interfaces.clone()),
+            config,
+            services: RwLock::new(spec.services.clone()),
+            mount: RwLock::new(spec.mount.clone()),
+            state: AtomicU8::new(GenerationState::Preparing as u8),
+            active_calls: AtomicUsize::new(0),
+            close_notified: AtomicBool::new(false),
+            execution: GenerationExecution::Remote {
+                client,
+                plugin_id: spec.id.clone(),
+                generation_id: id,
+                group,
+            },
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.execution, GenerationExecution::Remote { .. })
+    }
+
+    pub fn remote_group(&self) -> Option<String> {
+        match &self.execution {
+            GenerationExecution::Remote { group, .. } => Some(group.clone()),
+            GenerationExecution::Local { .. } => None,
         }
     }
 
@@ -227,7 +297,13 @@ impl Generation {
         &self,
         call: impl FnOnce(&mut PluginInstance) -> Result<R, CoreError>,
     ) -> Result<R, CoreError> {
-        let mut lease = self.pool.checkout()?;
+        let GenerationExecution::Local { pool, .. } = &self.execution else {
+            return Err(CoreError::Plugin(format!(
+                "plugin {} is executed in a worker, not locally",
+                self.plugin_id
+            )));
+        };
+        let mut lease = pool.checkout()?;
         let instance = lease
             .instance
             .as_mut()
@@ -235,12 +311,46 @@ impl Generation {
         call(instance)
     }
 
+    fn current_remote_caller() -> String {
+        crate::host_api::current_invocation_caller().unwrap_or_else(|| "host".to_string())
+    }
+
     fn invoke(&self, request: RpcRequest) -> Result<RpcResponse, CoreError> {
-        self.with_instance(|instance| instance.invoke(request))
+        match &self.execution {
+            GenerationExecution::Local { .. } => {
+                self.with_instance(|instance| instance.invoke(request))
+            }
+            GenerationExecution::Remote {
+                client,
+                plugin_id,
+                generation_id,
+                ..
+            } => {
+                let caller = Self::current_remote_caller();
+                client
+                    .invoke(plugin_id, *generation_id, &caller, request)
+                    .map_err(|error| bridge_to_core_error(error, plugin_id))
+            }
+        }
     }
 
     fn stream(&self, request: RpcRequest) -> Result<Vec<Vec<u8>>, CoreError> {
-        self.with_instance(|instance| instance.stream(request))
+        match &self.execution {
+            GenerationExecution::Local { .. } => {
+                self.with_instance(|instance| instance.stream(request))
+            }
+            GenerationExecution::Remote {
+                client,
+                plugin_id,
+                generation_id,
+                ..
+            } => {
+                let caller = Self::current_remote_caller();
+                client
+                    .stream(plugin_id, *generation_id, &caller, request)
+                    .map_err(|error| bridge_to_core_error(error, plugin_id))
+            }
+        }
     }
 
     fn migrate_state(
@@ -249,30 +359,51 @@ impl Generation {
         to_schema: u32,
         snapshot: &[u8],
     ) -> Result<Vec<u8>, CoreError> {
-        self.with_instance(|instance| instance.migrate_state(from_schema, to_schema, snapshot))
+        match &self.execution {
+            GenerationExecution::Local { .. } => self
+                .with_instance(|instance| instance.migrate_state(from_schema, to_schema, snapshot)),
+            GenerationExecution::Remote {
+                client,
+                plugin_id,
+                generation_id,
+                ..
+            } => client
+                .migrate_state(plugin_id, *generation_id, from_schema, to_schema, snapshot)
+                .map_err(|error| bridge_to_core_error(error, plugin_id)),
+        }
     }
 
     fn health(&self) -> Result<(), CoreError> {
-        let mut idle = self
-            .pool
-            .idle
-            .lock()
-            .map_err(|_| CoreError::Poisoned("generation instance pool poisoned".into()))?;
-        let mut result = Ok(());
-        for instance in idle.iter_mut() {
-            if result.is_ok() {
-                if let Err(error) = instance.health() {
-                    result = Err(error);
+        match &self.execution {
+            GenerationExecution::Local { pool, .. } => {
+                let mut idle = pool
+                    .idle
+                    .lock()
+                    .map_err(|_| CoreError::Poisoned("generation instance pool poisoned".into()))?;
+                let mut result = Ok(());
+                for instance in idle.iter_mut() {
+                    if result.is_ok() {
+                        if let Err(error) = instance.health() {
+                            result = Err(error);
+                        }
+                    }
                 }
+                result
             }
+            GenerationExecution::Remote {
+                client,
+                plugin_id,
+                generation_id,
+                ..
+            } => client
+                .health(plugin_id, *generation_id)
+                .map_err(|error| bridge_to_core_error(error, plugin_id)),
         }
-        result
     }
 
     /// Sends the manifest `close` lifecycle signal to every pooled instance
-    /// and waits up to `timeout` for the plugin-defined handler to finish.
-    /// The instances are moved into the worker thread so a hung handler never
-    /// blocks the runtime and is never force-destroyed by `close_all`.
+    /// (local) or to the worker-hosted plugin generation (remote), and waits
+    /// up to `timeout` for the plugin-defined handler to finish.
     pub(super) fn notify_close(&self, reason: &str, timeout: Duration) -> CloseNotification {
         let service = format!("/common/close/{}", self.plugin_id);
         let declared = self
@@ -289,111 +420,157 @@ impl Generation {
         {
             return CloseNotification::AlreadyNotified;
         }
-        let instances: Vec<PluginInstance> = {
-            let mut idle = match self.pool.idle.lock() {
-                Ok(guard) => guard,
-                Err(_) => return CloseNotification::Failed("instance pool poisoned".into()),
-            };
-            idle.drain(..).collect()
-        };
-        if instances.is_empty() {
-            return CloseNotification::Completed;
-        }
         let payload = serde_json::to_vec(&serde_json::json!({
             "plugin_id": self.plugin_id,
             "reason": reason,
             "timeout_ms": timeout.as_millis() as u64,
         }))
         .unwrap_or_default();
-        let service_path = service;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawn = std::thread::Builder::new()
-            .name(format!("clevis-close-{}", self.plugin_id))
-            .spawn(move || {
-                let _caller_scope = crate::host_api::enter_invocation_caller("host");
-                let mut first_error: Option<String> = None;
-                for mut instance in instances {
-                    let request = RpcRequest {
-                        version: RPC_VERSION,
-                        id: 1,
-                        service: service_path.clone(),
-                        method: "close".into(),
-                        payload: payload.clone(),
-                    };
-                    match instance.invoke(request) {
-                        Ok(response) if response.ok => {}
-                        Ok(response) => {
-                            if first_error.is_none() {
-                                first_error = Some(
-                                    response
-                                        .error
-                                        .map(|error| error.to_string())
-                                        .unwrap_or_else(|| {
-                                            "close handler returned an error".into()
-                                        }),
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            if first_error.is_none() {
-                                first_error = Some(error.to_string());
-                            }
-                        }
-                    }
-                    drop(instance);
+        match &self.execution {
+            GenerationExecution::Remote {
+                client,
+                plugin_id,
+                generation_id,
+                ..
+            } => {
+                let client = client.clone();
+                let plugin_id = plugin_id.clone();
+                let generation_id = *generation_id;
+                let reason = reason.to_string();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let spawn = std::thread::Builder::new()
+                    .name(format!("clevis-close-{}", self.plugin_id))
+                    .spawn(move || {
+                        let result = client
+                            .close(&plugin_id, generation_id, &reason, payload)
+                            .map_err(|error| error.to_string());
+                        let _ = tx.send(result);
+                    });
+                if let Err(error) = spawn {
+                    return CloseNotification::Failed(format!("spawn close worker: {error}"));
                 }
-                let _ = tx.send(first_error);
-            });
-        if let Err(error) = spawn {
-            return CloseNotification::Failed(format!("spawn close worker: {error}"));
-        }
-        match rx.recv_timeout(timeout) {
-            Ok(None) => CloseNotification::Completed,
-            Ok(Some(error)) => CloseNotification::Failed(error),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => CloseNotification::TimedOut,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                CloseNotification::Failed("close worker disconnected".into())
+                match rx.recv_timeout(timeout) {
+                    Ok(Ok(())) => CloseNotification::Completed,
+                    Ok(Err(error)) => CloseNotification::Failed(error),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => CloseNotification::TimedOut,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        CloseNotification::Failed("close worker disconnected".into())
+                    }
+                }
+            }
+            GenerationExecution::Local { pool, .. } => {
+                let instances: Vec<PluginInstance> = {
+                    let mut idle = match pool.idle.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return CloseNotification::Failed("instance pool poisoned".into())
+                        }
+                    };
+                    idle.drain(..).collect()
+                };
+                if instances.is_empty() {
+                    return CloseNotification::Completed;
+                }
+                let service_path = service;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let spawn = std::thread::Builder::new()
+                    .name(format!("clevis-close-{}", self.plugin_id))
+                    .spawn(move || {
+                        let _caller_scope = crate::host_api::enter_invocation_caller("host");
+                        let mut first_error: Option<String> = None;
+                        for mut instance in instances {
+                            let request = RpcRequest {
+                                version: RPC_VERSION,
+                                id: 1,
+                                service: service_path.clone(),
+                                method: "close".into(),
+                                payload: payload.clone(),
+                            };
+                            match instance.invoke(request) {
+                                Ok(response) if response.ok => {}
+                                Ok(response) => {
+                                    if first_error.is_none() {
+                                        first_error = Some(
+                                            response
+                                                .error
+                                                .map(|error| error.to_string())
+                                                .unwrap_or_else(|| {
+                                                    "close handler returned an error".into()
+                                                }),
+                                        );
+                                    }
+                                }
+                                Err(error) => {
+                                    if first_error.is_none() {
+                                        first_error = Some(error.to_string());
+                                    }
+                                }
+                            }
+                            drop(instance);
+                        }
+                        let _ = tx.send(first_error);
+                    });
+                if let Err(error) = spawn {
+                    return CloseNotification::Failed(format!("spawn close worker: {error}"));
+                }
+                match rx.recv_timeout(timeout) {
+                    Ok(None) => CloseNotification::Completed,
+                    Ok(Some(error)) => CloseNotification::Failed(error),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => CloseNotification::TimedOut,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        CloseNotification::Failed("close worker disconnected".into())
+                    }
+                }
             }
         }
     }
 
     fn close_all(&self) -> Result<(), CoreError> {
-        let instances: Vec<PluginInstance> = {
-            let mut idle = self
-                .pool
-                .idle
-                .lock()
-                .map_err(|_| CoreError::Poisoned("generation instance pool poisoned".into()))?;
-            idle.drain(..).collect()
-        };
-        let mut first_error = None;
-        for mut instance in instances {
-            if let Err(error) = instance.close() {
-                if first_error.is_none() {
-                    first_error = Some(error);
+        match &self.execution {
+            GenerationExecution::Remote {
+                client,
+                plugin_id,
+                generation_id,
+                ..
+            } => client
+                .remove_remote(plugin_id, *generation_id)
+                .map_err(|error| bridge_to_core_error(error, plugin_id)),
+            GenerationExecution::Local { pool, library } => {
+                let instances: Vec<PluginInstance> = {
+                    let mut idle = pool.idle.lock().map_err(|_| {
+                        CoreError::Poisoned("generation instance pool poisoned".into())
+                    })?;
+                    idle.drain(..).collect()
+                };
+                let mut first_error = None;
+                for mut instance in instances {
+                    if let Err(error) = instance.close() {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
                 }
+                if let Some(error) = first_error {
+                    return Err(error);
+                }
+                let shared = {
+                    let mut library = library.lock().map_err(|_| {
+                        CoreError::Poisoned("generation library lock poisoned".into())
+                    })?;
+                    library.take()
+                };
+                if let Some(shared) = shared {
+                    match Arc::try_unwrap(shared) {
+                        Ok(library) => library.close()?,
+                        Err(shared) => {
+                            drop(shared);
+                            return Err(CoreError::Load("shared library still referenced".into()));
+                        }
+                    }
+                }
+                Ok(())
             }
         }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        let shared = {
-            let mut library = self
-                .library
-                .lock()
-                .map_err(|_| CoreError::Poisoned("generation library lock poisoned".into()))?;
-            library.take()
-        };
-        if let Some(shared) = shared {
-            match Arc::try_unwrap(shared) {
-                Ok(library) => library.close()?,
-                Err(shared) => {
-                    drop(shared);
-                    return Err(CoreError::Load("shared library still referenced".into()));
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -432,11 +609,13 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Accepting as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
-            pool: GenerationPool {
-                idle: Mutex::new(Vec::new()),
-                available: Condvar::new(),
+            execution: GenerationExecution::Local {
+                pool: GenerationPool {
+                    idle: Mutex::new(Vec::new()),
+                    available: Condvar::new(),
+                },
+                library: Mutex::new(None),
             },
-            library: Mutex::new(None),
         }
     }
 }
@@ -484,6 +663,37 @@ struct StreamEntry {
     cancelled: bool,
 }
 
+pub(crate) fn bridge_to_core_error(error: clevis_rpc::RpcError, plugin_id: &str) -> CoreError {
+    match error.code.as_str() {
+        "NOT_FOUND" => CoreError::NotFound(format!("{plugin_id}: {}", error.message)),
+        "GENERATION_RETIRED" => {
+            CoreError::GenerationRetired(format!("{plugin_id}: {}", error.message))
+        }
+        "PERMISSION_DENIED" | "POLICY_DENIED" => {
+            CoreError::Policy(format!("{plugin_id}: {}", error.message))
+        }
+        "TIMEOUT" => CoreError::Timeout(format!("{plugin_id}: {}", error.message)),
+        "CANCELLED" => CoreError::Cancelled(format!("{plugin_id}: {}", error.message)),
+        _ => CoreError::Plugin(format!("bridge {}: {}", error.code, error.message)),
+    }
+}
+
+struct PendingRemoteGuard<'a> {
+    runtime: &'a Runtime,
+    plugin_id: String,
+    generation_id: u64,
+}
+
+impl Drop for PendingRemoteGuard<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .pending_remote
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(self.plugin_id.clone(), self.generation_id));
+    }
+}
+
 pub struct Runtime {
     current: ArcSwap<RegistrySnapshot>,
     permissions: ArcSwap<PermissionStore>,
@@ -505,6 +715,8 @@ pub struct Runtime {
     streams: Mutex<HashMap<u64, StreamEntry>>,
     next_stream: AtomicU64,
     capability_authority: CapabilityAuthority,
+    bridge_client: RwLock<Option<clevis_bridge_protocol::BridgeClient>>,
+    pending_remote: Mutex<HashSet<(String, u64)>>,
 }
 
 mod events;

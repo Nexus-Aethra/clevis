@@ -821,6 +821,30 @@ name = "clevis-abi"
 version = "0.1.0"
 
 [[package]]
+name = "clevis-bridge-plugin"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "clevis-abi",
+ "clevis-bridge-protocol",
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "clevis-bridge-protocol"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "clevis-abi",
+ "clevis-manifest",
+ "clevis-rpc",
+ "serde",
+]
+
+[[package]]
 name = "clevis-build"
 version = "0.1.0"
 dependencies = [
@@ -907,6 +931,7 @@ dependencies = [
  "arc-swap",
  "bincode",
  "clevis-abi",
+ "clevis-bridge-protocol",
  "clevis-manifest",
  "clevis-rpc",
  "clevis-trust",
@@ -921,6 +946,7 @@ dependencies = [
 name = "clevis-host"
 version = "0.1.0"
 dependencies = [
+ "clevis-bridge-protocol",
  "clevis-core",
  "clevis-manifest",
  "clevis-package",
@@ -964,6 +990,15 @@ dependencies = [
 name = "clevis-plugin-b"
 version = "0.1.0"
 dependencies = [
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+]
+
+[[package]]
+name = "clevis-plugin-bridge-probe"
+version = "0.1.0"
+dependencies = [
+ "clevis-abi",
  "clevis-plugin-sdk",
  "clevis-rpc",
 ]
@@ -1088,6 +1123,20 @@ dependencies = [
  "clevis-plugin-sdk",
  "clevis-rpc",
  "clevis-ui-gpui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "clevis-worker"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "clevis-abi",
+ "clevis-bridge-protocol",
+ "clevis-rpc",
+ "clevis-trust",
+ "libloading",
  "serde",
  "serde_json",
 ]

@@ -6,10 +6,13 @@ pub const ABI_VERSION: u32 = 6;
 /// Host API capability version negotiated through PluginDescriptor::api_min/api_max.
 ///
 /// v9 appends `interfaces_list`, `gateway_invoke` and `gateway_audit` at the end
-/// of `HostApi` for the host-controlled `/common/clevis-gateway` plugin. Because
-/// the layout grows, plugins must be rebuilt with an `api_max` of at least 9;
-/// older plugins (`api_max = 8`) are rejected by the loader as incompatible.
-pub const HOST_API_VERSION: u32 = 9;
+/// of `HostApi` for the host-controlled `/common/clevis-gateway` plugin.
+/// v10 appends `bridge_call` for the host-controlled `/system/plugin-bridge`
+/// system plugin, which proxies HostApi operations on behalf of worker-hosted
+/// plugins. Because the layout grows, plugins must be rebuilt with an
+/// `api_max` of at least 10; older plugins are rejected by the loader as
+/// incompatible.
+pub const HOST_API_VERSION: u32 = 10;
 pub const PLUGIN_ENTRY_SYMBOL: &[u8] = b"clevis_plugin_entry\0";
 pub const PLUGIN_DESCRIPTOR_SYMBOL: &[u8] = b"clevis_plugin_descriptor\0";
 
@@ -252,6 +255,18 @@ pub struct HostApi {
     /// Appends a gateway audit event. Request is bincode `GatewayAuditRequest`;
     /// the response payload is empty. HostApi v9.
     pub gateway_audit: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        request_ptr: *const u8,
+        request_len: usize,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Executes a bridge host operation on behalf of a worker-hosted plugin.
+    /// Request and response are bincode `BridgeHostCall` / raw payload owned by
+    /// `clevis-bridge-protocol`; only the host-controlled plugin-bridge system
+    /// plugin may call this. HostApi v10.
+    pub bridge_call: unsafe extern "C" fn(
         host_ctx: *mut c_void,
         request_ptr: *const u8,
         request_len: usize,

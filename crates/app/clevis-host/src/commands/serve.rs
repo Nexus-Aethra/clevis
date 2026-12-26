@@ -3,6 +3,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use clevis_core::rpc_error_from_core;
 use clevis_rpc::{
@@ -17,6 +19,12 @@ use crate::control;
 use crate::system::HostSystem;
 
 const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
+
+static HOST_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_host_shutdown(_signal: libc::c_int) {
+    HOST_SHUTDOWN.store(true, Ordering::SeqCst);
+}
 
 pub fn serve(args: &[String]) -> Result<(), String> {
     let (config, leftover) = HostConfig::resolve(args)?;
@@ -50,18 +58,44 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     println!("control token file: {}", token_file.display());
     println!("loaded services: {}", system.runtime.services().join(", "));
 
-    for stream in listener.incoming() {
-        let mut stream = match stream {
-            Ok(stream) => stream,
-            Err(error) => {
-                eprintln!("accept control connection failed: {error}");
-                continue;
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            request_host_shutdown as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            request_host_shutdown as *const () as libc::sighandler_t,
+        );
+    }
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("set control listener nonblocking: {e}"))?;
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                if let Err(error) = handle_connection(&mut system, &mut stream, &token) {
+                    eprintln!("control connection error: {error}");
+                }
             }
-        };
-        if let Err(error) = handle_connection(&mut system, &mut stream, &token) {
-            eprintln!("control connection error: {error}");
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if HOST_SHUTDOWN.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                if HOST_SHUTDOWN.load(Ordering::SeqCst) {
+                    break;
+                }
+                eprintln!("accept control connection failed: {error}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
+    system.shutdown_for_signal();
+    let _ = std::fs::remove_file(&socket);
     Ok(())
 }
 

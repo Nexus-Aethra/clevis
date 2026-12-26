@@ -22,7 +22,7 @@ pub(crate) fn enter_invocation_caller(caller_id: &str) -> InvocationCallerGuard 
     InvocationCallerGuard
 }
 
-pub(super) fn current_invocation_caller() -> Option<String> {
+pub(crate) fn current_invocation_caller() -> Option<String> {
     INVOCATION_CALLERS.with(|callers| callers.borrow().last().cloned())
 }
 

@@ -10,6 +10,8 @@ pub struct HostConfig {
     pub data_dir: PathBuf,
     pub autostart_dir: PathBuf,
     pub control_socket: PathBuf,
+    pub bridge_socket: PathBuf,
+    pub bridge_worker: Option<PathBuf>,
     pub db_shards: usize,
     pub trust_policy: TrustMode,
     pub trusted_keys: Option<PathBuf>,
@@ -28,6 +30,8 @@ impl HostConfig {
         let mut data_dir_flag: Option<PathBuf> = None;
         let mut autostart_dir_flag: Option<PathBuf> = None;
         let mut control_socket_flag: Option<PathBuf> = None;
+        let mut bridge_socket_flag: Option<PathBuf> = None;
+        let mut bridge_worker_flag: Option<PathBuf> = None;
         let mut db_shards_flag: Option<usize> = None;
         let mut trust_policy_flag: Option<String> = None;
         let mut trusted_keys_flag: Option<PathBuf> = None;
@@ -67,6 +71,18 @@ impl HostConfig {
                     index += 1;
                     control_socket_flag = Some(PathBuf::from(
                         args.get(index).ok_or("--control-socket requires a path")?,
+                    ));
+                }
+                "--bridge-socket" => {
+                    index += 1;
+                    bridge_socket_flag = Some(PathBuf::from(
+                        args.get(index).ok_or("--bridge-socket requires a path")?,
+                    ));
+                }
+                "--bridge-worker" => {
+                    index += 1;
+                    bridge_worker_flag = Some(PathBuf::from(
+                        args.get(index).ok_or("--bridge-worker requires a path")?,
                     ));
                 }
                 "--db-shards" => {
@@ -186,6 +202,30 @@ impl HostConfig {
             base_dir.join(".clevis-control.sock")
         };
 
+        let bridge_socket = if let Some(path) = bridge_socket_flag {
+            path
+        } else if let Some(value) = file_values.get("bridge_socket") {
+            resolve_config_value(value, &base_dir, "bridge_socket")?
+        } else if let Some(value) = env::var("CLEVIS_BRIDGE_SOCKET")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            PathBuf::from(value)
+        } else {
+            data_dir.join("plugin-bridge.sock")
+        };
+
+        let bridge_worker = if let Some(path) = bridge_worker_flag {
+            Some(path)
+        } else if let Some(value) = file_values.get("bridge_worker") {
+            Some(resolve_config_value(value, &base_dir, "bridge_worker")?)
+        } else {
+            env::var("CLEVIS_WORKER")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+
         let db_shards = if let Some(shards) = db_shards_flag {
             shards
         } else if let Some(value) = file_values.get("db_shards") {
@@ -272,6 +312,8 @@ impl HostConfig {
                 data_dir,
                 autostart_dir,
                 control_socket,
+                bridge_socket,
+                bridge_worker,
                 db_shards,
                 trust_policy,
                 trusted_keys,
@@ -307,6 +349,14 @@ impl HostConfig {
             Some(value) => resolve_config_value(value, &base_dir, "control_socket")?,
             None => base_dir.join(".clevis-control.sock"),
         };
+        let bridge_socket = match values.get("bridge_socket") {
+            Some(value) => resolve_config_value(value, &base_dir, "bridge_socket")?,
+            None => data_dir.join("plugin-bridge.sock"),
+        };
+        let bridge_worker = match values.get("bridge_worker") {
+            Some(value) => Some(resolve_config_value(value, &base_dir, "bridge_worker")?),
+            None => None,
+        };
         let db_shards = match values.get("db_shards") {
             Some(value) => {
                 let (raw, _) = expand_value(value, "db_shards")?;
@@ -318,10 +368,12 @@ impl HostConfig {
             || data_dir != self.data_dir
             || autostart_dir != self.autostart_dir
             || control_socket != self.control_socket
+            || bridge_socket != self.bridge_socket
+            || bridge_worker != self.bridge_worker
             || db_shards != self.db_shards
         {
             return Err(
-                "plugin_dir, data_dir, autostart_dir, control_socket and db_shards are immutable at runtime"
+                "plugin_dir, data_dir, autostart_dir, control_socket, bridge_socket, bridge_worker and db_shards are immutable at runtime"
                     .into(),
             );
         }
@@ -388,6 +440,8 @@ fn parse_config_text(text: &str) -> Result<HashMap<String, String>, String> {
                 | "data_dir"
                 | "autostart_dir"
                 | "control_socket"
+                | "bridge_socket"
+                | "bridge_worker"
                 | "db_shards"
                 | "trust_policy"
                 | "trusted_keys"

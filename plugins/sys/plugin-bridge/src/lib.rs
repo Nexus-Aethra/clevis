@@ -1,0 +1,1483 @@
+//! System plugin that owns worker groups for out-of-process plugin execution.
+//!
+//! The plugin listens on a Unix socket shared by two kinds of peers:
+//! - the host `BridgeClient` (control, policy, health, proxied RPC calls),
+//! - `clevis-worker` processes (load/invoke/stream commands and HostApi
+//!   callbacks tunneled back through the host `bridge_call` ABI).
+//!
+//! Policies and their epoch are persisted through `HostContext::state_*`; no
+//! extra NexusDB tables are created.
+
+#[rustfmt::skip]
+#[path = "generated/rpc/mod.rs"]
+mod rpc;
+
+use clevis_abi::{HostApi, CAP_SYNC};
+use clevis_bridge_protocol::{
+    read_frame, write_frame, BridgeHostCall, BridgeHostResult, BridgeStatus, ClientMessage,
+    ExecutionPolicy, ExecutionTarget, GroupInfo, HostRequest, RemotePluginSpec, RemoteReady,
+    ServerMessage, WorkerCommand, WorkerLoadReady, BRIDGE_CONTROL_SERVICE, BRIDGE_PROTOCOL_VERSION,
+};
+use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
+use clevis_rpc::{decode_response, RpcError, RpcRequest, RPC_VERSION};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::c_void;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const POLICY_STATE_KEY: &str = "policy";
+const EPOCH_STATE_KEY: &str = "epoch";
+
+#[derive(Debug, Default, Deserialize)]
+struct Config {
+    #[serde(default, alias = "socket_path")]
+    socket: Option<String>,
+    #[serde(default, alias = "worker_path")]
+    worker: Option<String>,
+    #[serde(default = "default_restart_delay_ms")]
+    restart_delay_ms: u64,
+    #[serde(default = "default_ready_timeout_ms")]
+    ready_timeout_ms: u64,
+}
+
+fn default_restart_delay_ms() -> u64 {
+    100
+}
+
+fn default_ready_timeout_ms() -> u64 {
+    5_000
+}
+
+#[derive(Clone)]
+struct SharedHost {
+    api: HostApi,
+    ctx: *mut c_void,
+}
+
+unsafe impl Send for SharedHost {}
+unsafe impl Sync for SharedHost {}
+
+impl SharedHost {
+    fn host(&self) -> HostContext {
+        HostContext::new(self.api, self.ctx)
+    }
+
+    fn bridge_call(&self, call: BridgeHostCall) -> BridgeHostResult {
+        let bytes = match bincode::serialize(&call) {
+            Ok(bytes) => bytes,
+            Err(error) => return BridgeHostResult::error(format!("encode host call: {error}")),
+        };
+        match self.host().bridge_call(&bytes) {
+            Ok(payload) => {
+                bincode::deserialize::<BridgeHostResult>(&payload).unwrap_or_else(|error| {
+                    BridgeHostResult::error(format!("decode bridge host result: {error}"))
+                })
+            }
+            Err(error) => BridgeHostResult::error(format!("bridge host call failed: {error}")),
+        }
+    }
+}
+
+type PendingReplies = Mutex<HashMap<u64, Sender<Result<Vec<u8>, RpcError>>>>;
+
+struct WorkerHandle {
+    conn_id: u64,
+    pid: u32,
+    writer: Mutex<UnixStream>,
+    pending: PendingReplies,
+    next_id: AtomicU64,
+    alive: AtomicBool,
+}
+
+impl WorkerHandle {
+    fn new(conn_id: u64, pid: u32, writer: UnixStream) -> Self {
+        Self {
+            conn_id,
+            pid,
+            writer: Mutex::new(writer),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            alive: AtomicBool::new(true),
+        }
+    }
+
+    fn call(&self, command: WorkerCommand) -> Result<Vec<u8>, RpcError> {
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(worker_unavailable("worker connection closed"));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending
+            .lock()
+            .map_err(|_| RpcError::new("BRIDGE_STATE", "worker pending lock poisoned"))?
+            .insert(id, tx);
+        let write_result = {
+            let mut writer = self
+                .writer
+                .lock()
+                .map_err(|_| RpcError::new("BRIDGE_STATE", "worker writer lock poisoned"))?;
+            write_frame(&mut *writer, &ServerMessage::WorkerCommand { id, command })
+        };
+        if let Err(error) = write_result {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            self.fail_pending("worker command write failed");
+            return Err(worker_unavailable(format!("write worker command: {error}")));
+        }
+        match rx.recv() {
+            Ok(result) => result,
+            Err(_) => Err(worker_unavailable("worker disconnected")),
+        }
+    }
+
+    fn complete(&self, id: u64, result: Result<Vec<u8>, RpcError>) {
+        if let Some(tx) = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id)
+        {
+            let _ = tx.send(result);
+        }
+    }
+
+    fn fail_pending(&self, message: &str) {
+        self.alive.store(false, Ordering::Release);
+        let drained: Vec<Sender<Result<Vec<u8>, RpcError>>> = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, tx)| tx)
+            .collect();
+        for tx in drained {
+            let _ = tx.send(Err(worker_unavailable(message)));
+        }
+    }
+
+    fn send_server(&self, message: ServerMessage) -> Result<(), String> {
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| "worker writer lock poisoned".to_string())?;
+        write_frame(&mut *writer, &message).map_err(|error| error.to_string())
+    }
+}
+
+fn worker_unavailable(message: impl AsRef<str>) -> RpcError {
+    RpcError::new("WORKER_UNAVAILABLE", message.as_ref().to_string())
+}
+
+struct Group {
+    id: String,
+    inner: Mutex<GroupInner>,
+    cond: Condvar,
+    restart_lock: Mutex<()>,
+    socket_path: PathBuf,
+    worker_path: PathBuf,
+    restart_delay: Duration,
+    ready_timeout: Duration,
+}
+
+struct GroupInner {
+    status: String,
+    worker: Option<Arc<WorkerHandle>>,
+    child: Option<Child>,
+    desired: HashMap<String, RemotePluginSpec>,
+    restarts: u64,
+    worker_generation: u64,
+    requests: u64,
+    failures: u64,
+    last_error: Option<String>,
+    started_at_ms: u64,
+    manual_stop: bool,
+    shutting_down: bool,
+}
+
+impl Group {
+    fn new(
+        id: String,
+        socket_path: PathBuf,
+        worker_path: PathBuf,
+        restart_delay: Duration,
+        ready_timeout: Duration,
+    ) -> Self {
+        Self {
+            id,
+            inner: Mutex::new(GroupInner {
+                status: "stopped".into(),
+                worker: None,
+                child: None,
+                desired: HashMap::new(),
+                restarts: 0,
+                worker_generation: 0,
+                requests: 0,
+                failures: 0,
+                last_error: None,
+                started_at_ms: 0,
+                manual_stop: false,
+                shutting_down: false,
+            }),
+            cond: Condvar::new(),
+            restart_lock: Mutex::new(()),
+            socket_path,
+            worker_path,
+            restart_delay,
+            ready_timeout,
+        }
+    }
+
+    fn info(&self) -> GroupInfo {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut plugins: Vec<String> = inner.desired.keys().cloned().collect();
+        plugins.sort();
+        GroupInfo {
+            group_id: self.id.clone(),
+            state: inner.status.clone(),
+            pid: inner.worker.as_ref().map(|worker| worker.pid),
+            worker_generation: inner.worker_generation,
+            restarts: inner.restarts,
+            plugins,
+            requests: inner.requests,
+            failures: inner.failures,
+            last_error: inner.last_error.clone(),
+            started_at_ms: inner.started_at_ms,
+        }
+    }
+
+    fn desired(&self, plugin_id: &str, generation_id: u64) -> Result<RemotePluginSpec, RpcError> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(spec) = inner.desired.get(plugin_id) else {
+            return Err(RpcError::new(
+                "NOT_FOUND",
+                format!("remote plugin {plugin_id} is not registered"),
+            ));
+        };
+        if spec.generation_id != generation_id {
+            return Err(RpcError::new(
+                "GENERATION_RETIRED",
+                format!(
+                    "remote plugin {plugin_id} generation {} does not match requested {generation_id}",
+                    spec.generation_id
+                ),
+            ));
+        }
+        Ok(spec.clone())
+    }
+
+    fn insert_desired(&self, spec: RemotePluginSpec) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.manual_stop = false;
+        inner.desired.insert(spec.plugin_id.clone(), spec);
+    }
+
+    fn remove_desired(&self, plugin_id: &str, generation_id: u64) -> Option<RemotePluginSpec> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let matches = inner
+            .desired
+            .get(plugin_id)
+            .map(|spec| spec.generation_id == generation_id)
+            .unwrap_or(false);
+        if matches {
+            inner.desired.remove(plugin_id)
+        } else {
+            None
+        }
+    }
+
+    fn record_success(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.requests = inner.requests.saturating_add(1);
+        inner.last_error = None;
+    }
+
+    fn record_failure(&self, message: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.requests = inner.requests.saturating_add(1);
+        inner.failures = inner.failures.saturating_add(1);
+        inner.last_error = Some(message.to_string());
+    }
+
+    fn set_error(&self, message: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.last_error = Some(message.to_string());
+    }
+
+    fn is_manual_stop(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .manual_stop
+    }
+
+    fn on_connected(&self, worker: Arc<WorkerHandle>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.worker = Some(worker);
+        inner.status = "running".into();
+        inner.worker_generation = inner.worker_generation.saturating_add(1);
+        if inner.worker_generation > 1 {
+            inner.restarts = inner.restarts.saturating_add(1);
+        }
+        inner.started_at_ms = now_ms();
+        inner.last_error = None;
+        inner.manual_stop = false;
+        self.cond.notify_all();
+    }
+
+    fn ensure_running(
+        self: &Arc<Self>,
+        state: &Arc<PluginState>,
+    ) -> Result<Arc<WorkerHandle>, RpcError> {
+        {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.status == "running" {
+                if let Some(worker) = &inner.worker {
+                    if worker.alive.load(Ordering::Acquire) {
+                        return Ok(worker.clone());
+                    }
+                }
+            }
+            if inner.manual_stop {
+                return Err(RpcError::new(
+                    "GROUP_STOPPED",
+                    format!("group {} is stopped", self.id),
+                ));
+            }
+            if inner.shutting_down || state.shutdown.load(Ordering::Acquire) {
+                return Err(worker_unavailable("bridge is shutting down"));
+            }
+        }
+        let _restart_guard = self
+            .restart_lock
+            .lock()
+            .map_err(|_| RpcError::new("BRIDGE_STATE", "group restart lock poisoned"))?;
+        {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.status == "running" {
+                if let Some(worker) = &inner.worker {
+                    if worker.alive.load(Ordering::Acquire) {
+                        return Ok(worker.clone());
+                    }
+                }
+            }
+            if inner.manual_stop {
+                return Err(RpcError::new(
+                    "GROUP_STOPPED",
+                    format!("group {} is stopped", self.id),
+                ));
+            }
+            if inner.shutting_down || state.shutdown.load(Ordering::Acquire) {
+                return Err(worker_unavailable("bridge is shutting down"));
+            }
+        }
+        let child = Command::new(&self.worker_path)
+            .arg("--socket")
+            .arg(&self.socket_path)
+            .arg("--group")
+            .arg(&self.id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let child = match child {
+            Ok(child) => child,
+            Err(error) => {
+                let message = format!(
+                    "spawn worker {} for group {}: {error}",
+                    self.worker_path.display(),
+                    self.id
+                );
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.status = "failed".into();
+                inner.last_error = Some(message.clone());
+                self.cond.notify_all();
+                return Err(worker_unavailable(&message));
+            }
+        };
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut old) = inner.child.take() {
+                let _ = old.kill();
+                let _ = old.wait();
+            }
+            inner.child = Some(child);
+            inner.worker = None;
+            inner.status = "starting".into();
+            inner.last_error = None;
+            self.cond.notify_all();
+        }
+        let deadline = Instant::now() + self.ready_timeout;
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(worker) = &inner.worker {
+                if worker.alive.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            if inner.manual_stop || inner.shutting_down || state.shutdown.load(Ordering::Acquire) {
+                return Err(RpcError::new(
+                    "GROUP_STOPPED",
+                    format!("group {} stopped while starting", self.id),
+                ));
+            }
+            if let Some(child) = inner.child.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    let message = format!(
+                        "worker for group {} exited before connecting: {status}",
+                        self.id
+                    );
+                    inner.status = "failed".into();
+                    inner.last_error = Some(message.clone());
+                    self.cond.notify_all();
+                    return Err(worker_unavailable(&message));
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let message = format!(
+                    "worker for group {} did not connect within {}ms",
+                    self.id,
+                    self.ready_timeout.as_millis()
+                );
+                inner.status = "failed".into();
+                inner.last_error = Some(message.clone());
+                if let Some(mut child) = inner.child.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                self.cond.notify_all();
+                return Err(worker_unavailable(&message));
+            }
+            let (guard, _) = self
+                .cond
+                .wait_timeout(inner, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|e| e.into_inner());
+            inner = guard;
+        }
+        let worker = inner
+            .worker
+            .clone()
+            .ok_or_else(|| worker_unavailable("worker missing after startup"))?;
+        let specs: Vec<RemotePluginSpec> = inner.desired.values().cloned().collect();
+        drop(inner);
+        let mut first_error: Option<String> = None;
+        for spec in specs {
+            let plugin_id = spec.plugin_id.clone();
+            if let Err(error) = worker.call(WorkerCommand::Load { spec }) {
+                let message = format!("reload remote plugin {plugin_id} after restart: {error}");
+                if first_error.is_none() {
+                    first_error = Some(message);
+                }
+            }
+        }
+        if let Some(message) = first_error {
+            self.set_error(&message);
+        }
+        Ok(worker)
+    }
+
+    fn on_worker_gone(self: &Arc<Self>, state: &Arc<PluginState>, conn_id: u64) {
+        let restart;
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let current = inner
+                .worker
+                .as_ref()
+                .map(|worker| worker.conn_id == conn_id)
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            if let Some(worker) = inner.worker.take() {
+                worker.fail_pending("worker disconnected");
+            }
+            if let Some(mut child) = inner.child.take() {
+                let _ = child.wait();
+            }
+            if inner.manual_stop || inner.shutting_down || state.shutdown.load(Ordering::Acquire) {
+                inner.status = "stopped".into();
+                self.cond.notify_all();
+                return;
+            }
+            if inner.desired.is_empty() {
+                inner.status = "stopped".into();
+                self.cond.notify_all();
+                return;
+            }
+            inner.status = "restarting".into();
+            self.cond.notify_all();
+            restart = true;
+        }
+        if restart {
+            let group = self.clone();
+            let state = state.clone();
+            let _ = thread::Builder::new()
+                .name(format!("clevis-bridge-restart-{}", self.id))
+                .spawn(move || {
+                    for _ in 0..8 {
+                        if state.shutdown.load(Ordering::Acquire) || group.is_manual_stop() {
+                            break;
+                        }
+                        thread::sleep(group.restart_delay);
+                        match group.ensure_running(&state) {
+                            Ok(_) => break,
+                            Err(error) => group.set_error(&error.to_string()),
+                        }
+                    }
+                });
+        }
+    }
+
+    fn kill_current(&self, message: &str) -> (Option<Arc<WorkerHandle>>, Option<Child>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = inner.worker.take();
+        let child = inner.child.take();
+        if let Some(worker) = &worker {
+            worker.fail_pending(message);
+        }
+        (worker, child)
+    }
+
+    fn wait_child(child: Option<Child>) {
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn restart(self: &Arc<Self>, state: &Arc<PluginState>) -> Result<GroupInfo, RpcError> {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.manual_stop = false;
+            inner.status = "restarting".into();
+            self.cond.notify_all();
+        }
+        let (_, child) = self.kill_current("group restart requested");
+        Self::wait_child(child);
+        self.ensure_running(state)?;
+        Ok(self.info())
+    }
+
+    fn stop(&self, message: &str) -> GroupInfo {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.manual_stop = true;
+            inner.shutting_down = true;
+            inner.desired.clear();
+            inner.status = "stopped".into();
+            self.cond.notify_all();
+        }
+        let (_, child) = self.kill_current(message);
+        Self::wait_child(child);
+        self.info()
+    }
+}
+
+struct PluginState {
+    socket_path: PathBuf,
+    worker_path: PathBuf,
+    policy: RwLock<ExecutionPolicy>,
+    groups: Mutex<HashMap<String, Arc<Group>>>,
+    plugin_groups: Mutex<HashMap<String, (String, u64)>>,
+    host: SharedHost,
+    shutdown: AtomicBool,
+    next_conn: AtomicU64,
+    restart_delay: Duration,
+    ready_timeout: Duration,
+}
+
+impl PluginState {
+    fn bind_and_start(self: &Arc<Self>) -> Result<(), RpcError> {
+        if let Some(parent) = self.socket_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    RpcError::new(
+                        "BRIDGE_INIT",
+                        format!("create bridge socket dir {}: {error}", parent.display()),
+                    )
+                })?;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        if self.socket_path.exists() {
+            let _ = std::fs::remove_file(&self.socket_path);
+        }
+        let listener = UnixListener::bind(&self.socket_path).map_err(|error| {
+            RpcError::new(
+                "BRIDGE_INIT",
+                format!("bind {}: {error}", self.socket_path.display()),
+            )
+        })?;
+        let _ = std::fs::set_permissions(&self.socket_path, std::fs::Permissions::from_mode(0o600));
+        let state = self.clone();
+        thread::Builder::new()
+            .name("clevis-plugin-bridge-accept".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    if state.shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match stream {
+                        Ok(stream) => {
+                            let state = state.clone();
+                            let _ = thread::Builder::new()
+                                .name("clevis-plugin-bridge-conn".into())
+                                .spawn(move || state.handle_connection(stream));
+                        }
+                        Err(error) => {
+                            eprintln!("plugin-bridge accept failed: {error}");
+                        }
+                    }
+                }
+            })
+            .map_err(|error| {
+                RpcError::new("BRIDGE_INIT", format!("spawn accept thread: {error}"))
+            })?;
+        Ok(())
+    }
+
+    fn group_for(self: &Arc<Self>, group_id: &str) -> Arc<Group> {
+        let mut groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        groups
+            .entry(group_id.to_string())
+            .or_insert_with(|| {
+                Arc::new(Group::new(
+                    group_id.to_string(),
+                    self.socket_path.clone(),
+                    self.worker_path.clone(),
+                    self.restart_delay,
+                    self.ready_timeout,
+                ))
+            })
+            .clone()
+    }
+
+    fn handle_connection(self: Arc<Self>, mut stream: UnixStream) {
+        let first: ClientMessage = match read_frame(&mut stream) {
+            Ok(Some(message)) => message,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("plugin-bridge read handshake failed: {error}");
+                return;
+            }
+        };
+        match first {
+            ClientMessage::HostHello { protocol } => {
+                let _ = protocol;
+                let _ = write_frame(
+                    &mut stream,
+                    &ServerMessage::HelloAck {
+                        protocol: BRIDGE_PROTOCOL_VERSION,
+                    },
+                );
+                self.serve_host(stream);
+            }
+            ClientMessage::WorkerHello {
+                protocol,
+                group_id,
+                worker_id: _,
+                pid,
+            } => {
+                if protocol != BRIDGE_PROTOCOL_VERSION {
+                    let _ = write_frame(
+                        &mut stream,
+                        &ServerMessage::HelloAck {
+                            protocol: BRIDGE_PROTOCOL_VERSION,
+                        },
+                    );
+                    return;
+                }
+                if write_frame(
+                    &mut stream,
+                    &ServerMessage::HelloAck {
+                        protocol: BRIDGE_PROTOCOL_VERSION,
+                    },
+                )
+                .is_err()
+                {
+                    return;
+                }
+                self.serve_worker(stream, group_id, pid);
+            }
+            ClientMessage::HostRequest { .. }
+            | ClientMessage::WorkerReply { .. }
+            | ClientMessage::WorkerHostCall { .. } => {}
+        }
+    }
+
+    fn serve_host(self: Arc<Self>, mut stream: UnixStream) {
+        loop {
+            match read_frame::<ClientMessage>(&mut stream) {
+                Ok(Some(ClientMessage::HostRequest { id, request })) => {
+                    let result = self.handle_host_request(request);
+                    if write_frame(&mut stream, &ServerMessage::HostResponse { id, result })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => {
+                    eprintln!("plugin-bridge host connection failed: {error}");
+                    break;
+                }
+            }
+        }
+    }
+
+    fn serve_worker(self: Arc<Self>, mut stream: UnixStream, group_id: String, pid: u32) {
+        let group = {
+            let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+            groups.get(&group_id).cloned()
+        };
+        let Some(group) = group else {
+            return;
+        };
+        let writer = match stream.try_clone() {
+            Ok(writer) => writer,
+            Err(_) => return,
+        };
+        let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
+        let handle = Arc::new(WorkerHandle::new(conn_id, pid, writer));
+        group.on_connected(handle.clone());
+        loop {
+            match read_frame::<ClientMessage>(&mut stream) {
+                Ok(Some(ClientMessage::WorkerReply { id, result })) => {
+                    handle.complete(id, result);
+                }
+                Ok(Some(ClientMessage::WorkerHostCall { id, call })) => {
+                    let host = self.host.clone();
+                    let handle = handle.clone();
+                    let _ = thread::Builder::new()
+                        .name("clevis-plugin-bridge-hostcall".into())
+                        .spawn(move || {
+                            let result = host.bridge_call(call);
+                            let _ =
+                                handle.send_server(ServerMessage::HostCallResponse { id, result });
+                        });
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => {
+                    eprintln!("plugin-bridge worker connection failed: {error}");
+                    break;
+                }
+            }
+        }
+        handle.fail_pending("worker disconnected");
+        group.on_worker_gone(&self, conn_id);
+    }
+
+    fn handle_host_request(self: &Arc<Self>, request: HostRequest) -> Result<Vec<u8>, RpcError> {
+        match request {
+            HostRequest::Ping => encode(&BRIDGE_PROTOCOL_VERSION),
+            HostRequest::EnsureRemote { group, spec } => encode(&self.ensure_remote(&group, spec)?),
+            HostRequest::RemoveRemote {
+                plugin_id,
+                generation_id,
+            } => {
+                self.remove_remote(&plugin_id, generation_id)?;
+                Ok(Vec::new())
+            }
+            HostRequest::Invoke {
+                plugin_id,
+                generation_id,
+                caller_id,
+                request,
+            } => {
+                let (group, worker) = self.worker_for(&plugin_id, generation_id)?;
+                let result = worker.call(WorkerCommand::Invoke {
+                    plugin_id,
+                    caller_id,
+                    request,
+                });
+                self.finish_forward(&group, result)
+            }
+            HostRequest::Stream {
+                plugin_id,
+                generation_id,
+                caller_id,
+                request,
+            } => {
+                let (group, worker) = self.worker_for(&plugin_id, generation_id)?;
+                let result = worker.call(WorkerCommand::Stream {
+                    plugin_id,
+                    caller_id,
+                    request,
+                });
+                self.finish_forward(&group, result)
+            }
+            HostRequest::Health {
+                plugin_id,
+                generation_id,
+            } => {
+                let (group, worker) = self.worker_for(&plugin_id, generation_id)?;
+                let result = worker.call(WorkerCommand::Health { plugin_id });
+                self.finish_forward(&group, result)
+            }
+            HostRequest::MigrateState {
+                plugin_id,
+                generation_id,
+                from_schema,
+                to_schema,
+                snapshot,
+            } => {
+                let (group, worker) = self.worker_for(&plugin_id, generation_id)?;
+                let result = worker.call(WorkerCommand::MigrateState {
+                    plugin_id,
+                    from_schema,
+                    to_schema,
+                    snapshot,
+                });
+                self.finish_forward(&group, result)
+            }
+            HostRequest::Close {
+                plugin_id,
+                generation_id,
+                reason,
+                payload,
+            } => self.close_remote(&plugin_id, generation_id, &reason, payload),
+            HostRequest::UnloadAll => {
+                self.unload_all();
+                Ok(Vec::new())
+            }
+            HostRequest::GetPolicy => encode(
+                &self
+                    .policy
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            HostRequest::SetPolicy { policy } => encode(&self.set_policy(policy)?),
+            HostRequest::Status => encode(&self.status()),
+            HostRequest::RestartGroup { group_id } => {
+                let group = self.existing_group(&group_id)?;
+                encode(&group.restart(self)?)
+            }
+            HostRequest::StopGroup { group_id } => {
+                let group = self.existing_group(&group_id)?;
+                encode(&self.stop_group(&group))
+            }
+            HostRequest::Shutdown => {
+                self.shutdown_all();
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn finish_forward(
+        &self,
+        group: &Arc<Group>,
+        result: Result<Vec<u8>, RpcError>,
+    ) -> Result<Vec<u8>, RpcError> {
+        match result {
+            Ok(bytes) => {
+                group.record_success();
+                Ok(bytes)
+            }
+            Err(error) => {
+                group.record_failure(&error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    fn existing_group(&self, group_id: &str) -> Result<Arc<Group>, RpcError> {
+        self.groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(group_id)
+            .cloned()
+            .ok_or_else(|| RpcError::new("NOT_FOUND", format!("bridge group {group_id} not found")))
+    }
+
+    fn worker_for(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        generation_id: u64,
+    ) -> Result<(Arc<Group>, Arc<WorkerHandle>), RpcError> {
+        let (group_id, _) = self
+            .plugin_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(plugin_id)
+            .cloned()
+            .ok_or_else(|| {
+                RpcError::new(
+                    "NOT_FOUND",
+                    format!("remote plugin {plugin_id} is not running"),
+                )
+            })?;
+        let group = self.existing_group(&group_id)?;
+        let _ = group.desired(plugin_id, generation_id)?;
+        let worker = group.ensure_running(self)?;
+        Ok((group, worker))
+    }
+
+    fn ensure_remote(
+        self: &Arc<Self>,
+        group_id: &str,
+        spec: RemotePluginSpec,
+    ) -> Result<RemoteReady, RpcError> {
+        clevis_bridge_protocol::validate_group_id(group_id)
+            .map_err(|message| RpcError::new("POLICY_DENIED", message))?;
+        let policy = self
+            .policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let target = policy
+            .target_for_paths(&spec.services)
+            .map_err(|message| RpcError::new("POLICY_CONFLICT", message))?;
+        if target != ExecutionTarget::Group(group_id.to_string()) {
+            return Err(RpcError::new(
+                "POLICY_CHANGED",
+                format!(
+                    "current policy routes {} to {}, not group:{group_id}",
+                    spec.plugin_id,
+                    target.policy_string()
+                ),
+            ));
+        }
+        let previous = self
+            .plugin_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&spec.plugin_id)
+            .cloned();
+        let group = self.group_for(group_id);
+        let worker = group.ensure_running(self)?;
+        group.insert_desired(spec.clone());
+        let load_result = worker.call(WorkerCommand::Load { spec: spec.clone() });
+        let payload = match load_result {
+            Ok(payload) => payload,
+            Err(error) => {
+                group.remove_desired(&spec.plugin_id, spec.generation_id);
+                group.record_failure(&error.to_string());
+                return Err(error);
+            }
+        };
+        let ready: WorkerLoadReady = bincode::deserialize(&payload)
+            .map_err(|error| RpcError::new("BRIDGE_DECODE", error.to_string()))?;
+        self.plugin_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                spec.plugin_id.clone(),
+                (group_id.to_string(), spec.generation_id),
+            );
+        if let Some((old_group, old_generation)) = previous {
+            if old_group != group_id || old_generation != spec.generation_id {
+                if let Ok(old) = self.existing_group(&old_group) {
+                    if old.id != group_id {
+                        old.remove_desired(&spec.plugin_id, old_generation);
+                    }
+                }
+            }
+        }
+        Ok(RemoteReady {
+            plugin_id: spec.plugin_id,
+            group: group_id.to_string(),
+            capabilities: ready.capabilities,
+            worker_pid: Some(worker.pid),
+        })
+    }
+
+    fn remove_remote(&self, plugin_id: &str, generation_id: u64) -> Result<(), RpcError> {
+        let Some((group_id, current_generation)) = self
+            .plugin_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(plugin_id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if current_generation != generation_id {
+            return Ok(());
+        }
+        let group = match self.existing_group(&group_id) {
+            Ok(group) => group,
+            Err(_) => return Ok(()),
+        };
+        let removed = group.remove_desired(plugin_id, generation_id);
+        self.plugin_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(plugin_id);
+        if removed.is_some() {
+            let worker = group
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .worker
+                .clone();
+            if let Some(worker) = worker {
+                let _ = worker.call(WorkerCommand::Unload {
+                    plugin_id: plugin_id.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn close_remote(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        generation_id: u64,
+        reason: &str,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, RpcError> {
+        let (group, worker) = self.worker_for(plugin_id, generation_id)?;
+        let request = RpcRequest {
+            version: RPC_VERSION,
+            id: 1,
+            service: format!("/common/close/{plugin_id}"),
+            method: "close".into(),
+            payload,
+        };
+        let result = worker.call(WorkerCommand::Invoke {
+            plugin_id: plugin_id.to_string(),
+            caller_id: "host".into(),
+            request,
+        });
+        let result = self.finish_forward(&group, result)?;
+        let response = decode_response(&result)
+            .map_err(|error| RpcError::new("BRIDGE_DECODE", error.to_string()))?;
+        if response.ok {
+            let _ = reason;
+            Ok(Vec::new())
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| RpcError::new("CLOSE_FAILED", "close hook failed")))
+        }
+    }
+
+    fn unload_all(&self) {
+        let groups: Vec<Arc<Group>> = self
+            .groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for group in groups {
+            let specs: Vec<RemotePluginSpec> = group
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .desired
+                .values()
+                .cloned()
+                .collect();
+            let worker = group
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .worker
+                .clone();
+            if let Some(worker) = worker {
+                for spec in specs {
+                    let _ = worker.call(WorkerCommand::Unload {
+                        plugin_id: spec.plugin_id,
+                    });
+                }
+            }
+        }
+        self.plugin_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn set_policy(&self, policy: ExecutionPolicy) -> Result<ExecutionPolicy, RpcError> {
+        let policy = policy
+            .validate()
+            .map_err(|message| RpcError::new("POLICY_DENIED", message))?;
+        if policy.default_target != ExecutionTarget::Local {
+            return Err(RpcError::new(
+                "POLICY_DENIED",
+                "default execution target must remain local",
+            ));
+        }
+        let epoch = {
+            let current = self.policy.read().unwrap_or_else(|e| e.into_inner());
+            current.epoch.saturating_add(1)
+        };
+        let mut next = policy;
+        next.epoch = epoch;
+        let encoded = encode(&next)?;
+        let host = self.host.host();
+        host.state_set(POLICY_STATE_KEY, &encoded)
+            .map_err(|error| RpcError::new("STATE_WRITE", error.to_string()))?;
+        host.state_set(EPOCH_STATE_KEY, &epoch.to_le_bytes())
+            .map_err(|error| RpcError::new("STATE_WRITE", error.to_string()))?;
+        *self.policy.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
+        Ok(next)
+    }
+
+    fn status(&self) -> BridgeStatus {
+        let policy = self
+            .policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut groups: Vec<GroupInfo> = self
+            .groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|group| group.info())
+            .collect();
+        groups.sort_by(|left, right| left.group_id.cmp(&right.group_id));
+        BridgeStatus {
+            protocol: BRIDGE_PROTOCOL_VERSION,
+            epoch: policy.epoch,
+            policy,
+            groups,
+            worker_path: self.worker_path.to_string_lossy().into_owned(),
+            socket_path: self.socket_path.to_string_lossy().into_owned(),
+            shutting_down: self.shutdown.load(Ordering::Acquire),
+        }
+    }
+
+    fn stop_group(&self, group: &Arc<Group>) -> GroupInfo {
+        let ids: Vec<String> = group
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .desired
+            .keys()
+            .cloned()
+            .collect();
+        let info = group.stop("group stopped");
+        let mut plugin_groups = self.plugin_groups.lock().unwrap_or_else(|e| e.into_inner());
+        for id in ids {
+            if plugin_groups
+                .get(&id)
+                .map(|(group_id, _)| group_id == &group.id)
+                .unwrap_or(false)
+            {
+                plugin_groups.remove(&id);
+            }
+        }
+        info
+    }
+
+    fn shutdown_all(&self) {
+        if self.shutdown.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let groups: Vec<Arc<Group>> = self
+            .groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for group in groups {
+            let _ = group.stop("plugin-bridge shutting down");
+        }
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, RpcError> {
+    bincode::serialize(value).map_err(|error| RpcError::new("ENCODE", error.to_string()))
+}
+
+struct PluginBridge {
+    state: Arc<PluginState>,
+}
+
+impl Plugin for PluginBridge {
+    const INTERFACE_HASH: u64 = rpc::INTERFACE_HASH;
+    const STATE_SCHEMA: u32 = rpc::STATE_SCHEMA;
+    const CAPABILITIES: u64 = CAP_SYNC;
+
+    fn new(host: HostContext, config: &[u8]) -> Result<Self, RpcError> {
+        let config: Config = if config.is_empty() {
+            Config::default()
+        } else {
+            serde_json::from_slice(config).map_err(|error| {
+                RpcError::new("CONFIG", format!("invalid plugin-bridge config: {error}"))
+            })?
+        };
+        let fallback_socket = std::env::temp_dir().join("clevis-plugin-bridge.sock");
+        let socket_path = PathBuf::from(
+            config
+                .socket
+                .unwrap_or_else(|| fallback_socket.to_string_lossy().into_owned()),
+        );
+        let worker_path =
+            PathBuf::from(config.worker.unwrap_or_else(|| "clevis-worker".to_string()));
+        let stored = host
+            .state_get(POLICY_STATE_KEY)
+            .map_err(|error| RpcError::new("STATE_READ", error.to_string()))?;
+        let mut policy = match stored {
+            Some(bytes) if !bytes.is_empty() => bincode::deserialize::<ExecutionPolicy>(&bytes)
+                .map_err(|error| RpcError::new("STATE_DECODE", error.to_string()))?
+                .validate()
+                .map_err(|message| RpcError::new("POLICY_DENIED", message))?,
+            _ => ExecutionPolicy {
+                epoch: 1,
+                ..Default::default()
+            },
+        };
+        if policy.epoch == 0 {
+            policy.epoch = host
+                .state_get(EPOCH_STATE_KEY)
+                .ok()
+                .flatten()
+                .and_then(|bytes| {
+                    bytes.get(..8).map(|raw| {
+                        let mut arr = [0u8; 8];
+                        arr.copy_from_slice(raw);
+                        u64::from_le_bytes(arr)
+                    })
+                })
+                .unwrap_or(1)
+                .max(1);
+        }
+        let (api, ctx) = host.raw_handle();
+        let state = Arc::new(PluginState {
+            socket_path,
+            worker_path,
+            policy: RwLock::new(policy),
+            groups: Mutex::new(HashMap::new()),
+            plugin_groups: Mutex::new(HashMap::new()),
+            host: SharedHost { api, ctx },
+            shutdown: AtomicBool::new(false),
+            next_conn: AtomicU64::new(1),
+            restart_delay: Duration::from_millis(config.restart_delay_ms.max(10)),
+            ready_timeout: Duration::from_millis(config.ready_timeout_ms.max(100)),
+        });
+        state.bind_and_start()?;
+        Ok(Self { state })
+    }
+
+    fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
+        match (request.service.as_str(), request.method.as_str()) {
+            (BRIDGE_CONTROL_SERVICE, rpc::provides::system_plugin_bridge_control::PING) => {
+                Ok(json_bytes(&json!({
+                    "ok": true,
+                    "protocol": BRIDGE_PROTOCOL_VERSION,
+                    "epoch": self.state.policy.read().unwrap_or_else(|e| e.into_inner()).epoch,
+                }))?)
+            }
+            (BRIDGE_CONTROL_SERVICE, rpc::provides::system_plugin_bridge_control::STATUS) => {
+                Ok(json_bytes(&self.control_status())?)
+            }
+            (BRIDGE_CONTROL_SERVICE, rpc::provides::system_plugin_bridge_control::GET_POLICY) => {
+                let policy = self
+                    .state
+                    .policy
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                Ok(json_bytes(&policy_json(&policy))?)
+            }
+            (BRIDGE_CONTROL_SERVICE, rpc::provides::system_plugin_bridge_control::SET_POLICY) => {
+                let policy = parse_set_policy(&request.payload, &self.state)?;
+                let policy = self.state.set_policy(policy)?;
+                Ok(json_bytes(&policy_json(&policy))?)
+            }
+            (BRIDGE_CONTROL_SERVICE, rpc::provides::system_plugin_bridge_control::LIST_GROUPS) => {
+                let mut groups: Vec<GroupInfo> = self
+                    .state
+                    .groups
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .map(|group| group.info())
+                    .collect();
+                groups.sort_by(|left, right| left.group_id.cmp(&right.group_id));
+                Ok(json_bytes(&json!({ "groups": groups }))?)
+            }
+            (
+                BRIDGE_CONTROL_SERVICE,
+                rpc::provides::system_plugin_bridge_control::RESTART_GROUP,
+            ) => {
+                let group_id = parse_group_id(&request.payload)?;
+                let group = self
+                    .state
+                    .existing_group(&group_id)
+                    .map_err(|error| RpcError::new("NOT_FOUND", error.to_string()))?;
+                let info = group.restart(&self.state)?;
+                Ok(json_bytes(&info)?)
+            }
+            (BRIDGE_CONTROL_SERVICE, rpc::provides::system_plugin_bridge_control::STOP_GROUP) => {
+                let group_id = parse_group_id(&request.payload)?;
+                let group = self
+                    .state
+                    .existing_group(&group_id)
+                    .map_err(|error| RpcError::new("NOT_FOUND", error.to_string()))?;
+                let info = self.state.stop_group(&group);
+                Ok(json_bytes(&info)?)
+            }
+            (BRIDGE_CONTROL_SERVICE, rpc::provides::system_plugin_bridge_control::SHUTDOWN) => {
+                self.state.shutdown_all();
+                Ok(json_bytes(&json!({ "ok": true }))?)
+            }
+            _ => Err(RpcError::new(
+                "NOT_FOUND",
+                format!(
+                    "unknown plugin-bridge method {} {}",
+                    request.service, request.method
+                ),
+            )),
+        }
+    }
+
+    fn deactivate(&mut self) {
+        self.state.shutdown_all();
+    }
+}
+
+impl PluginBridge {
+    fn control_status(&self) -> Value {
+        let status = self.state.status();
+        let mut groups = status.groups.clone();
+        groups.sort_by(|left, right| left.group_id.cmp(&right.group_id));
+        json!({
+            "protocol": status.protocol,
+            "epoch": status.epoch,
+            "policy": policy_json(&status.policy),
+            "groups": groups,
+            "worker_path": status.worker_path,
+            "socket_path": status.socket_path,
+            "shutting_down": status.shutting_down,
+        })
+    }
+}
+
+fn json_bytes<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, RpcError> {
+    serde_json::to_vec(value).map_err(|error| RpcError::new("ENCODE", error.to_string()))
+}
+
+fn policy_json(policy: &ExecutionPolicy) -> Value {
+    let mut rules = serde_json::Map::new();
+    for (path, target) in &policy.path_rules {
+        rules.insert(path.clone(), Value::String(target.policy_string()));
+    }
+    json!({
+        "epoch": policy.epoch,
+        "default_target": policy.default_target.policy_string(),
+        "path_rules": Value::Object(rules),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupIdPayload {
+    #[serde(alias = "group")]
+    group_id: String,
+}
+
+fn parse_group_id(payload: &[u8]) -> Result<String, RpcError> {
+    if payload.is_empty() {
+        return Err(RpcError::new("BAD_REQUEST", "group_id is required"));
+    }
+    let parsed: GroupIdPayload = serde_json::from_slice(payload)
+        .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
+    clevis_bridge_protocol::validate_group_id(&parsed.group_id)
+        .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+    Ok(parsed.group_id)
+}
+
+#[derive(Debug, Deserialize)]
+struct SetPolicyPayload {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    path_rules: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    default_target: Option<String>,
+}
+
+fn parse_set_policy(payload: &[u8], state: &PluginState) -> Result<ExecutionPolicy, RpcError> {
+    let parsed: SetPolicyPayload = if payload.is_empty() {
+        SetPolicyPayload {
+            path: None,
+            target: None,
+            path_rules: None,
+            default_target: None,
+        }
+    } else {
+        serde_json::from_slice(payload)
+            .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?
+    };
+    let default_target = match parsed.default_target.as_deref() {
+        None => ExecutionTarget::Local,
+        Some(raw) => {
+            ExecutionTarget::parse(raw).map_err(|message| RpcError::new("BAD_REQUEST", message))?
+        }
+    };
+    if default_target != ExecutionTarget::Local {
+        return Err(RpcError::new("BAD_REQUEST", "default_target must be local"));
+    }
+    if let Some(rules) = parsed.path_rules {
+        let mut policy = ExecutionPolicy {
+            epoch: 0,
+            default_target,
+            path_rules: BTreeMap::new(),
+        };
+        for (path, target) in rules {
+            let target = ExecutionTarget::parse(&target)
+                .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+            policy = policy
+                .with_rule(&path, target)
+                .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        }
+        return Ok(policy);
+    }
+    let path = parsed.path.ok_or_else(|| {
+        RpcError::new(
+            "BAD_REQUEST",
+            "set_policy requires path+target or path_rules",
+        )
+    })?;
+    let target_raw = parsed
+        .target
+        .ok_or_else(|| RpcError::new("BAD_REQUEST", "set_policy requires target"))?;
+    let target = ExecutionTarget::parse(&target_raw)
+        .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+    let current = state
+        .policy
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let next = current
+        .with_rule(&path, target)
+        .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+    Ok(next)
+}
+
+impl Drop for PluginBridge {
+    fn drop(&mut self) {
+        self.state.shutdown_all();
+    }
+}
+
+export_plugin!(PluginBridge, "plugin-bridge", "0.1.0");

@@ -102,7 +102,11 @@ fn push_discovered(
             manifest.plugin.id
         ));
     }
-    if matches!(manifest.plugin.id.as_str(), "cli-control" | "nexusdb") && !system_source {
+    if matches!(
+        manifest.plugin.id.as_str(),
+        "cli-control" | "nexusdb" | "plugin-bridge"
+    ) && !system_source
+    {
         return Err(format!(
             "{context}: system plugin {} must be located under the host-managed system directory",
             manifest.plugin.id

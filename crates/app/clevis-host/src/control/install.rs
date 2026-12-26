@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb"];
+const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb", "plugin-bridge"];
 
 #[derive(Debug, Deserialize)]
 pub(super) struct InstallPayload {
