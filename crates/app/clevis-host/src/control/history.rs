@@ -225,99 +225,18 @@ pub(super) fn restore(
             // ordinary snapshot restore; they require explicit admission.
             continue;
         }
-        let current_record = system.plugins.get(&plugin_id).cloned();
+        let current_record = system.plugins.get(&plugin_id);
         let target_plugin = target_map.get(&plugin_id);
         let current_plugin = current_map.get(&plugin_id);
-        let target_enabled = target_plugin
-            .map(|plugin| plugin.enabled && plugin.state != "missing" && plugin.state != "unloaded")
-            .unwrap_or(false);
         let is_loaded = loaded_ids.contains(&plugin_id);
-        let currently_enabled = current_record
-            .as_ref()
-            .map(|record| record.enabled)
-            .unwrap_or(false);
-        if target_enabled {
-            let Some(target_plugin) = target_plugin else {
-                continue;
-            };
-            if current_record.is_none() {
-                return Err(format!(
-                    "snapshot restore cannot recreate unknown plugin record {plugin_id}"
-                ));
-            }
-            let record = current_record.unwrap();
-            let target_mount = effective_mount(target_plugin);
-            let target_library = if target_plugin.library_path.is_empty() {
-                None
-            } else {
-                Some(target_plugin.library_path.clone())
-            };
-            let target_manifest = if target_plugin.manifest_path.is_empty() {
-                None
-            } else {
-                Some(target_plugin.manifest_path.clone())
-            };
-            if !currently_enabled || !is_loaded {
-                actions.push(RestoreAction {
-                    plugin_id: plugin_id.clone(),
-                    action: "enable".into(),
-                    detail: "plugin was disabled or unloaded in current state".into(),
-                    library_path: target_library,
-                    manifest_path: target_manifest,
-                    target_mount,
-                });
-            } else {
-                let mut reasons = Vec::new();
-                if target_plugin.version != record.version {
-                    reasons.push(format!(
-                        "version {} -> {}",
-                        record.version, target_plugin.version
-                    ));
-                }
-                if !target_plugin.artifact_hash.is_empty()
-                    && !record.artifact_hash.is_empty()
-                    && target_plugin.artifact_hash != record.artifact_hash
-                {
-                    reasons.push("artifact hash changed".into());
-                }
-                if effective_mount(target_plugin).as_deref() != record.mount.as_deref() {
-                    reasons.push(format!(
-                        "mount {:?} -> {:?}",
-                        record.mount,
-                        effective_mount(target_plugin)
-                    ));
-                }
-                if reasons.is_empty() && current_plugin.is_some() {
-                    actions.push(RestoreAction {
-                        plugin_id: plugin_id.clone(),
-                        action: "unchanged".into(),
-                        detail: String::new(),
-                        library_path: None,
-                        manifest_path: None,
-                        target_mount: None,
-                    });
-                } else {
-                    actions.push(RestoreAction {
-                        plugin_id: plugin_id.clone(),
-                        action: "reload".into(),
-                        detail: reasons.join(", "),
-                        library_path: target_library,
-                        manifest_path: target_manifest,
-                        target_mount,
-                    });
-                }
-            }
-        } else if currently_enabled || is_loaded {
-            actions.push(RestoreAction {
-                plugin_id: plugin_id.clone(),
-                action: "disable".into(),
-                detail: target_plugin
-                    .map(|plugin| format!("state={} enabled={}", plugin.state, plugin.enabled))
-                    .unwrap_or_else(|| "absent from target snapshot".into()),
-                library_path: None,
-                manifest_path: None,
-                target_mount: None,
-            });
+        if let Some(action) = plan_plugin_action(
+            &plugin_id,
+            target_plugin,
+            current_plugin,
+            current_record,
+            is_loaded,
+        )? {
+            actions.push(action);
         }
     }
 
@@ -430,6 +349,121 @@ pub(super) fn restore(
     }))
 }
 
+/// Snapshot states in which a plugin is recorded as not active and must not
+/// be activated by snapshot restore:
+/// - `missing`: no active generation and no dependency block;
+/// - `unloaded`: the runtime generation was unloaded;
+/// - `pending`: the host dependency resolver blocked activation (required
+///   import missing/version mismatch/conflict or a pending provider).
+///
+/// `pending` must be treated like the other non-activatable states: restore
+/// planning must not emit an `enable` action, because `set_enabled` loads the
+/// library directly without re-running dependency resolution and would bypass
+/// the block enforced at startup (see `clevis_rpc::resolve_dependencies`).
+fn snapshot_state_blocks_activation(state: &str) -> bool {
+    matches!(state, "missing" | "unloaded" | "pending")
+}
+
+fn target_snapshot_enabled(plugin: &PluginSnapshot) -> bool {
+    plugin.enabled && !snapshot_state_blocks_activation(&plugin.state)
+}
+
+/// Plans the restore action for one ordinary (non-reserved, non-system) plugin.
+/// Pure: it only reads the decoded snapshots and the current record, so the
+/// decision can be unit-tested without a running host/control plane.
+fn plan_plugin_action(
+    plugin_id: &str,
+    target_plugin: Option<&PluginSnapshot>,
+    current_plugin: Option<&PluginSnapshot>,
+    current_record: Option<&crate::adapter::PluginRecord>,
+    is_loaded: bool,
+) -> Result<Option<RestoreAction>, String> {
+    let target_enabled = target_plugin.map(target_snapshot_enabled).unwrap_or(false);
+    let currently_enabled = current_record.map(|record| record.enabled).unwrap_or(false);
+    if target_enabled {
+        let Some(target_plugin) = target_plugin else {
+            return Ok(None);
+        };
+        let Some(record) = current_record else {
+            return Err(format!(
+                "snapshot restore cannot recreate unknown plugin record {plugin_id}"
+            ));
+        };
+        let target_mount = effective_mount(target_plugin);
+        let target_library = if target_plugin.library_path.is_empty() {
+            None
+        } else {
+            Some(target_plugin.library_path.clone())
+        };
+        let target_manifest = if target_plugin.manifest_path.is_empty() {
+            None
+        } else {
+            Some(target_plugin.manifest_path.clone())
+        };
+        if !currently_enabled || !is_loaded {
+            return Ok(Some(RestoreAction {
+                plugin_id: plugin_id.to_string(),
+                action: "enable".into(),
+                detail: "plugin was disabled or unloaded in current state".into(),
+                library_path: target_library,
+                manifest_path: target_manifest,
+                target_mount,
+            }));
+        }
+        let mut reasons = Vec::new();
+        if target_plugin.version != record.version {
+            reasons.push(format!(
+                "version {} -> {}",
+                record.version, target_plugin.version
+            ));
+        }
+        if !target_plugin.artifact_hash.is_empty()
+            && !record.artifact_hash.is_empty()
+            && target_plugin.artifact_hash != record.artifact_hash
+        {
+            reasons.push("artifact hash changed".into());
+        }
+        if effective_mount(target_plugin).as_deref() != record.mount.as_deref() {
+            reasons.push(format!(
+                "mount {:?} -> {:?}",
+                record.mount,
+                effective_mount(target_plugin)
+            ));
+        }
+        if reasons.is_empty() && current_plugin.is_some() {
+            return Ok(Some(RestoreAction {
+                plugin_id: plugin_id.to_string(),
+                action: "unchanged".into(),
+                detail: String::new(),
+                library_path: None,
+                manifest_path: None,
+                target_mount: None,
+            }));
+        }
+        return Ok(Some(RestoreAction {
+            plugin_id: plugin_id.to_string(),
+            action: "reload".into(),
+            detail: reasons.join(", "),
+            library_path: target_library,
+            manifest_path: target_manifest,
+            target_mount,
+        }));
+    }
+    if currently_enabled || is_loaded {
+        return Ok(Some(RestoreAction {
+            plugin_id: plugin_id.to_string(),
+            action: "disable".into(),
+            detail: target_plugin
+                .map(|plugin| format!("state={} enabled={}", plugin.state, plugin.enabled))
+                .unwrap_or_else(|| "absent from target snapshot".into()),
+            library_path: None,
+            manifest_path: None,
+            target_mount: None,
+        }));
+    }
+    Ok(None)
+}
+
 fn effective_mount(plugin: &PluginSnapshot) -> Option<String> {
     if plugin.declared_mount.is_some() {
         Some(plugin.path.clone())
@@ -510,4 +544,133 @@ fn grant_diff(current: &PermissionStore, desired: &PermissionStore) -> Vec<serde
         }
     }
     changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::PluginRecord;
+
+    fn snapshot(plugin_id: &str, state: &str, enabled: bool) -> PluginSnapshot {
+        PluginSnapshot {
+            plugin_id: plugin_id.to_string(),
+            version: "0.1.0".to_string(),
+            path: format!("/{plugin_id}"),
+            generation: 0,
+            state: state.to_string(),
+            active_calls: 0,
+            services: Vec::new(),
+            manifest: None,
+            grants: Vec::new(),
+            inherited_grants: Vec::new(),
+            effective_grants: Vec::new(),
+            retired: Vec::new(),
+            trust_class: "ordinary".to_string(),
+            enabled,
+            auto_load: true,
+            artifact_hash: String::new(),
+            library_path: String::new(),
+            manifest_path: String::new(),
+            state_schema: 1,
+            priority: 0,
+            declared_mount: Some(format!("/{plugin_id}")),
+            dependencies: Default::default(),
+        }
+    }
+
+    fn record(plugin_id: &str, enabled: bool) -> PluginRecord {
+        PluginRecord {
+            plugin_id: plugin_id.to_string(),
+            version: "0.1.0".to_string(),
+            mount: Some(format!("/{plugin_id}")),
+            manifest_path: format!("{plugin_id}/plugin.clevis"),
+            library_path: format!("{plugin_id}/lib{plugin_id}.so"),
+            enabled,
+            auto_load: true,
+            artifact_hash: String::new(),
+            state_schema: 1,
+            priority: 0,
+            concurrency: 1,
+            declared_mount: Some(format!("/{plugin_id}")),
+            trust_class: "ordinary".to_string(),
+        }
+    }
+
+    #[test]
+    fn pending_state_is_not_enableable() {
+        assert!(!target_snapshot_enabled(&snapshot("p", "pending", true)));
+        assert!(!target_snapshot_enabled(&snapshot("m", "missing", true)));
+        assert!(!target_snapshot_enabled(&snapshot("u", "unloaded", true)));
+        assert!(!target_snapshot_enabled(&snapshot("off", "active", false)));
+        assert!(target_snapshot_enabled(&snapshot("on", "active", true)));
+    }
+
+    #[test]
+    fn restore_does_not_enable_pending_plugin() {
+        // Startup snapshot: enabled+auto_load plugin blocked by a missing
+        // required dependency, so the snapshot records state="pending" while
+        // enabled=true. Restoring it must not plan an `enable` action, because
+        // set_enabled would load the library without dependency resolution.
+        let target = snapshot("blocked", "pending", true);
+        let current_record = record("blocked", true);
+        let action =
+            plan_plugin_action("blocked", Some(&target), None, Some(&current_record), false)
+                .expect("plan");
+        let action = action.expect("pending plugin is reconciled, not skipped silently");
+        assert_ne!(
+            action.action, "enable",
+            "pending plugin must never be re-enabled by restore"
+        );
+        assert_ne!(action.action, "reload");
+        // Same non-activatable class as missing/unloaded: a currently enabled
+        // but unloaded record is reconciled with a disable action.
+        assert_eq!(action.action, "disable");
+    }
+
+    #[test]
+    fn restore_disables_loaded_pending_plugin() {
+        let target = snapshot("blocked", "pending", true);
+        let current_record = record("blocked", true);
+        let action =
+            plan_plugin_action("blocked", Some(&target), None, Some(&current_record), true)
+                .expect("plan")
+                .expect("loaded pending plugin gets a disable action");
+        assert_eq!(action.action, "disable");
+    }
+
+    #[test]
+    fn restore_keeps_healthy_loaded_plugin_unchanged() {
+        let target = snapshot("healthy", "active", true);
+        let current_record = record("healthy", true);
+        let action = plan_plugin_action(
+            "healthy",
+            Some(&target),
+            Some(&target),
+            Some(&current_record),
+            true,
+        )
+        .expect("plan")
+        .expect("unchanged action");
+        assert_eq!(action.action, "unchanged");
+    }
+
+    #[test]
+    fn restore_enables_disabled_healthy_plugin() {
+        let target = snapshot("healthy", "active", true);
+        let current_record = record("healthy", false);
+        let action =
+            plan_plugin_action("healthy", Some(&target), None, Some(&current_record), false)
+                .expect("plan")
+                .expect("enable action");
+        assert_eq!(action.action, "enable");
+    }
+
+    #[test]
+    fn restore_plans_nothing_for_disabled_unloaded_plugin() {
+        let target = snapshot("off", "missing", false);
+        let current_record = record("off", false);
+        let action = plan_plugin_action("off", Some(&target), None, Some(&current_record), false)
+            .expect("plan");
+        assert!(action.is_none());
+    }
 }
