@@ -495,4 +495,356 @@ provide /demo 1 {
         assert!(rust_text.contains("pub mod imports"));
         assert!(!rust_text.contains("pub mod provides"));
     }
+
+    const CPP_MANIFEST: &str = r#"
+plugin cpp-demo 1.2.3
+description C++ SDK demo
+
+struct Text {
+  locale: string
+  title: string
+}
+
+struct Meta {
+  name: string
+  count: u32
+  tags: list<string>
+  note: option<string>
+  blob: bytes
+  ratio: f64
+  flag: bool
+  level: i8
+}
+
+struct Entry {
+  id: string
+  order: u32
+  enabled: bool
+  localized: list<Text>
+  meta: Meta
+}
+
+struct ListResponse {
+  entries: list<Entry>
+}
+
+struct Empty {
+}
+
+import /common/storage 1 {
+  description Storage dependency
+  rpc put(Entry) -> bool
+  rpc delete(Entry) -> bool
+}
+
+import /other/storage 1 {
+  description Other storage dependency
+  rpc ping(bytes) -> bytes
+  rpc delete(Entry) -> bool
+}
+
+provide /common/registry 2 {
+  description Registry service
+  rpc register(Entry) -> bool
+  rpc list(ListResponse) -> ListResponse
+}
+"#;
+
+    fn cpp_file<'a>(sdk: &'a GeneratedSdk, suffix: &str) -> &'a str {
+        let file = sdk
+            .files
+            .iter()
+            .find(|file| file.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("missing file ending in {suffix}"));
+        std::str::from_utf8(&file.content).unwrap()
+    }
+
+    #[test]
+    fn cpp_sdk_is_deterministic_with_expected_layout_and_manifest() {
+        let manifest = Manifest::parse(CPP_MANIFEST).unwrap();
+        let first = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let second = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        assert_eq!(first.manifest, second.manifest);
+        assert_eq!(first.files.len(), second.files.len());
+        for (a, b) in first.files.iter().zip(second.files.iter()) {
+            assert_eq!(a.path, b.path);
+            assert_eq!(a.content, b.content);
+        }
+        assert_eq!(first.manifest.language, "cpp");
+        assert_eq!(first.manifest.generator_id, "clevis/cpp");
+        assert_eq!(first.manifest.mode, "both");
+        assert_eq!(first.manifest.transport, "in-process");
+        assert!(first.files.iter().any(|f| f.path == "include/cpp_demo.hpp"));
+        assert!(first.files.iter().any(|f| f.path == "src/cpp_demo.cpp"));
+
+        let header = cpp_file(&first, ".hpp");
+        assert!(header.contains("#ifndef CLEVIS_CPP_DEMO_SDK_HPP"));
+        assert!(header.contains("#define CLEVIS_CPP_DEMO_SDK_HPP"));
+        assert!(header.contains("namespace clevis {"));
+        assert!(header.contains("namespace sdk {"));
+        assert!(header.contains("namespace cpp_demo {"));
+        assert!(header.contains("inline constexpr const char* PLUGIN_ID = \"cpp-demo\";"));
+        assert!(header.contains("PLUGIN_VERSION = \"1.2.3\";"));
+        assert!(header.contains("PLUGIN_DESCRIPTION = \"C++ SDK demo\";"));
+        assert!(header.contains("inline constexpr ::std::uint64_t INTERFACE_HASH = 0x"));
+        assert!(header.contains("ULL;"));
+        assert!(header.contains("STATE_SCHEMA = 1u;"));
+        assert!(header.contains("PACKAGE_NAME = \"cpp_demo\";"));
+        assert!(header.contains("inline const ::std::vector<InterfaceInfo> INTERFACES = {"));
+        assert!(header.contains(
+            "InterfaceInfo{\"/common/registry\", 2u, \"provide\", \"Registry service\"}"
+        ));
+        assert!(header.contains(
+            "InterfaceInfo{\"/common/storage\", 1u, \"import\", \"Storage dependency\"}"
+        ));
+    }
+
+    #[test]
+    fn cpp_sdk_maps_types_and_declares_structs_in_dependency_order() {
+        let manifest = Manifest::parse(CPP_MANIFEST).unwrap();
+        let sdk = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let header = cpp_file(&sdk, ".hpp");
+
+        assert!(header.contains("struct Text {"));
+        assert!(header.contains("struct Meta {"));
+        assert!(header.contains("struct Entry {"));
+        assert!(header.contains("struct ListResponse {"));
+        assert!(header.contains("struct Empty {"));
+
+        // Primitive and container mappings.
+        assert!(header.contains("::std::string name = {};"));
+        assert!(header.contains("::std::uint32_t count = {};"));
+        assert!(header.contains("::std::vector<::std::string> tags = {};"));
+        assert!(header.contains("::std::optional<::std::string> note = {};"));
+        assert!(header.contains("::std::vector<::std::uint8_t> blob = {};"));
+        assert!(header.contains("double ratio = {};"));
+        assert!(header.contains("bool flag = {};"));
+        assert!(header.contains("::std::int8_t level = {};"));
+        assert!(header.contains("::std::vector<Text> localized = {};"));
+        assert!(header.contains("Meta meta = {};"));
+        assert!(header.contains("::std::vector<Entry> entries = {};"));
+
+        // Dependency topology: leaves before dependents, Entry before ListResponse.
+        let pos = |needle: &str| {
+            header
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}"))
+        };
+        assert!(pos("struct Text {") < pos("struct Meta {"));
+        assert!(pos("struct Meta {") < pos("struct Entry {"));
+        assert!(pos("struct Text {") < pos("struct Entry {"));
+        assert!(pos("struct Entry {") < pos("struct ListResponse {"));
+    }
+
+    #[test]
+    fn cpp_sdk_generates_transport_client_and_server_handler() {
+        let manifest = Manifest::parse(CPP_MANIFEST).unwrap();
+        let sdk = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let header = cpp_file(&sdk, ".hpp");
+        let source = cpp_file(&sdk, ".cpp");
+
+        assert!(header.contains("class Transport {"));
+        assert!(header.contains("virtual ~Transport() = default;"));
+        assert!(header.contains(
+            "virtual ::std::vector<::std::uint8_t> call(\n      const ::std::string& service,\n      const ::std::string& method,\n      const ::std::vector<::std::uint8_t>& payload) = 0;"
+        ));
+
+        assert!(header.contains("class Client {"));
+        assert!(header.contains("explicit Client(Transport& transport);"));
+        assert!(header.contains("Transport& transport_ref_;"));
+        assert!(header.contains("class ServerHandler {"));
+        assert!(header.contains("virtual ~ServerHandler() = default;"));
+        assert!(header.contains("virtual ::std::vector<::std::uint8_t> handle("));
+
+        // Import/provide path constants.
+        assert!(header.contains("IMPORT_COMMON_STORAGE_PATH = \"/common/storage\";"));
+        assert!(header.contains("IMPORT_OTHER_STORAGE_PATH = \"/other/storage\";"));
+        assert!(header.contains("PROVIDE_COMMON_REGISTRY_PATH = \"/common/registry\";"));
+
+        // Out-of-line definitions route through the transport with literal paths.
+        assert!(source.contains("Client::put("));
+        assert!(
+            source.contains("transport_ref_.call(IMPORT_COMMON_STORAGE_PATH, \"put\", payload);")
+        );
+        assert!(source
+            .contains("transport_ref_.call(IMPORT_COMMON_STORAGE_PATH, \"delete\", payload);"));
+        assert!(
+            source.contains("transport_ref_.call(IMPORT_OTHER_STORAGE_PATH, \"ping\", payload);")
+        );
+    }
+
+    #[test]
+    fn cpp_sdk_escapes_keywords_and_disambiguates_duplicate_methods() {
+        let manifest = Manifest::parse(
+            r#"
+plugin keyword-demo 0.1.0
+description Keyword and duplicate method coverage
+
+struct Keywords {
+  delete: string
+  class: u32
+  namespace: bool
+}
+
+import /common/storage 1 {
+  description First storage
+  rpc delete(bytes) -> bytes
+  rpc class(bytes) -> bytes
+}
+
+import /other/storage 1 {
+  description Second storage
+  rpc delete(bytes) -> bytes
+}
+"#,
+        )
+        .unwrap();
+        let sdk = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let header = cpp_file(&sdk, ".hpp");
+        let source = cpp_file(&sdk, ".cpp");
+
+        // Keyword fields and methods get a trailing underscore.
+        assert!(header.contains("::std::string delete_ = {};"));
+        assert!(header.contains("::std::uint32_t class_ = {};"));
+        assert!(header.contains("bool namespace_ = {};"));
+        assert!(header.contains(
+            "::std::vector<::std::uint8_t> delete_(const ::std::vector<::std::uint8_t>& payload);"
+        ));
+        assert!(header.contains(
+            "::std::vector<::std::uint8_t> class_(const ::std::vector<::std::uint8_t>& payload);"
+        ));
+
+        // The second `delete` import method is disambiguated, never duplicated.
+        assert!(header.contains("delete_other_storage("));
+        assert_eq!(header.matches("delete_(").count(), 1);
+        assert_eq!(source.matches("Client::delete_(").count(), 1);
+        assert!(source.contains("Client::delete_other_storage("));
+        // Wire method name stays the original keyword.
+        assert_eq!(source.matches("\"delete\"").count(), 2);
+        assert!(source.contains("\"class\""));
+
+        // A package name that is itself a keyword is safe as a namespace.
+        let keyword_pkg =
+            generate_sdk(&manifest, "cpp", "both", Some("delete"), "in-process").unwrap();
+        let pkg_header = cpp_file(&keyword_pkg, ".hpp");
+        assert!(pkg_header.contains("namespace delete_ {"));
+        assert!(pkg_header.contains("#ifndef CLEVIS_DELETE_SDK_HPP"));
+        assert!(keyword_pkg
+            .files
+            .iter()
+            .any(|f| f.path == "include/delete.hpp"));
+        assert!(keyword_pkg.files.iter().any(|f| f.path == "src/delete.cpp"));
+    }
+
+    #[test]
+    fn cpp_sdk_avoids_std_shadowing_and_reserved_identifiers() {
+        let manifest = Manifest::parse(
+            r#"
+plugin std-demo 0.1.0
+description Reserved identifier and std shadowing coverage
+
+struct std {
+  value: string
+}
+
+struct Collide {
+  class: u32
+  class_: u32
+  a__b: bool
+  _Hidden: string
+}
+"#,
+        )
+        .unwrap();
+        let sdk = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let header = cpp_file(&sdk, ".hpp");
+
+        // A manifest type named `std` must not shadow the C++ standard library.
+        assert!(header.contains("struct std {"));
+        assert!(header.contains("::std::string value = {};"));
+        assert!(!header.contains("  std::string value"));
+
+        // Keyword escaping followed by deduplication must not create `class__2`.
+        assert!(header.contains("::std::uint32_t class_ = {};"));
+        assert!(header.contains("::std::uint32_t class_2 = {};"));
+        assert!(!header.contains("class__"));
+        // Double underscores and leading-underscore names are normalized.
+        assert!(header.contains("bool a_b = {};"));
+        assert!(header.contains("::std::string id_Hidden = {};"));
+        assert!(!header.contains("__"));
+
+        // A package named `std` also keeps qualified standard types intact.
+        let std_pkg = generate_sdk(&manifest, "cpp", "both", Some("std"), "in-process").unwrap();
+        let pkg_header = cpp_file(&std_pkg, ".hpp");
+        assert!(pkg_header.contains("namespace std {"));
+        assert!(pkg_header.contains("::std::string value = {};"));
+        assert!(pkg_header.contains("#ifndef CLEVIS_STD_SDK_HPP"));
+    }
+
+    #[test]
+    fn cpp_sdk_modes_change_client_server_surface_and_files() {
+        let manifest = Manifest::parse(CPP_MANIFEST).unwrap();
+
+        let client = generate_sdk(&manifest, "cpp", "client", None, "in-process").unwrap();
+        let client_header = cpp_file(&client, ".hpp");
+        assert!(client
+            .files
+            .iter()
+            .any(|f| f.path == "include/cpp_demo.hpp"));
+        assert!(client.files.iter().any(|f| f.path == "src/cpp_demo.cpp"));
+        assert!(client_header.contains("class Client {"));
+        assert!(!client_header.contains("class ServerHandler {"));
+        assert!(client_header.contains("IMPORT_COMMON_STORAGE_PATH"));
+        assert!(!client_header.contains("PROVIDE_COMMON_REGISTRY_PATH"));
+
+        let server = generate_sdk(&manifest, "cpp", "server", None, "in-process").unwrap();
+        assert_eq!(server.files.len(), 1);
+        assert!(server.files[0].path.ends_with(".hpp"));
+        let server_header = cpp_file(&server, ".hpp");
+        assert!(server_header.contains("class ServerHandler {"));
+        assert!(!server_header.contains("class Client {"));
+        assert!(server_header.contains("PROVIDE_COMMON_REGISTRY_PATH"));
+        assert!(!server_header.contains("IMPORT_COMMON_STORAGE_PATH"));
+
+        let types = generate_sdk(&manifest, "cpp", "types", None, "in-process").unwrap();
+        assert_eq!(types.files.len(), 1);
+        let types_header = cpp_file(&types, ".hpp");
+        assert!(!types_header.contains("class Client {"));
+        assert!(!types_header.contains("class ServerHandler {"));
+        assert!(!types_header.contains("IMPORT_"));
+        assert!(!types_header.contains("PROVIDE_"));
+        assert!(types_header.contains("class Transport {"));
+        assert!(types_header.contains("struct Entry {"));
+        assert!(types_header.contains("INTERFACES"));
+
+        let both = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let both_header = cpp_file(&both, ".hpp");
+        assert!(both_header.contains("class Client {"));
+        assert!(both_header.contains("class ServerHandler {"));
+        assert!(both.files.iter().any(|f| f.path.ends_with(".cpp")));
+
+        let docs = generate_sdk(&manifest, "cpp", "docs", None, "in-process").unwrap();
+        assert_eq!(docs.files.len(), 1);
+        assert_eq!(docs.files[0].path, "README.md");
+    }
+
+    #[test]
+    fn cpp_sdk_handles_empty_structs_and_empty_interfaces() {
+        let manifest = Manifest::parse(
+            r#"
+plugin bare 0.1.0
+description Bare plugin without types or interfaces
+"#,
+        )
+        .unwrap();
+        let sdk = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        let header = cpp_file(&sdk, ".hpp");
+        let source = cpp_file(&sdk, ".cpp");
+        assert!(header.contains("inline const ::std::vector<InterfaceInfo> INTERFACES = {};"));
+        assert!(header.contains("class Client {"));
+        assert!(header.contains("class ServerHandler {"));
+        assert!(!header.contains("IMPORT_"));
+        assert!(!header.contains("PROVIDE_"));
+        assert!(source.contains("Client::Client(Transport& transport)"));
+    }
 }

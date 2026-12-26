@@ -110,7 +110,7 @@ Clevis 第一版不包含：
           clevis-abi/          # C ABI v6、PluginDescriptor、HostApi/PluginApi、错误码
           clevis-rpc/          # RPC 帧、ControlEnvelope、控制请求/响应、快照与权限
           clevis-manifest/     # .clevis DSL、校验、effective 路由、interface hash
-          clevis-codegen/      # IDL IR JSON、Rust/C/TypeScript/Python/Go 生成器
+          clevis-codegen/      # IDL IR JSON、Rust/C/C++/TypeScript/Python/Go 生成器
           clevis-trust/        # SHA-256、Ed25519、信任策略
         runtime/
           clevis-core/         # runtime/loader/host_api/events/regions/tasks/backend
@@ -1207,7 +1207,7 @@ backend 细节放在 manifest 和 adapter 中。codegen 根据同一 IR 生成�
 - Native C ABI 和 Rust SDK
 - Process IPC 消息和 SDK
 - Wasm component/WIT 绑定
-- TypeScript、Python、Go 等客户端
+- C++、TypeScript、Python、Go 等客户端
 
 这样不需要维护多套 RPC 声明文件，只需要为同一接口生成不同的 transport binding。
 
@@ -1551,7 +1551,7 @@ clevis dev 用于插件开发：
 ### 阶段 2：RPC 扩展（已实现，详见 `doc/stage-2-results.md`）
 
 - IDL parser、稳定 IR（`clevis-manifest`、`clevis-codegen/src/ir.rs`）与 generator
-- Rust / C / TypeScript / Python / Go generator 与 `sdk generate/check/list/pack`
+- Rust / C / C++ / TypeScript / Python / Go generator 与 `sdk generate/check/list/pack`
 - interface hash / state schema 与 SDK 校验
 - CLI idl、sdk、build、install/update、backend、apply 命令
 - async TaskHandle、stream、subscribe（事件 bus）

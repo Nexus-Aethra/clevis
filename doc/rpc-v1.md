@@ -79,7 +79,7 @@ clevis sdk check plugins/example/plugin-a --lang rust --mode both --out sdk/rust
 ```
 
 - Rust 绑定生成于插件 `src/generated/rpc/mod.rs`，包含 `INTERFACE_HASH`、`STATE_SCHEMA`、`PLUGIN_ID`、`PLUGIN_VERSION`、类型、常量、同步/异步/流式客户端。
-- `clevis-codegen` 提供稳定 IDL IR JSON 与 Rust / C / TypeScript / Python / Go 生成器，支持 `client / server / both / types / docs` 模式；输出含 `sdk.json` 文件 hash 与 interface hash。
+- `clevis-codegen` 提供稳定 IDL IR JSON 与 Rust / C / C++ / TypeScript / Python / Go 生成器，支持 `client / server / both / types / docs` 模式；输出含 `sdk.json` 文件 hash 与 interface hash。
 - `clevis sdk pack` 可打包 SDK 目录。
 
 ## 3. 请求与响应

@@ -311,6 +311,83 @@ mod tests {
     }
 
     #[test]
+    fn sdk_list_and_cpp_generate_check_are_available() {
+        sdk(&["list".to_string()]).unwrap();
+
+        let temp = temp_dir("cpp-sdk");
+        let dir = temp.0.join("plugins").join("registry-like");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.clevis"),
+            r#"plugin registry-like 0.2.0
+description C++ CLI test plugin
+
+struct DeleteRequest {
+  path: string
+}
+
+import /common/storage 1 {
+  description Storage dependency
+  rpc delete(DeleteRequest) -> bool
+}
+
+provide /common/registry 2 {
+  description Registry service
+  rpc remove(bytes) -> bool
+}
+"#,
+        )
+        .unwrap();
+
+        let out = temp.0.join("sdk-cpp");
+        let out_text = out.to_string_lossy().to_string();
+        let dir_text = dir.to_string_lossy().to_string();
+        sdk(&[
+            "generate".to_string(),
+            dir_text.clone(),
+            "--lang".to_string(),
+            "cpp".to_string(),
+            "--mode".to_string(),
+            "both".to_string(),
+            "--out".to_string(),
+            out_text.clone(),
+        ])
+        .unwrap();
+        assert!(out.join("include/registry_like.hpp").is_file());
+        assert!(out.join("src/registry_like.cpp").is_file());
+        let manifest = fs::read_to_string(out.join("sdk.json")).unwrap();
+        assert!(manifest.contains("\"language\": \"cpp\""), "{manifest}");
+        assert!(
+            manifest.contains("\"generator_id\": \"clevis/cpp\""),
+            "{manifest}"
+        );
+        assert!(manifest.contains("\"mode\": \"both\""), "{manifest}");
+
+        sdk(&[
+            "check".to_string(),
+            dir_text.clone(),
+            "--lang".to_string(),
+            "cpp".to_string(),
+            "--mode".to_string(),
+            "both".to_string(),
+            "--out".to_string(),
+            out_text.clone(),
+        ])
+        .unwrap();
+
+        let error = sdk(&[
+            "generate".to_string(),
+            dir_text,
+            "--lang".to_string(),
+            "cobol".to_string(),
+            "--out".to_string(),
+            temp.0.join("sdk-bad").to_string_lossy().to_string(),
+        ])
+        .unwrap_err();
+        assert!(error.contains("unsupported SDK language"), "{error}");
+    }
+
+    #[test]
     fn rpc_bundle_rejects_duplicate_plugin_ids_with_bundle_context() {
         let temp = temp_dir("duplicate");
         let root = &temp.0;
