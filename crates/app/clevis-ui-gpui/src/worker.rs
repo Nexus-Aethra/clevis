@@ -3,6 +3,7 @@ use crate::launch::{LaunchEntriesResponse, LaunchEntryView};
 use clevis_rpc::{AuditEvent, AuditListResponse, ControlSnapshot};
 use clevis_ui::{ActionResponse, SyncResponse, UiSurface, UiTone};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
@@ -146,6 +147,261 @@ fn shorten(text: String, max: usize) -> String {
     short
 }
 
+type SurfaceKey = (String, String);
+
+/// Latest known bridge seq per `(owner, surface_id)`.
+///
+/// The bridge keeps one global seq counter, but an action only bumps the
+/// stored seq of the surface its callback updated; other surfaces keep their
+/// previous per-surface seq. A successful [`ActionResponse`] reports the
+/// current global seq, which equals the targeted surface's stored seq. Sync
+/// responses carry authoritative per-surface seqs and the complete surface
+/// set whenever `changed` is true.
+#[derive(Default, Debug)]
+struct SurfaceSeqTracker {
+    seqs: HashMap<SurfaceKey, u64>,
+    /// Latest global bridge seq observed from a sync or action response.
+    global: Option<u64>,
+}
+
+impl SurfaceSeqTracker {
+    /// Reconcile with a sync response. The bridge returns the full surface set
+    /// whenever `changed` is true (and always after a bridge generation
+    /// change), so the table is replaced in that case. An unchanged response
+    /// carries no surfaces and must not clear cached knowledge.
+    fn observe_sync(&mut self, response: &SyncResponse, previous_bridge: Option<&str>) {
+        let bridge_changed = previous_bridge != Some(response.bridge_id.as_str());
+        self.global = Some(response.seq);
+        if !response.changed && !bridge_changed {
+            return;
+        }
+        self.seqs.clear();
+        for surface in &response.surfaces {
+            self.seqs.insert(
+                (
+                    surface.owner.clone(),
+                    surface.contribution.surface_id.clone(),
+                ),
+                surface.seq,
+            );
+        }
+    }
+
+    /// Fold a successful action response into the tracker.
+    ///
+    /// The bridge bumps the global counter only when this action's callback
+    /// returned an `updated` contribution, and then it moves only the targeted
+    /// surface's stored seq to the new global seq. When the global seq does not
+    /// advance, the target's stored seq is unchanged: the response still
+    /// carries the global value, which may be ahead of this surface because a
+    /// different surface was updated earlier. Overwriting the target with that
+    /// global value would make its next action look stale, so a per-surface
+    /// entry moves only when the global watermark advanced.
+    fn observe_action(&mut self, owner: &str, surface_id: &str, seq: u64) {
+        let previous_global = self.global;
+        self.global = Some(match previous_global {
+            Some(global) => global.max(seq),
+            None => seq,
+        });
+        let advanced = match previous_global {
+            Some(global) => seq > global,
+            None => true,
+        };
+        if !advanced {
+            return;
+        }
+        let key = (owner.to_string(), surface_id.to_string());
+        let entry = self.seqs.entry(key).or_insert(seq);
+        *entry = (*entry).max(seq);
+    }
+
+    /// Drop cached knowledge after a STALE_SURFACE/STALE_BRIDGE rejection so
+    /// the next sync re-establishes authoritative seqs.
+    fn invalidate(&mut self, owner: &str, surface_id: &str) {
+        self.seqs
+            .remove(&(owner.to_string(), surface_id.to_string()));
+    }
+
+    /// Resolve the seq to send for a command. Cached authoritative knowledge
+    /// wins, but the result never goes below the seq carried by the UI
+    /// command (the UI snapshot can be older than the worker cache).
+    fn resolve(&self, owner: &str, surface_id: &str, command_seq: u64) -> u64 {
+        match self
+            .seqs
+            .get(&(owner.to_string(), surface_id.to_string()))
+            .copied()
+        {
+            Some(known) => known.max(command_seq),
+            None => command_seq,
+        }
+    }
+
+    #[cfg(test)]
+    fn replace<I>(&mut self, surfaces: I)
+    where
+        I: IntoIterator<Item = (String, String, u64)>,
+    {
+        self.seqs.clear();
+        let mut global: Option<u64> = None;
+        for (owner, surface_id, seq) in surfaces {
+            global = Some(global.map_or(seq, |current| current.max(seq)));
+            self.seqs.insert((owner, surface_id), seq);
+        }
+        self.global = global;
+    }
+
+    #[cfg(test)]
+    fn get(&self, owner: &str, surface_id: &str) -> Option<u64> {
+        self.seqs
+            .get(&(owner.to_string(), surface_id.to_string()))
+            .copied()
+    }
+}
+
+/// Extract the machine-readable RPC error code from the `code: message`
+/// string produced by [`ControlClient::json_call`].
+fn rpc_error_code(error: &str) -> Option<&str> {
+    error.split_once(':').map(|(code, _)| code.trim())
+}
+
+/// Run one ui-bridge sync, updating the cursor, surface cache, seq tracker and
+/// forwarding `WorkerEvent::Remote`. Returns the delay until the next poll, or
+/// `None` when the event channel closed and the worker must stop.
+fn sync_remote(
+    client: &ControlClient,
+    event_tx: &Sender<WorkerEvent>,
+    bridge_id: &mut Option<String>,
+    since_seq: &mut Option<u64>,
+    last_remote: &mut Vec<UiSurface>,
+    last_remote_error: &mut Option<String>,
+    surface_seqs: &mut SurfaceSeqTracker,
+) -> Option<Duration> {
+    let previous_bridge = bridge_id.clone();
+    let request = json!({
+        "bridge_id": bridge_id,
+        "since_seq": since_seq,
+    });
+    let response = match client.ui_json("sync", &request).and_then(|value| {
+        serde_json::from_value::<SyncResponse>(value)
+            .map_err(|error| format!("decode ui sync: {error}"))
+    }) {
+        Ok(response) => response,
+        Err(error) => {
+            let error = shorten(error, 300);
+            if last_remote_error.as_deref() != Some(error.as_str()) {
+                *last_remote_error = Some(error.clone());
+                if !send(
+                    event_tx,
+                    WorkerEvent::Remote {
+                        changed: false,
+                        surfaces: Vec::new(),
+                        error: Some(error),
+                    },
+                ) {
+                    return None;
+                }
+            }
+            return Some(Duration::from_millis(900));
+        }
+    };
+    surface_seqs.observe_sync(&response, previous_bridge.as_deref());
+    *bridge_id = Some(response.bridge_id);
+    *since_seq = Some(response.seq);
+    let changed = response.changed;
+    if changed {
+        *last_remote = response.surfaces;
+    }
+    let error_changed = last_remote_error.is_some();
+    *last_remote_error = None;
+    if (changed || error_changed)
+        && !send(
+            event_tx,
+            WorkerEvent::Remote {
+                changed,
+                surfaces: last_remote.clone(),
+                error: None,
+            },
+        )
+    {
+        return None;
+    }
+    // Poll fast enough that live streaming surface updates reach the window in
+    // several visible frames per second without flooding the control socket
+    // (~12 Hz when idle).
+    Some(Duration::from_millis(80))
+}
+
+/// Send one ui-bridge action and fold the response into the seq tracker.
+/// On STALE_SURFACE/STALE_BRIDGE the cached seq is invalidated and a sync runs
+/// immediately so later commands already queued in this drain batch use
+/// authoritative seqs instead of repeating the rejection.
+///
+/// Returns `None` when the event channel closed; `Some(true)` when a stale
+/// rejection triggered an immediate resync; `Some(false)` otherwise.
+#[allow(clippy::too_many_arguments)]
+fn execute_action(
+    client: &ControlClient,
+    event_tx: &Sender<WorkerEvent>,
+    payload: &Value,
+    owner: &str,
+    surface_id: &str,
+    failure_label: &str,
+    surface_seqs: &mut SurfaceSeqTracker,
+    bridge_id: &mut Option<String>,
+    since_seq: &mut Option<u64>,
+    last_remote: &mut Vec<UiSurface>,
+    last_remote_error: &mut Option<String>,
+) -> Option<bool> {
+    match client.ui_json("action", payload) {
+        Ok(value) => match serde_json::from_value::<ActionResponse>(value) {
+            Ok(response) => {
+                if response.ok {
+                    surface_seqs.observe_action(owner, surface_id, response.seq);
+                }
+                Some(false)
+            }
+            Err(error) => {
+                if !notice(
+                    event_tx,
+                    format!("action response decode failed: {error}"),
+                    UiTone::Danger,
+                ) {
+                    return None;
+                }
+                Some(false)
+            }
+        },
+        Err(error) => {
+            let stale = matches!(
+                rpc_error_code(&error),
+                Some("STALE_SURFACE" | "STALE_BRIDGE")
+            );
+            if !notice(
+                event_tx,
+                shorten(format!("{failure_label}: {error}"), 240),
+                UiTone::Danger,
+            ) {
+                return None;
+            }
+            if stale {
+                surface_seqs.invalidate(owner, surface_id);
+                sync_remote(
+                    client,
+                    event_tx,
+                    bridge_id,
+                    since_seq,
+                    last_remote,
+                    last_remote_error,
+                    surface_seqs,
+                )
+                .map(|_delay| true)
+            } else {
+                Some(false)
+            }
+        }
+    }
+}
+
 fn run_worker(
     client: ControlClient,
     command_rx: Receiver<WorkerCommand>,
@@ -162,6 +418,7 @@ fn run_worker(
     let mut last_launch_error: Option<String> = None;
     let mut last_remote: Vec<UiSurface> = Vec::new();
     let mut last_remote_error: Option<String> = None;
+    let mut surface_seqs = SurfaceSeqTracker::default();
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -301,11 +558,12 @@ fn run_worker(
                         next_remote_poll = Instant::now();
                         continue;
                     }
+                    let effective_seq = surface_seqs.resolve(&owner, &surface_id, seq);
                     let action_payload = json!({
                         "bridge_id": current_bridge,
                         "owner": owner,
                         "surface_id": surface_id,
-                        "seq": seq,
+                        "seq": effective_seq,
                         "node_id": node_id,
                         "action": action,
                         "value": {
@@ -318,29 +576,26 @@ fn run_worker(
                         },
                     });
                     let _ = payload;
-                    match client.ui_json("action", &action_payload) {
-                        Ok(value) => {
-                            if let Err(error) = serde_json::from_value::<ActionResponse>(value) {
-                                if !notice(
-                                    &event_tx,
-                                    format!("action response decode failed: {error}"),
-                                    UiTone::Danger,
-                                ) {
-                                    return;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            if !notice(
-                                &event_tx,
-                                shorten(format!("paste image action: {error}"), 240),
-                                UiTone::Danger,
-                            ) {
-                                return;
-                            }
-                        }
-                    }
-                    next_remote_poll = Instant::now();
+                    let Some(resynced) = execute_action(
+                        &client,
+                        &event_tx,
+                        &action_payload,
+                        &owner,
+                        &surface_id,
+                        "paste image action",
+                        &mut surface_seqs,
+                        &mut bridge_id,
+                        &mut since_seq,
+                        &mut last_remote,
+                        &mut last_remote_error,
+                    ) else {
+                        return;
+                    };
+                    next_remote_poll = if resynced {
+                        Instant::now() + Duration::from_millis(80)
+                    } else {
+                        Instant::now()
+                    };
                 }
                 WorkerCommand::RemoteAction {
                     owner,
@@ -361,98 +616,57 @@ fn run_worker(
                         next_remote_poll = Instant::now();
                         continue;
                     };
+                    let effective_seq = surface_seqs.resolve(&owner, &surface_id, seq);
+                    let failure_label = format!("{owner} / {action}");
                     let mut payload = json!({
                         "bridge_id": current_bridge,
                         "owner": owner,
                         "surface_id": surface_id,
-                        "seq": seq,
+                        "seq": effective_seq,
                         "node_id": node_id,
                         "action": action,
                     });
                     if let Some(value) = value {
                         payload["value"] = value;
                     }
-                    match client.ui_json("action", &payload) {
-                        Ok(value) => {
-                            if let Err(error) = serde_json::from_value::<ActionResponse>(value) {
-                                if !notice(
-                                    &event_tx,
-                                    format!("action response decode failed: {error}"),
-                                    UiTone::Danger,
-                                ) {
-                                    return;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            if !notice(
-                                &event_tx,
-                                shorten(format!("{owner} / {action}: {error}"), 240),
-                                UiTone::Danger,
-                            ) {
-                                return;
-                            }
-                        }
-                    }
-                    next_remote_poll = Instant::now();
+                    let Some(resynced) = execute_action(
+                        &client,
+                        &event_tx,
+                        &payload,
+                        &owner,
+                        &surface_id,
+                        &failure_label,
+                        &mut surface_seqs,
+                        &mut bridge_id,
+                        &mut since_seq,
+                        &mut last_remote,
+                        &mut last_remote_error,
+                    ) else {
+                        return;
+                    };
+                    next_remote_poll = if resynced {
+                        Instant::now() + Duration::from_millis(80)
+                    } else {
+                        Instant::now()
+                    };
                 }
             }
         }
 
         let now = Instant::now();
         if now >= next_remote_poll {
-            let request = json!({
-                "bridge_id": bridge_id,
-                "since_seq": since_seq,
-            });
-            match client.ui_json("sync", &request).and_then(|value| {
-                serde_json::from_value::<SyncResponse>(value)
-                    .map_err(|error| format!("decode ui sync: {error}"))
-            }) {
-                Ok(response) => {
-                    bridge_id = Some(response.bridge_id);
-                    since_seq = Some(response.seq);
-                    let changed = response.changed;
-                    if changed {
-                        last_remote = response.surfaces;
-                    }
-                    let error_changed = last_remote_error.is_some();
-                    last_remote_error = None;
-                    if changed || error_changed {
-                        if !send(
-                            &event_tx,
-                            WorkerEvent::Remote {
-                                changed,
-                                surfaces: last_remote.clone(),
-                                error: None,
-                            },
-                        ) {
-                            return;
-                        }
-                    }
-                    // Poll fast enough that live streaming surface updates
-                    // reach the window in several visible frames per second
-                    // without flooding the control socket (~12 Hz when idle).
-                    next_remote_poll = Instant::now() + Duration::from_millis(80);
-                }
-                Err(error) => {
-                    let error = shorten(error, 300);
-                    if last_remote_error.as_deref() != Some(error.as_str()) {
-                        last_remote_error = Some(error.clone());
-                        if !send(
-                            &event_tx,
-                            WorkerEvent::Remote {
-                                changed: false,
-                                surfaces: Vec::new(),
-                                error: Some(error),
-                            },
-                        ) {
-                            return;
-                        }
-                    }
-                    next_remote_poll = Instant::now() + Duration::from_millis(900);
-                }
-            }
+            let Some(delay) = sync_remote(
+                &client,
+                &event_tx,
+                &mut bridge_id,
+                &mut since_seq,
+                &mut last_remote,
+                &mut last_remote_error,
+                &mut surface_seqs,
+            ) else {
+                return;
+            };
+            next_remote_poll = Instant::now() + delay;
         }
 
         let now = Instant::now();
@@ -605,8 +819,175 @@ fn package_success_message(value: &Value, fallback_format: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::package_success_message;
+    use super::*;
     use serde_json::json;
+
+    fn sync_response(
+        bridge_id: &str,
+        seq: u64,
+        changed: bool,
+        surfaces: Vec<UiSurface>,
+    ) -> SyncResponse {
+        SyncResponse {
+            protocol: clevis_ui::UI_PROTOCOL_VERSION,
+            bridge_id: bridge_id.into(),
+            seq,
+            changed,
+            surfaces,
+        }
+    }
+
+    fn surface(owner: &str, surface_id: &str, seq: u64) -> UiSurface {
+        let contribution: clevis_ui::UiContribution = serde_json::from_value(json!({
+            "protocol": clevis_ui::UI_PROTOCOL_VERSION,
+            "surface_id": surface_id,
+            "root": {"type": "text", "id": "t1", "text": "hi"}
+        }))
+        .unwrap();
+        UiSurface {
+            owner: owner.into(),
+            seq,
+            contribution,
+        }
+    }
+
+    #[test]
+    fn seq_tracker_falls_back_to_command_seq_when_unknown() {
+        let tracker = SurfaceSeqTracker::default();
+        assert_eq!(tracker.resolve("owner", "surface", 7), 7);
+    }
+
+    #[test]
+    fn seq_tracker_prefers_cached_seq_and_never_regresses() {
+        let mut tracker = SurfaceSeqTracker::default();
+        tracker.observe_action("owner", "surface", 10);
+        // The UI command still carries the stale seq from its last render.
+        assert_eq!(tracker.resolve("owner", "surface", 3), 10);
+        // Action responses are monotonic; a lower report must not roll back.
+        tracker.observe_action("owner", "surface", 8);
+        assert_eq!(tracker.resolve("owner", "surface", 3), 10);
+        // Different surfaces are tracked independently.
+        assert_eq!(tracker.resolve("owner", "other", 4), 4);
+    }
+
+    #[test]
+    fn seq_tracker_action_only_updates_target_surface() {
+        // The bridge uses one global counter: an update to surface B moves the
+        // global seq, but surface A's stored seq stays put.
+        let mut tracker = SurfaceSeqTracker::default();
+        tracker.replace([
+            ("a".to_string(), "s1".to_string(), 5),
+            ("b".to_string(), "s2".to_string(), 7),
+        ]);
+        tracker.observe_action("b", "s2", 8);
+        assert_eq!(tracker.get("a", "s1"), Some(5));
+        assert_eq!(tracker.get("b", "s2"), Some(8));
+        assert_eq!(tracker.resolve("a", "s1", 5), 5);
+        assert_eq!(tracker.resolve("b", "s2", 7), 8);
+    }
+
+    #[test]
+    fn seq_tracker_keeps_lagging_surface_when_action_skips_update() {
+        // Full sync at global 6 after surface a was updated: a.stored=6 while
+        // b.stored is still 5.
+        let mut tracker = SurfaceSeqTracker::default();
+        tracker.observe_sync(
+            &sync_response(
+                "b1",
+                6,
+                true,
+                vec![surface("a", "s1", 6), surface("b", "s2", 5)],
+            ),
+            Some("b1"),
+        );
+        // b's callback returns no `updated`: the global stays 6 and the
+        // ActionResponse.seq is the global 6, but b.stored.seq remains 5.
+        tracker.observe_action("b", "s2", 6);
+        assert_eq!(tracker.get("b", "s2"), Some(5));
+        assert_eq!(tracker.resolve("b", "s2", 5), 5);
+
+        // The next action on b must still carry 5 (not the global 6); a later
+        // update to a advances only a.
+        tracker.observe_action("a", "s1", 7);
+        assert_eq!(tracker.get("a", "s1"), Some(7));
+        assert_eq!(tracker.get("b", "s2"), Some(5));
+        assert_eq!(tracker.resolve("b", "s2", 5), 5);
+    }
+
+    #[test]
+    fn seq_tracker_same_surface_burst_follows_each_bump() {
+        let mut tracker = SurfaceSeqTracker::default();
+        tracker.observe_sync(
+            &sync_response("b1", 5, true, vec![surface("o", "s", 5)]),
+            Some("b1"),
+        );
+        // Rapid change_action / escape_action on the same surface, each
+        // callback updating the contribution and bumping the global seq.
+        tracker.observe_action("o", "s", 6);
+        assert_eq!(tracker.resolve("o", "s", 5), 6);
+        tracker.observe_action("o", "s", 7);
+        assert_eq!(tracker.resolve("o", "s", 6), 7);
+        // A no-update action in between does not roll the key backwards.
+        tracker.observe_action("o", "s", 7);
+        assert_eq!(tracker.resolve("o", "s", 6), 7);
+    }
+
+    #[test]
+    fn seq_tracker_invalidate_falls_back_to_command_seq() {
+        let mut tracker = SurfaceSeqTracker::default();
+        tracker.observe_action("owner", "surface", 12);
+        tracker.invalidate("owner", "surface");
+        assert_eq!(tracker.get("owner", "surface"), None);
+        assert_eq!(tracker.resolve("owner", "surface", 9), 9);
+    }
+
+    #[test]
+    fn seq_tracker_sync_replaces_only_when_changed_or_bridge_switches() {
+        let mut tracker = SurfaceSeqTracker::default();
+        tracker.replace([("a".to_string(), "s1".to_string(), 5)]);
+
+        // Unchanged sync carries no surfaces and must keep cached seqs.
+        let unchanged = sync_response("b1", 5, false, Vec::new());
+        tracker.observe_sync(&unchanged, Some("b1"));
+        assert_eq!(tracker.get("a", "s1"), Some(5));
+
+        // Changed sync is a full snapshot: removed surfaces disappear and
+        // seqs are reconciled to the bridge.
+        let changed = sync_response(
+            "b1",
+            9,
+            true,
+            vec![surface("a", "s1", 9), surface("c", "s3", 9)],
+        );
+        tracker.observe_sync(&changed, Some("b1"));
+        assert_eq!(tracker.get("a", "s1"), Some(9));
+        assert_eq!(tracker.get("c", "s3"), Some(9));
+        assert_eq!(tracker.get("b", "gone"), None);
+
+        // A new bridge generation resets the seq space even if the response
+        // were flagged unchanged (the server actually flags it changed).
+        let new_bridge = sync_response("b2", 1, false, Vec::new());
+        tracker.observe_sync(&new_bridge, Some("b1"));
+        assert_eq!(tracker.get("a", "s1"), None);
+    }
+
+    #[test]
+    fn rpc_error_code_reads_prefix_before_first_colon() {
+        assert_eq!(
+            rpc_error_code("STALE_SURFACE: surface changed: renderer has 1, bridge has 2"),
+            Some("STALE_SURFACE")
+        );
+        assert_eq!(
+            rpc_error_code("STALE_BRIDGE: renderer is attached to a different generation"),
+            Some("STALE_BRIDGE")
+        );
+        assert_eq!(
+            rpc_error_code("connect /tmp/x: no such file"),
+            Some("connect /tmp/x")
+        );
+        // Colon-less transport/decode messages carry no machine code.
+        assert_eq!(rpc_error_code("invalid control response length"), None);
+    }
 
     #[test]
     fn package_message_includes_format_and_full_path() {
