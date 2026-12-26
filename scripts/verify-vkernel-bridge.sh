@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+# End-to-end coexistence check for one clevis-host process running two
+# v-kernels (alpha/beta) together with per-v-kernel plugin-bridge worker
+# hosts.
+#
+#   * alpha loads plugin-bridge, routes /demo/probe to worker group g1 and
+#     executes plugin-bridge-probe inside a real `clevis-worker` child;
+#     ping/state/host_call RPCs cross the bridge and the worker HostApi.
+#   * beta gets its own isolated bridge socket/token but keeps everything
+#     local; no beta worker is ever spawned.
+#   * v-kernel control plane (list/status/start/stop) and data plane
+#     (vk data TablePut/TableGet) stay isolated between alpha and beta.
+#   * stopping a v-kernel / the host leaves no clevis-worker or clevis-host
+#     process behind.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+if [ -z "${CARGO:-}" ]; then
+  if [ -x /home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/cargo ]; then
+    CARGO=/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/cargo
+  else
+    CARGO="$(command -v cargo)"
+  fi
+fi
+export RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin/rustc}"
+PROFILE="${CLEVIS_PROFILE:-release}"
+
+if [ "${CLEVIS_SKIP_BUILD:-0}" != "1" ]; then
+  if [ "$PROFILE" = "release" ]; then
+    "$CARGO" build --release \
+      -p clevis-cli -p clevis-host -p clevis-worker \
+      -p clevis-bridge-plugin -p clevis-plugin-bridge-probe \
+      -p clevis-plugin-a -p clevis-plugin-b >/dev/null
+  else
+    "$CARGO" build \
+      -p clevis-cli -p clevis-host -p clevis-worker \
+      -p clevis-bridge-plugin -p clevis-plugin-bridge-probe \
+      -p clevis-plugin-a -p clevis-plugin-b >/dev/null
+  fi
+fi
+
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/$PROFILE"
+CLEVIS="$TARGET_DIR/clevis"
+HOST="$TARGET_DIR/clevis-host"
+WORKER="$TARGET_DIR/clevis-worker"
+[ -x "$CLEVIS" ] || { echo "missing built CLI: $CLEVIS" >&2; exit 1; }
+[ -x "$HOST" ] || { echo "missing built host: $HOST" >&2; exit 1; }
+[ -x "$WORKER" ] || { echo "missing built worker: $WORKER" >&2; exit 1; }
+
+EXT="$ROOT/.clevis-vkernel-bridge"
+rm -rf "$EXT"
+CONFIG_ROOT="$EXT/config-root"
+DATA_DIR="$EXT/user-data"
+PLUGIN_DIR="$EXT/plugins"
+mkdir -p "$CONFIG_ROOT" "$DATA_DIR" \
+  "$PLUGIN_DIR/sys/plugin-bridge" \
+  "$PLUGIN_DIR/plugin-a" \
+  "$PLUGIN_DIR/plugin-b" \
+  "$PLUGIN_DIR/plugin-bridge-probe"
+
+# System plugin under sys/ so the kernel catalog classifies it as system.
+cp plugins/sys/plugin-bridge/plugin.clevis "$PLUGIN_DIR/sys/plugin-bridge/"
+cp "$TARGET_DIR/libclevis_bridge_plugin.so" "$PLUGIN_DIR/sys/plugin-bridge/"
+
+# Ordinary v-kernel plugins (flat layout, matching verify-vkernel.sh).
+cp plugins/example/plugin-a/plugin.clevis "$PLUGIN_DIR/plugin-a/"
+cp "$TARGET_DIR/libclevis_plugin_a.so" "$PLUGIN_DIR/plugin-a/"
+cp plugins/example/plugin-b/plugin.clevis "$PLUGIN_DIR/plugin-b/"
+cp "$TARGET_DIR/libclevis_plugin_b.so" "$PLUGIN_DIR/plugin-b/"
+cp plugins/example/plugin-bridge-probe/plugin.clevis "$PLUGIN_DIR/plugin-bridge-probe/"
+cp "$TARGET_DIR/libclevis_plugin_bridge_probe.so" "$PLUGIN_DIR/plugin-bridge-probe/"
+
+SOCK="$DATA_DIR/run/clevis-host.sock"
+ALPHA_BRIDGE_SOCK="$DATA_DIR/run/bridge-alpha.sock"
+BETA_BRIDGE_SOCK="$DATA_DIR/run/bridge-beta.sock"
+HOST_PID=""
+
+teardown() {
+  if [ -n "$HOST_PID" ]; then
+    kill "$HOST_PID" 2>/dev/null || true
+    wait "$HOST_PID" 2>/dev/null || true
+    HOST_PID=""
+  fi
+  # Fallback for any worker whose bridge shutdown did not reap it.
+  pkill -f "clevis-worker --socket $DATA_DIR/run/bridge-" 2>/dev/null || true
+}
+cleanup() { teardown; }
+trap cleanup EXIT
+
+assert_contains() {
+  local haystack="$1" needle="$2" label="$3"
+  if [[ "$haystack" != *"$needle"* ]]; then
+    echo "ASSERT FAILED ($label): missing '$needle' in: $haystack" >&2
+    exit 1
+  fi
+}
+assert_not_contains() {
+  local haystack="$1" needle="$2" label="$3"
+  if [[ "$haystack" == *"$needle"* ]]; then
+    echo "ASSERT FAILED ($label): unexpected '$needle' in: $haystack" >&2
+    exit 1
+  fi
+}
+assert_eq() {
+  local actual="$1" expected="$2" label="$3"
+  if [ "$actual" != "$expected" ]; then
+    echo "ASSERT FAILED ($label): '$actual' != '$expected'" >&2
+    exit 1
+  fi
+}
+assert_json() {
+  local payload="$1" expression="$2" label="$3"
+  python3 -c 'import json,sys
+payload=json.loads(sys.argv[1]); expression=sys.argv[2]
+if not eval(expression, {}, {"d": payload}):
+    raise SystemExit(f"assertion failed: {expression}: {payload}")' "$payload" "$expression"
+}
+expect_fail() {
+  local label="$1"; shift
+  set +e
+  OUT="$("$@" 2>&1)"
+  local code=$?
+  set -e
+  if [ "$code" -eq 0 ]; then
+    echo "EXPECTED FAILURE ($label): $OUT" >&2
+    exit 1
+  fi
+}
+
+"$CLEVIS" init --config-root "$CONFIG_ROOT" --data-dir "$DATA_DIR" >/dev/null
+
+echo "== vk-bridge 1: headless host + alpha/beta v-kernels =="
+"$HOST" serve --headless --config-root "$CONFIG_ROOT" --plugin-dir "$PLUGIN_DIR" \
+  > "$EXT/host.log" 2>&1 &
+HOST_PID=$!
+for _ in $(seq 1 100); do
+  [ -S "$SOCK" ] && [ -f "$SOCK.token" ] && break
+  if ! kill -0 "$HOST_PID" 2>/dev/null; then
+    echo "headless host exited early" >&2
+    cat "$EXT/host.log" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+[ -S "$SOCK" ] || { echo "headless control socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
+
+vk() { "$CLEVIS" vkernel "$@" --config-root "$CONFIG_ROOT"; }
+
+# Runs `vk call` and prints the decoded inner plugin payload string.
+vk_payload() {
+  local raw
+  raw="$(vk call "$@")"
+  python3 -c 'import json,sys
+d=json.loads(sys.argv[1])
+assert d.get("ok") is True, d
+sys.stdout.write(d.get("payload") or "")' "$raw"
+}
+
+CREATE_ALPHA="$(vk create alpha --display-name Alpha \
+  --kernel-services nexusdb,storage-data \
+  --plugins plugin-a,plugin-b,plugin-bridge-probe)"
+assert_json "$CREATE_ALPHA" 'd["ok"] is True and d["vkernel"] == "alpha"' "create alpha"
+CREATE_BETA="$(vk create beta --display-name Beta \
+  --kernel-services nexusdb,storage-data \
+  --plugins plugin-a,plugin-b)"
+assert_json "$CREATE_BETA" 'd["ok"] is True and d["vkernel"] == "beta"' "create beta"
+
+vk start alpha >/dev/null
+vk start beta >/dev/null
+LIST_OUT="$(vk list)"
+assert_json "$LIST_OUT" \
+  'len([v for v in d["vkernels"] if v["running"]]) == 2 and any(v["id"]=="alpha" for v in d["vkernels"]) and any(v["id"]=="beta" for v in d["vkernels"])' \
+  "list shows alpha+beta running"
+STATUS_ALPHA="$(vk status alpha)"
+assert_json "$STATUS_ALPHA" '(d.get("info") or d).get("running") is True' "status alpha running"
+
+# Each v-kernel bootstraps its own bridge plugin + socket.
+[ -S "$ALPHA_BRIDGE_SOCK" ] || { echo "alpha bridge socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
+[ -S "$BETA_BRIDGE_SOCK" ] || { echo "beta bridge socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
+ALPHA_PING="$(vk_payload alpha /system/plugin-bridge/control ping)"
+assert_contains "$ALPHA_PING" '"ok":true' "alpha bridge control ping"
+BETA_STATUS="$(vk_payload beta /system/plugin-bridge/control status)"
+assert_contains "$BETA_STATUS" '"default_target":"local"' "beta bridge defaults to local"
+assert_not_contains "$BETA_STATUS" "/demo/probe" "beta has no probe policy"
+
+# Default policy keeps plugin-a/b local in both v-kernels.
+assert_contains "$(vk_payload alpha /demo/a ping --payload local-a)" 'pong A' "alpha plugin-a local before policy"
+assert_contains "$(vk_payload beta /demo/a ping --payload beta-local)" 'pong A' "beta plugin-a local"
+
+echo "== vk-bridge 2: alpha policy -> group:g1, restart to load probe remotely =="
+POLICY="$(vk_payload alpha /system/plugin-bridge/control set_policy \
+  --payload '{"path":"/demo/probe","target":"group:g1"}')"
+assert_contains "$POLICY" '"epoch":2' "alpha policy set bumps epoch"
+assert_contains "$POLICY" '"/demo/probe":"group:g1"' "alpha policy rule recorded"
+
+# Probe runs in a worker and calls plugin-b (and plugin-a streams) over HostApi.
+vk grant alpha plugin-bridge-probe /demo/a >/dev/null
+vk grant alpha plugin-bridge-probe /demo/b >/dev/null
+
+# Stop/re-start rebuilds the runtime: bridge reloads persisted policy and the
+# probe generation resolves to the remote group.
+vk stop alpha >/dev/null
+for _ in $(seq 1 50); do [ ! -e "$ALPHA_BRIDGE_SOCK" ] && break; sleep 0.1; done
+[ ! -e "$ALPHA_BRIDGE_SOCK" ] || { echo "alpha bridge socket left after stop" >&2; exit 1; }
+vk start alpha >/dev/null
+# Grants are persisted per v-kernel and re-applied; re-grant for the live runtime.
+vk grant alpha plugin-bridge-probe /demo/a >/dev/null
+vk grant alpha plugin-bridge-probe /demo/b >/dev/null
+sleep 0.3
+
+echo "== vk-bridge 3: real clevis-worker child executes probe over the bridge =="
+PROBE_PING="$(vk_payload alpha /demo/probe ping --payload from-alpha)"
+assert_eq "$PROBE_PING" 'pong probe: from-alpha' "remote probe ping via worker"
+
+WORKER_PID="$(pgrep -f "clevis-worker --socket $ALPHA_BRIDGE_SOCK" | head -1 || true)"
+[ -n "$WORKER_PID" ] || { echo "no clevis-worker for alpha bridge socket" >&2; cat "$EXT/host.log" >&2; exit 1; }
+WORKER_PPID="$(ps -o ppid= -p "$WORKER_PID" | tr -d ' ')"
+assert_eq "$WORKER_PPID" "$HOST_PID" "worker is a child of the clevis-host process"
+WORKER_COUNT="$(pgrep -x clevis-worker | wc -l | tr -d ' ')"
+assert_eq "$WORKER_COUNT" "1" "exactly one worker process (alpha g1)"
+
+PROBE_STATE_SET="$(vk_payload alpha /demo/probe state_set --payload 'k1=v1')"
+assert_contains "$PROBE_STATE_SET" 'ok' "remote probe state_set"
+PROBE_STATE_GET="$(vk_payload alpha /demo/probe state_get --payload k1)"
+assert_eq "$PROBE_STATE_GET" 'v1' "remote probe state_get through worker HostApi"
+
+PROBE_HOST_CALL="$(vk_payload alpha /demo/probe host_call --payload hi)"
+assert_eq "$PROBE_HOST_CALL" 'probe->B:pong B' "worker host_call reaches local plugin-b"
+
+PROBE_STREAM="$(vk_payload alpha /demo/probe stream_via_host --payload tag)"
+assert_eq "$PROBE_STREAM" 'chunk-1:tag|chunk-2|chunk-3' "worker host stream reaches plugin-a"
+
+GROUP_INFO="$(vk_payload alpha /system/plugin-bridge/control list_groups)"
+assert_contains "$GROUP_INFO" 'g1' "alpha group g1 registered"
+assert_contains "$GROUP_INFO" 'plugin-bridge-probe' "g1 owns the probe"
+ALPHA_STATUS="$(vk_payload alpha /system/plugin-bridge/control status)"
+assert_contains "$ALPHA_STATUS" '"/demo/probe":"group:g1"' "alpha status keeps probe rule"
+
+echo "== vk-bridge 4: beta stays local and isolated; no beta worker =="
+BETA_A="$(vk_payload beta /demo/a ping --payload beta-still-local)"
+assert_contains "$BETA_A" 'pong A' "beta plugin-a still local"
+BETA_B="$(vk_payload beta /demo/b ping --payload beta-b)"
+assert_contains "$BETA_B" 'pong B' "beta plugin-b still local"
+BETA_STATUS_2="$(vk_payload beta /system/plugin-bridge/control status)"
+assert_contains "$BETA_STATUS_2" '"default_target":"local"' "beta policy remains local"
+assert_not_contains "$BETA_STATUS_2" "/demo/probe" "beta never received alpha policy"
+BETA_WORKER="$(pgrep -f "clevis-worker --socket $BETA_BRIDGE_SOCK" || true)"
+assert_eq "$BETA_WORKER" "" "no worker spawned for beta"
+WORKER_COUNT_2="$(pgrep -x clevis-worker | wc -l | tr -d ' ')"
+assert_eq "$WORKER_COUNT_2" "1" "still only the alpha worker"
+expect_fail "beta does not host the probe" vk call beta /demo/probe ping --payload x
+
+echo "== vk-bridge 5: data plane isolation via vk data (TablePut/TableGet) =="
+declare_table() {
+  local vk_id="$1" req
+  req='{"version":1,"request_id":0,"op":{"SchemaDeclare":{"namespace":null,"table":"items","schema_version":1,"columns":[{"name":"id","logical_type":"bytes","nullable":false,"indexed":true}]}}}'
+  vk data "$vk_id" --request "$req" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True, d'
+}
+table_put() {
+  local vk_id="$1" key="$2" value="$3" req
+  req="$(python3 -c 'import json,sys
+print(json.dumps({"version":1,"request_id":1,"op":{"TablePut":{"namespace":None,"table":"items","key":list(sys.argv[1].encode()),"schema_version":1,"value":list(sys.argv[2].encode())}}}))' "$key" "$value")"
+  vk data "$vk_id" --request "$req" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True, d'
+}
+table_get() {
+  local vk_id="$1" key="$2" req
+  req="$(python3 -c 'import json,sys
+print(json.dumps({"version":1,"request_id":2,"op":{"TableGet":{"namespace":None,"table":"items","key":list(sys.argv[1].encode())}}}))' "$key")"
+  vk data "$vk_id" --request "$req" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True, d; print(bytes(d["payload"]).decode())'
+}
+declare_table alpha
+declare_table beta
+table_put alpha same-key alpha-row-secret
+table_put beta same-key beta-row-secret
+assert_eq "$(table_get alpha same-key)" "alpha-row-secret" "alpha table isolated"
+assert_eq "$(table_get beta same-key)" "beta-row-secret" "beta table isolated"
+
+echo "== vk-bridge 6: control plane stop/start on beta =="
+vk stop beta >/dev/null
+assert_json "$(vk status beta)" '(d.get("info") or d).get("running") is False' "beta stopped"
+vk start beta >/dev/null
+assert_json "$(vk status beta)" '(d.get("info") or d).get("running") is True' "beta restarted"
+assert_contains "$(vk_payload beta /demo/a ping --payload after-restart)" 'pong A' "beta local call after restart"
+BETA_WORKER_2="$(pgrep -f "clevis-worker --socket $BETA_BRIDGE_SOCK" || true)"
+assert_eq "$BETA_WORKER_2" "" "beta restart still spawns no worker"
+
+echo "== vk-bridge 7: graceful bridge shutdown + host stop cleans processes =="
+SHUTDOWN="$(vk_payload alpha /system/plugin-bridge/control shutdown)"
+assert_contains "$SHUTDOWN" '"ok":true' "alpha bridge control shutdown"
+for _ in $(seq 1 50); do
+  [ -z "$(pgrep -f "clevis-worker --socket $ALPHA_BRIDGE_SOCK" || true)" ] && break
+  sleep 0.1
+done
+assert_eq "$(pgrep -f "clevis-worker --socket $ALPHA_BRIDGE_SOCK" || true)" "" "alpha worker reaped by bridge shutdown"
+vk stop alpha >/dev/null 2>&1 || true
+vk stop beta >/dev/null 2>&1 || true
+
+teardown
+trap - EXIT
+for _ in $(seq 1 50); do
+  if [ -n "$HOST_PID" ] && kill -0 "$HOST_PID" 2>/dev/null; then sleep 0.1; else break; fi
+done
+if pgrep -x clevis-worker >/dev/null 2>&1; then
+  echo "ASSERT FAILED: clevis-worker still running after host stop" >&2
+  pgrep -af clevis-worker >&2
+  exit 1
+fi
+if pgrep -x clevis-host >/dev/null 2>&1; then
+  echo "ASSERT FAILED: clevis-host still running after stop" >&2
+  pgrep -af clevis-host >&2
+  exit 1
+fi
+
+rm -rf "$EXT"
+echo "verify-vkernel-bridge: ALL PASSED"

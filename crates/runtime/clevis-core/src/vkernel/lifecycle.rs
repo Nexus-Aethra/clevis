@@ -1,12 +1,14 @@
+use clevis_bridge_protocol::{BridgeClient, BRIDGE_PLUGIN_ID};
 use clevis_kernel_api::VKernelId;
 use clevis_manifest::{is_path_within, normalize_path, Layer};
 use clevis_rpc::{
     interface_catalog, PermissionStore, RpcRequest, RpcResponse, VKernelInfo, VKernelListResponse,
     VKernelPinSummary,
 };
-use clevis_trust::verify_library;
+use clevis_trust::{hex_encode, verify_library};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -296,6 +298,14 @@ impl Kernel {
             self.set_live_state(vk_id.as_str(), VKernelLiveState::Stopped);
             return Ok(());
         };
+        // Tear down this v-kernel's private worker groups before unloading the
+        // bridge plugin: the control shutdown kills clevis-worker children and
+        // removes the per-v-kernel socket. Best-effort; unload still proceeds.
+        if let Some(client) = runtime.runtime.bridge_client() {
+            let socket_path = client.socket_path().to_path_buf();
+            let _ = client.shutdown();
+            let _ = fs::remove_file(&socket_path);
+        }
         let shutdown = runtime.runtime.shutdown();
         drop(runtime);
         match shutdown {
@@ -702,6 +712,16 @@ impl Kernel {
         );
         let order = order_plugins(&entries, &record.plugins);
         let mut loaded = Vec::new();
+        // Worker-host coexistence: when the system `plugin-bridge` artifact is
+        // present in the catalog, give this v-kernel a private bridge socket,
+        // worker path and token, load the plugin before any selected plugin and
+        // install its BridgeClient. Policy and worker groups therefore stay
+        // isolated per v-kernel; without the artifact the runtime is unchanged.
+        let bridge = self.bootstrap_vkernel_bridge(&runtime, &vk_id)?;
+        if let Some(bridge) = &bridge {
+            entries.insert(BRIDGE_PLUGIN_ID.to_string(), bridge.entry.clone());
+            loaded.push(BRIDGE_PLUGIN_ID.to_string());
+        }
         for plugin_id in order {
             let entry = entries.get(&plugin_id).expect("ordered plugin exists");
             let system = entry.trust_class == "system";
@@ -762,6 +782,60 @@ impl Kernel {
             plugins: loaded,
             mounts,
         })
+    }
+
+    /// Loads the system `plugin-bridge` plugin into a freshly built v-kernel
+    /// runtime and installs a private [`BridgeClient`].
+    ///
+    /// Each v-kernel gets its own Unix socket under the opaque runtime `run/`
+    /// directory, its own random host token and its own worker path, so bridge
+    /// policy, worker groups and `clevis-worker` processes never cross
+    /// v-kernel boundaries. Returns `None` when no `plugin-bridge` artifact is
+    /// cataloged (the common headless/unit-test setup).
+    fn bootstrap_vkernel_bridge(
+        &self,
+        runtime: &Arc<Runtime>,
+        vk_id: &VKernelId,
+    ) -> Result<Option<VKernelBridgeBootstrap>, CoreError> {
+        let Some(entry) = self.core.catalog_entry(BRIDGE_PLUGIN_ID) else {
+            return Ok(None);
+        };
+        let system = entry.trust_class == "system";
+        let library = entry.library_path()?;
+        verify_library(
+            library,
+            &entry.manifest,
+            &self.core.trust_store,
+            self.core.trust_policy,
+            system,
+        )
+        .map_err(|error| {
+            CoreError::kernel(
+                "TRUST_DENIED",
+                format!("trust check {BRIDGE_PLUGIN_ID} for v-kernel {vk_id}: {error}"),
+            )
+        })?;
+        let run_dir = self.core.profile.data_dir.join("run");
+        let socket_path = run_dir.join(format!("bridge-{}.sock", vk_id.as_str()));
+        fs::create_dir_all(&run_dir).map_err(|error| {
+            CoreError::kernel(
+                "BRIDGE_INIT",
+                format!("create bridge run dir {}: {error}", run_dir.display()),
+            )
+        })?;
+        let worker_path = resolve_bridge_worker_path();
+        let token = generate_bridge_token().map_err(|error| {
+            CoreError::kernel("BRIDGE_INIT", format!("generate bridge token: {error}"))
+        })?;
+        let config = serde_json::json!({
+            "socket": socket_path.to_string_lossy().as_ref(),
+            "worker": worker_path.to_string_lossy().as_ref(),
+            "token": token,
+        });
+        let spec = build_plugin_spec(&entry, system);
+        runtime.load_plugin(library, spec, config.to_string().as_bytes())?;
+        runtime.set_bridge_client(BridgeClient::new(socket_path.clone()).with_token(token));
+        Ok(Some(VKernelBridgeBootstrap { entry }))
     }
 
     /// Public kernel-admin/test entry to route a plugin RPC into a v-kernel.
@@ -1104,6 +1178,43 @@ impl Kernel {
             request,
         ))
     }
+}
+
+struct VKernelBridgeBootstrap {
+    entry: CatalogEntry,
+}
+
+/// Resolves the `clevis-worker` executable for a v-kernel bridge.
+///
+/// `CLEVIS_WORKER` overrides the path (used by tests and packaged layouts);
+/// otherwise the worker is expected next to the running `clevis-host`
+/// executable, matching the legacy single-host bootstrap.
+fn resolve_bridge_worker_path() -> PathBuf {
+    if let Ok(value) = std::env::var("CLEVIS_WORKER") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("clevis-worker");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("clevis-worker")
+}
+
+fn generate_bridge_token() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 32];
+    let mut file = fs::File::open("/dev/urandom")
+        .map_err(|error| format!("open /dev/urandom for bridge token: {error}"))?;
+    file.read_exact(&mut bytes)
+        .map_err(|error| format!("read bridge token entropy: {error}"))?;
+    Ok(hex_encode(&bytes))
 }
 
 fn cleanup_loaded(runtime: &Arc<Runtime>, loaded: &[String]) {
