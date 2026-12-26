@@ -337,8 +337,8 @@ fn apply_private_dacl(path: &Path, inherit_to_children: bool) -> io::Result<()> 
     // Directory ACEs must be inheritable (OI/CI); otherwise changing the
     // directory DACL strips inherited access from existing children and new
     // files cannot be opened by the current user.
-    let flags = if inherit_to_children { "OICI;" } else { "" };
-    let sddl = format!("D:P(A;{flags}FA;;;{sid})(A;{flags}FA;;;SY)");
+    let flags = if inherit_to_children { "OICI" } else { "" };
+    let sddl = format!("D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)");
     let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
     let mut security_descriptor = std::ptr::null_mut();
     unsafe {
