@@ -1,0 +1,20 @@
+name: Windows compatibility
+
+on:
+  push:
+    branches: [feat/windows-compat]
+  pull_request:
+
+jobs:
+  windows-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace (all targets)
+        run: cargo check --workspace --all-targets --locked
+      - name: Test workspace (lib and bins)
+        run: cargo test --workspace --lib --bins --locked

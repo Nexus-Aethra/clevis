@@ -129,26 +129,24 @@ mod util;
 
 use git::build_git;
 use local::build_local;
-use util::{command_available, looks_like_git_source};
+use util::{command_available, looks_like_git_source, resolve_tool};
 
 pub fn list_backends() -> Vec<BackendInfo> {
     vec![
         BackendInfo {
             name: "cargo".into(),
-            available: command_available(
-                &std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
-            ),
+            available: command_available(&resolve_tool("CARGO", "cargo")),
             description: "Build Rust cdylib packages via cargo build --release".into(),
         },
         BackendInfo {
             name: "npm".into(),
-            available: command_available(&std::env::var("NPM").unwrap_or_else(|_| "npm".into())),
+            available: command_available(&resolve_tool("NPM", "npm")),
             description: "Build Node/native addon packages with scripts disabled during install"
                 .into(),
         },
         BackendInfo {
             name: "git".into(),
-            available: command_available("git"),
+            available: command_available(&resolve_tool("GIT", "git")),
             description: "Clone a fixed commit/tag and delegate to its ecosystem backend".into(),
         },
         BackendInfo {

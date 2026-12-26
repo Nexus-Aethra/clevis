@@ -279,16 +279,16 @@ fn resolve_clevis_binary() -> Result<PathBuf, String> {
             }
         }
     }
+    let binary_name = clevis_platform::paths::clevis_binary_name();
     if let Ok(executable) = std::env::current_exe() {
-        let sibling = executable.with_file_name("clevis");
+        let sibling = executable.with_file_name(&binary_name);
         if sibling.is_file() {
             return Ok(sibling);
         }
     }
-    Err(
-        "clevis CLI binary not found: place clevis next to the host executable or set CLEVIS_CLI_BIN"
-            .to_string(),
-    )
+    Err(format!(
+        "{binary_name} CLI binary not found: place {binary_name} next to the host executable or set CLEVIS_CLI_BIN"
+    ))
 }
 
 fn resolve_out_dir(

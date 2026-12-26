@@ -1,9 +1,6 @@
 use clevis_registry::{autostart_file_name, AutostartRecord};
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) enum RecordLookup {
     Missing,
@@ -12,17 +9,7 @@ pub(crate) enum RecordLookup {
 }
 
 pub(crate) fn absolute_display(path: &Path) -> String {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    fs::canonicalize(&absolute)
-        .unwrap_or(absolute)
-        .to_string_lossy()
-        .into_owned()
+    clevis_platform::fs::absolute_display(path)
 }
 
 pub(crate) fn record_file_path(dir: &Path, entry_id: &str) -> Result<PathBuf, String> {
@@ -66,27 +53,8 @@ pub(crate) fn lookup_record(dir: &Path, entry_id: &str) -> RecordLookup {
 }
 
 pub(crate) fn ensure_dir(dir: &Path) -> Result<(), String> {
-    if dir.is_dir() {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-            .map_err(|error| format!("chmod {}: {error}", dir.display()))?;
-        return Ok(());
-    }
-    if let Some(parent) = dir.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("create {}: {error}", parent.display()))?;
-        }
-    }
-    let mut builder = fs::DirBuilder::new();
-    builder.mode(0o700);
-    match builder.create(dir) {
-        Ok(()) => {
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(format!("create {}: {error}", dir.display())),
-    }
+    clevis_platform::fs::ensure_private_dir(dir)
+        .map_err(|error| format!("create private directory {}: {error}", dir.display()))
 }
 
 pub(crate) fn write_record(dir: &Path, record: &AutostartRecord) -> Result<PathBuf, String> {
@@ -97,36 +65,8 @@ pub(crate) fn write_record(dir: &Path, record: &AutostartRecord) -> Result<PathB
     let mut bytes =
         serde_json::to_vec_pretty(record).map_err(|error| format!("encode autostart: {error}"))?;
     bytes.push(b'\n');
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let temp = dir.join(format!(
-        ".{}.tmp-{}-{stamp}",
-        record.entry_id,
-        std::process::id()
-    ));
-    let result = (|| -> Result<(), String> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
-            .map_err(|error| format!("create {}: {error}", temp.display()))?;
-        file.write_all(&bytes)
-            .map_err(|error| format!("write {}: {error}", temp.display()))?;
-        let _ = file.sync_all();
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("chmod {}: {error}", temp.display()))?;
-        fs::rename(&temp, &target)
-            .map_err(|error| format!("rename {}: {error}", target.display()))?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o600));
+    clevis_platform::fs::write_private_file(&target, &bytes)
+        .map_err(|error| format!("write {}: {error}", target.display()))?;
     Ok(target)
 }
 
@@ -212,10 +152,14 @@ mod tests {
         let dir = temp_dir().join("autostart");
         let written = write_record(&dir, &record("system.status")).unwrap();
         assert_eq!(written, dir.join("system.status.json"));
-        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        let file_mode = fs::metadata(&written).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(&written).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
         match lookup_record(&dir, "system.status") {
             RecordLookup::Valid(found) => assert_eq!(found, record("system.status")),
             _ => panic!("expected valid record"),

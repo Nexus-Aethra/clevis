@@ -27,6 +27,10 @@ pub(crate) fn extract_global_token(mut args: Vec<String>) -> Result<Vec<String>,
     Ok(output)
 }
 
+pub(crate) fn default_control_socket() -> PathBuf {
+    clevis_platform::paths::default_cli_control_socket()
+}
+
 pub(crate) fn resolve_token(socket: &Path) -> String {
     if let Some(token) = TOKEN_OVERRIDE.get() {
         return token.clone();
@@ -36,9 +40,7 @@ pub(crate) fn resolve_token(socket: &Path) -> String {
             return token.trim().to_string();
         }
     }
-    let mut token_file = socket.as_os_str().to_os_string();
-    token_file.push(".token");
-    if let Ok(token) = std::fs::read_to_string(PathBuf::from(token_file)) {
+    if let Ok(token) = std::fs::read_to_string(clevis_platform::ipc::token_path(socket)) {
         return token.trim().to_string();
     }
     String::new()
@@ -63,7 +65,8 @@ pub(crate) fn control_request(
         request,
     };
     let envelope_bytes = encode_control(&envelope).map_err(|e| e.to_string())?;
-    let mut stream = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    let mut stream = clevis_platform::ipc::ControlStream::connect(socket)
+        .map_err(|e| format!("connect control endpoint {}: {e}", socket.display()))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|e| e.to_string())?;

@@ -31,6 +31,12 @@ pub(crate) const FONT_FALLBACKS: &[&str] = &[
     "Droid Sans Fallback",
     "DejaVu Sans",
     "Arial Unicode MS",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "SimSun",
+    "SimHei",
+    "Microsoft JhengHei",
+    "Segoe UI",
 ];
 
 fn font_fallbacks() -> FontFallbacks {

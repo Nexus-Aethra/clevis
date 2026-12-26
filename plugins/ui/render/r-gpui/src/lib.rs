@@ -90,11 +90,9 @@ impl UiRenderer {
         let mut start_error = None;
         match &control_socket {
             Some(socket) => {
-                let has_display = std::env::var_os("DISPLAY").is_some()
-                    || std::env::var_os("WAYLAND_DISPLAY").is_some();
-                if !has_display {
+                if !clevis_platform::paths::desktop_session_available() {
                     start_error = Some(
-                        "embedded UI not started: no DISPLAY or WAYLAND_DISPLAY available".into(),
+                        "embedded UI not started: no interactive desktop session available".into(),
                     );
                 } else {
                     match spawn_ui(socket.clone(), None, appearance) {

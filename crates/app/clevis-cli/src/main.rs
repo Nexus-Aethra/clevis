@@ -12,7 +12,6 @@ use clevis_trust::{hex_encode, PublicKey, SecretKey};
 use serde_json::json;
 use std::env;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -23,6 +22,7 @@ static TOKEN_OVERRIDE: OnceLock<String> = OnceLock::new();
 const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
 
 fn main() {
+    let _ = clevis_platform::console::enable_utf8_console();
     if let Err(err) = run() {
         eprintln!("error: {err}");
         std::process::exit(1);

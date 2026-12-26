@@ -3,8 +3,6 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -180,8 +178,7 @@ impl PublicKey {
 impl SecretKey {
     pub fn generate() -> Result<Self, TrustError> {
         let mut seed = [0u8; 32];
-        let mut file = fs::File::open("/dev/urandom")?;
-        file.read_exact(&mut seed)?;
+        clevis_platform::fs::fill_random(&mut seed)?;
         Ok(Self {
             inner: SigningKey::from_bytes(&seed),
         })
@@ -228,19 +225,11 @@ impl SecretKey {
             scheme: &'a str,
             secret_key: String,
         }
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
         let doc = KeyDoc {
             scheme: "ed25519",
             secret_key: hex_encode(&self.inner.to_bytes()),
         };
-        fs::write(path, serde_json::to_vec_pretty(&doc)?)?;
-        let mut perms = fs::metadata(path)?.permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(path, perms)?;
+        clevis_platform::fs::write_private_file(path, &serde_json::to_vec_pretty(&doc)?)?;
         Ok(())
     }
 
@@ -303,6 +292,7 @@ pub fn sign_library(
 fn signature_candidates(library: &Path) -> Vec<PathBuf> {
     let mut candidates = vec![signature_path(library)];
     if let Ok(canonical) = fs::canonicalize(library) {
+        let canonical = clevis_platform::fs::strip_verbatim_prefix(&canonical);
         let sig = signature_path(&canonical);
         if !candidates.contains(&sig) {
             candidates.push(sig);

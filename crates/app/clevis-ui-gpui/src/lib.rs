@@ -12,13 +12,19 @@ mod markdown;
 mod model;
 mod overlay;
 mod render;
+#[cfg(target_os = "linux")]
 mod screenshot;
+#[cfg(not(target_os = "linux"))]
+mod screenshot_stub;
 mod semantics;
 mod worker;
 
 pub use interaction::{InteractiveElement, TextInputError};
 pub use render::{AccentColor, AppearanceRuntime, AppearanceSettings, Theme, ThemeBase, ThemeMode};
+#[cfg(target_os = "linux")]
 pub use screenshot::{capture_window, window_geometry, Capture};
+#[cfg(not(target_os = "linux"))]
+pub use screenshot_stub::{capture_window, window_geometry, Capture};
 
 use app::ClevisUi;
 use control::ControlClient;

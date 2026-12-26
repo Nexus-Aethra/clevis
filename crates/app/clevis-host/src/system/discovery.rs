@@ -95,7 +95,7 @@ fn push_discovered(
     seen_dirs.insert(dir_key, context.to_string());
 
     let system_source = is_host_managed_plugin_path(plugin_dir, dir);
-    let common_source = dir.starts_with(plugin_dir.join("common"));
+    let common_source = is_under_plugin_dir(plugin_dir, dir, "common");
     if matches!(manifest.plugin.id.as_str(), "host" | "cli") {
         return Err(format!(
             "{context}: reserved internal identity {} cannot be loaded as a plugin",
@@ -181,10 +181,36 @@ fn collect_discovery_sources(dir: &Path, out: &mut Vec<DiscoverySource>) -> Resu
     Ok(())
 }
 
+fn canonical_plugin_relative(plugin_dir: &Path, path: &Path) -> PathBuf {
+    let base = std::fs::canonicalize(plugin_dir)
+        .map(|path| clevis_platform::fs::strip_verbatim_prefix(&path))
+        .unwrap_or_else(|_| plugin_dir.to_path_buf());
+    let target = std::fs::canonicalize(path)
+        .map(|path| clevis_platform::fs::strip_verbatim_prefix(&path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    target.strip_prefix(&base).unwrap_or(&target).to_path_buf()
+}
+
+fn is_under_plugin_dir(plugin_dir: &Path, path: &Path, top: &str) -> bool {
+    let relative = canonical_plugin_relative(plugin_dir, path);
+    relative
+        .components()
+        .next()
+        .map(|component| {
+            let value = component.as_os_str().to_string_lossy();
+            if cfg!(windows) {
+                value.eq_ignore_ascii_case(top)
+            } else {
+                value == top
+            }
+        })
+        .unwrap_or(false)
+}
+
 /// Plugins under the host-managed `sys` and `common` directories form the
 /// trusted system class; their artifacts do not require a separate signature.
 pub(crate) fn is_host_managed_plugin_path(plugin_dir: &Path, path: &Path) -> bool {
-    path.starts_with(plugin_dir.join("sys")) || path.starts_with(plugin_dir.join("common"))
+    is_under_plugin_dir(plugin_dir, path, "sys") || is_under_plugin_dir(plugin_dir, path, "common")
 }
 
 pub(crate) fn find_single_library(dir: &Path) -> Result<PathBuf, String> {
@@ -194,7 +220,7 @@ pub(crate) fn find_single_library(dir: &Path) -> Result<PathBuf, String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("read plugin package entry: {e}"))?;
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("so") {
+        if path.is_file() && clevis_platform::fs::is_dynamic_library(&path) {
             libraries.push(path);
         }
     }
@@ -205,7 +231,7 @@ pub(crate) fn find_single_library(dir: &Path) -> Result<PathBuf, String> {
         for entry in entries {
             let entry = entry.map_err(|e| format!("read plugin lib entry: {e}"))?;
             let path = entry.path();
-            if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("so") {
+            if path.is_file() && clevis_platform::fs::is_dynamic_library(&path) {
                 libraries.push(path);
             }
         }
@@ -215,7 +241,8 @@ pub(crate) fn find_single_library(dir: &Path) -> Result<PathBuf, String> {
         Ok(libraries.remove(0))
     } else {
         Err(format!(
-            "expected exactly one .so in {}, found {}",
+            "expected exactly one {} in {}, found {}",
+            clevis_platform::fs::dynamic_library_suffix(),
             dir.display(),
             libraries.len()
         ))
@@ -224,9 +251,12 @@ pub(crate) fn find_single_library(dir: &Path) -> Result<PathBuf, String> {
 
 fn relative_to(base: &Path, path: &Path) -> String {
     path.strip_prefix(base)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+        .map(clevis_platform::fs::portable_path_string)
+        .unwrap_or_else(|_| {
+            clevis_platform::fs::strip_verbatim_prefix(path)
+                .to_string_lossy()
+                .into_owned()
+        })
 }
 
 pub(crate) fn resolve_plugin_path(plugin_dir: &Path, stored: &str) -> PathBuf {
@@ -249,8 +279,12 @@ pub(super) fn resolve_cli_path(plugin_dir: &Path, raw: &str) -> PathBuf {
 
 pub(crate) fn path_for_record(plugin_dir: &Path, path: &Path) -> String {
     path.strip_prefix(plugin_dir)
-        .map(|relative| relative.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+        .map(clevis_platform::fs::portable_path_string)
+        .unwrap_or_else(|_| {
+            clevis_platform::fs::strip_verbatim_prefix(path)
+                .to_string_lossy()
+                .into_owned()
+        })
 }
 
 pub(crate) fn path_records(
@@ -330,7 +364,11 @@ mod tests {
             ));
         }
         fs::write(dir.join("plugin.clevis"), text).unwrap();
-        fs::write(dir.join("libfixture.so"), b"fixture").unwrap();
+        fs::write(
+            dir.join(clevis_platform::fs::dynamic_library_filename("fixture")),
+            b"fixture",
+        )
+        .unwrap();
     }
 
     fn write_bundle(root: &Path, entries: &[&str]) {
@@ -653,7 +691,13 @@ mod tests {
         let temp = temp_dir("fixture");
         copy_dir(&fixture, &temp.0);
         for rel in ["plugins/agent/tools", "plugins/agent/context"] {
-            fs::write(temp.0.join(rel).join("libfixture.so"), b"fixture").unwrap();
+            fs::write(
+                temp.0
+                    .join(rel)
+                    .join(clevis_platform::fs::dynamic_library_filename("fixture")),
+                b"fixture",
+            )
+            .unwrap();
         }
 
         let discovered = discover_plugins(&temp.0).unwrap();
