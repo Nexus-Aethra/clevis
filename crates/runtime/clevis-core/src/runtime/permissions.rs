@@ -29,6 +29,8 @@ impl Runtime {
             streams: Mutex::new(HashMap::new()),
             next_stream: AtomicU64::new(1),
             capability_authority: CapabilityAuthority::new(),
+            bridge_client: RwLock::new(None),
+            pending_remote: Mutex::new(HashSet::new()),
         }
     }
 

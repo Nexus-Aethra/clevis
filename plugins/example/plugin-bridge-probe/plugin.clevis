@@ -1,0 +1,30 @@
+plugin plugin-bridge-probe 0.1.0
+description Fixture plugin that exercises sync, async, stream, event and state host proxies when executed inside a clevis-worker
+mount /demo/probe
+state 1
+concurrency 2
+
+import /demo/a 1 {
+  description Ping and stream dependency provided by plugin-a
+  rpc ping(bytes) -> bytes
+  stream chunks(bytes) -> stream bytes
+}
+
+import /demo/b 1 {
+  description Ping dependency provided by plugin-b
+  rpc ping(bytes) -> bytes
+}
+
+provide /demo/probe 1 {
+  description Bridge probe service
+  rpc ping(bytes) -> bytes
+  rpc state_set(bytes) -> bytes
+  rpc state_get(bytes) -> bytes
+  rpc host_call(bytes) -> bytes
+  rpc async_call(bytes) -> bytes
+  rpc stream_via_host(bytes) -> bytes
+  rpc event_roundtrip(bytes) -> bytes
+  rpc slow(bytes) -> bytes
+  rpc large(bytes) -> bytes
+  rpc crash(bytes) -> bytes
+}

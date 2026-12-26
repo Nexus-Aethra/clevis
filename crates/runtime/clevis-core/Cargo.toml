@@ -7,6 +7,7 @@ edition = "2021"
 clevis-abi = { path = "../../foundation/clevis-abi" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }
 clevis-manifest = { path = "../../foundation/clevis-manifest" }
+clevis-bridge-protocol = { path = "../../foundation/clevis-bridge-protocol" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
 libloading = "0.8"
 libc = "0.2"

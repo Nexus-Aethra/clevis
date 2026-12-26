@@ -1,0 +1,245 @@
+use clevis_bridge_protocol::{
+    read_frame, write_frame, BridgeClient, ClientMessage, ExecutionPolicy, ExecutionTarget,
+    HostRequest, RemoteReady, ServerMessage, BRIDGE_PROTOCOL_VERSION,
+};
+use clevis_core::{PermissionStore, PluginSpec, Runtime};
+use clevis_rpc::{encode_response, RpcError, RpcRequest, RpcResponse, RPC_VERSION};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+struct MockBridge {
+    socket: PathBuf,
+    stop: Arc<AtomicBool>,
+    invokes: Arc<AtomicU64>,
+    streams: Arc<AtomicU64>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl MockBridge {
+    fn start() -> Self {
+        let socket = std::env::temp_dir().join(format!(
+            "clevis-core-bridge-test-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let invokes = Arc::new(AtomicU64::new(0));
+        let streams = Arc::new(AtomicU64::new(0));
+        let stop_thread = stop.clone();
+        let invokes_thread = invokes.clone();
+        let streams_thread = streams.clone();
+        let thread = thread::spawn(move || {
+            while !stop_thread.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let hello: Option<ClientMessage> =
+                            read_frame(&mut stream).expect("read hello");
+                        assert!(matches!(
+                            hello,
+                            Some(ClientMessage::HostHello { protocol })
+                                if protocol == BRIDGE_PROTOCOL_VERSION
+                        ));
+                        write_frame(
+                            &mut stream,
+                            &ServerMessage::HelloAck {
+                                protocol: BRIDGE_PROTOCOL_VERSION,
+                            },
+                        )
+                        .unwrap();
+                        let request: Option<ClientMessage> =
+                            read_frame(&mut stream).expect("read request");
+                        let (id, request) = match request {
+                            Some(ClientMessage::HostRequest { id, request }) => (id, request),
+                            other => panic!("unexpected bridge request: {other:?}"),
+                        };
+                        let result = handle_request(request, &invokes_thread, &streams_thread);
+                        write_frame(&mut stream, &ServerMessage::HostResponse { id, result })
+                            .unwrap();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("mock bridge accept failed: {error}"),
+                }
+            }
+        });
+        Self {
+            socket,
+            stop,
+            invokes,
+            streams,
+            thread: Some(thread),
+        }
+    }
+
+    fn client(&self) -> BridgeClient {
+        BridgeClient::new(self.socket.clone())
+    }
+}
+
+impl Drop for MockBridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+fn handle_request(
+    request: HostRequest,
+    invokes: &AtomicU64,
+    streams: &AtomicU64,
+) -> Result<Vec<u8>, RpcError> {
+    match request {
+        HostRequest::GetPolicy => {
+            let policy = ExecutionPolicy::default()
+                .with_rule("/demo/probe", ExecutionTarget::Group("g1".into()))
+                .unwrap();
+            Ok(bincode::serialize(&policy).unwrap())
+        }
+        HostRequest::EnsureRemote { group, spec } => {
+            assert_eq!(group, "g1");
+            assert_eq!(spec.plugin_id, "remote-probe");
+            assert_eq!(spec.services, vec!["/demo/probe".to_string()]);
+            let ready = RemoteReady {
+                plugin_id: spec.plugin_id,
+                group,
+                capabilities: clevis_abi::CAP_SYNC | clevis_abi::CAP_STREAM,
+                worker_pid: Some(std::process::id()),
+            };
+            Ok(bincode::serialize(&ready).unwrap())
+        }
+        HostRequest::Invoke { request, .. } => {
+            invokes.fetch_add(1, Ordering::SeqCst);
+            let payload = match request.method.as_str() {
+                "ping" => {
+                    let mut reply = b"remote:".to_vec();
+                    reply.extend_from_slice(&request.payload);
+                    reply
+                }
+                _ => {
+                    return Ok(encode_response(&RpcResponse {
+                        version: RPC_VERSION,
+                        id: request.id,
+                        ok: false,
+                        payload: Vec::new(),
+                        error: Some(RpcError::new("NOT_FOUND", "unknown method")),
+                    })
+                    .unwrap())
+                }
+            };
+            Ok(encode_response(&RpcResponse {
+                version: RPC_VERSION,
+                id: request.id,
+                ok: true,
+                payload,
+                error: None,
+            })
+            .unwrap())
+        }
+        HostRequest::Stream { request, .. } => {
+            streams.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(request.method, "chunks");
+            let mut first = b"chunk-a:".to_vec();
+            first.extend_from_slice(&request.payload);
+            let chunks = vec![first, b"chunk-b".to_vec()];
+            Ok(bincode::serialize(&chunks).unwrap())
+        }
+        HostRequest::Health { .. }
+        | HostRequest::RemoveRemote { .. }
+        | HostRequest::Close { .. }
+        | HostRequest::UnloadAll => Ok(Vec::new()),
+        other => Err(RpcError::new(
+            "NOT_SUPPORTED",
+            format!("mock bridge does not implement {other:?}"),
+        )),
+    }
+}
+
+#[test]
+fn remote_generation_handles_sync_async_and_stream_calls() {
+    let bridge = MockBridge::start();
+    let mut permissions = PermissionStore::default();
+    permissions.grant("cli", "/demo/probe");
+    let runtime = Arc::new(Runtime::with_policy(
+        permissions,
+        Duration::from_millis(10),
+        Duration::from_millis(50),
+    ));
+    runtime.set_bridge_client(bridge.client());
+
+    let artifact = std::env::temp_dir().join(format!(
+        "clevis-core-remote-artifact-{}-{}.bin",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&artifact, b"dummy remote plugin artifact").unwrap();
+    let mut spec = PluginSpec::new("remote-probe", vec!["/demo/probe".into()]);
+    spec.version = "0.1.0".into();
+    spec.state_schema = 1;
+    spec.mount = Some("/demo/probe".into());
+    spec.declared_mount = Some("/demo/probe".into());
+    runtime.load_plugin(&artifact, spec, b"{}").unwrap();
+
+    let request = |id: u64, method: &str, payload: &[u8]| RpcRequest {
+        version: RPC_VERSION,
+        id,
+        service: "/demo/probe".into(),
+        method: method.into(),
+        payload: payload.to_vec(),
+    };
+
+    let response = runtime
+        .invoke("cli", request(1, "ping", b"sync"))
+        .expect("remote sync invoke");
+    assert!(response.ok);
+    assert_eq!(response.payload, b"remote:sync");
+
+    let task = runtime
+        .invoke_async("cli", request(2, "ping", b"async"))
+        .expect("remote async invoke");
+    let response = runtime
+        .await_task_timeout("cli", task, Duration::from_secs(2))
+        .expect("remote async task");
+    assert!(response.ok);
+    assert_eq!(response.payload, b"remote:async");
+
+    let stream = runtime
+        .open_stream("cli", request(3, "chunks", b"tag"))
+        .expect("remote open_stream");
+    let first = runtime
+        .peek_stream("cli", stream)
+        .expect("peek stream")
+        .expect("first chunk");
+    assert_eq!(first, b"chunk-a:tag");
+    runtime.advance_stream("cli", stream).unwrap();
+    let second = runtime
+        .peek_stream("cli", stream)
+        .expect("peek stream")
+        .expect("second chunk");
+    assert_eq!(second, b"chunk-b");
+    runtime.advance_stream("cli", stream).unwrap();
+    assert!(runtime.peek_stream("cli", stream).unwrap().is_none());
+
+    assert_eq!(bridge.invokes.load(Ordering::SeqCst), 2);
+    assert_eq!(bridge.streams.load(Ordering::SeqCst), 1);
+
+    drop(runtime);
+    let _ = std::fs::remove_file(&artifact);
+}

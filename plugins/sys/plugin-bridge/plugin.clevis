@@ -1,0 +1,16 @@
+plugin plugin-bridge 0.1.0
+description Built-in system plugin that hosts worker plugin groups behind path execution policies
+mount /system/plugin-bridge
+state 1
+
+provide /system/plugin-bridge/control 1 {
+  description Control and monitoring interface for worker groups, policies and bridge status
+  rpc ping(bytes) -> bytes
+  rpc status(bytes) -> bytes
+  rpc get_policy(bytes) -> bytes
+  rpc set_policy(bytes) -> bytes
+  rpc list_groups(bytes) -> bytes
+  rpc restart_group(bytes) -> bytes
+  rpc stop_group(bytes) -> bytes
+  rpc shutdown(bytes) -> bytes
+}

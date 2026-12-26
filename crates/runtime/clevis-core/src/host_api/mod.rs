@@ -50,6 +50,7 @@ pub(crate) fn host_api() -> HostApi {
         interfaces_list: host_interfaces_list,
         gateway_invoke: host_gateway_invoke,
         gateway_audit: host_gateway_audit,
+        bridge_call: host_bridge_call,
     }
 }
 
@@ -140,6 +141,7 @@ unsafe fn write_bytes(
 }
 
 mod async_stream;
+mod bridge;
 mod caller;
 mod events;
 mod gateway;
@@ -149,7 +151,8 @@ mod shm;
 mod state;
 
 use async_stream::*;
-pub(crate) use caller::enter_invocation_caller;
+use bridge::*;
+pub(crate) use caller::{current_invocation_caller, enter_invocation_caller};
 use caller::{host_caller_id, host_caller_mount};
 use events::*;
 use gateway::*;

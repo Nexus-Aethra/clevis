@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb"];
+const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb", "plugin-bridge"];
 
 fn parse_payload<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, String> {
     if payload.is_empty() {

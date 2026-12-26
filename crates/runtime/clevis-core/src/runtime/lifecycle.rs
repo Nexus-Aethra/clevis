@@ -2,6 +2,56 @@ use super::routing::*;
 use super::*;
 
 impl Runtime {
+    /// Installs the Unix-socket client used to reach the `plugin-bridge`
+    /// system plugin. Without a client every generation stays local.
+    pub fn set_bridge_client(&self, client: clevis_bridge_protocol::BridgeClient) {
+        *self
+            .bridge_client
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some(client);
+    }
+
+    pub fn clear_bridge_client(&self) {
+        *self
+            .bridge_client
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
+    pub(crate) fn bridge_client(&self) -> Option<clevis_bridge_protocol::BridgeClient> {
+        self.bridge_client
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn register_pending_remote(&self, plugin_id: &str, generation_id: u64) {
+        self.pending_remote
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert((plugin_id.to_string(), generation_id));
+    }
+
+    /// Validates that a bridge host call originates from a worker-hosted
+    /// generation that is either still loading or currently owns the plugin.
+    pub(crate) fn validate_bridge_identity(&self, plugin_id: &str, generation_id: u64) -> bool {
+        if self
+            .pending_remote
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&(plugin_id.to_string(), generation_id))
+        {
+            return true;
+        }
+        let Ok(plugins) = self.plugins.lock() else {
+            return false;
+        };
+        let Some(meta) = plugins.get(plugin_id) else {
+            return false;
+        };
+        meta.current.id == generation_id && meta.current.is_remote()
+    }
+
     /// Returns (effective config, whether it should be written back to the store).
     /// Explicit config is always persisted; inherited config is reused untouched.
     pub(super) fn resolve_config(&self, plugin_id: &str, config: &[u8]) -> (Vec<u8>, bool) {
@@ -39,6 +89,65 @@ impl Runtime {
             )));
         }
         let id = self.next_generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(client) = self.bridge_client() {
+            match client.resolve_target(&spec.services) {
+                Ok(clevis_bridge_protocol::ExecutionTarget::Group(group)) => {
+                    let artifact_hash = clevis_trust::artifact_hash_hex(&path)
+                        .map_err(|error| CoreError::Load(error.to_string()))?;
+                    let remote_spec = clevis_bridge_protocol::RemotePluginSpec {
+                        plugin_id: spec.id.clone(),
+                        version: spec.version.clone(),
+                        library_path: path.to_string_lossy().into_owned(),
+                        artifact_hash: artifact_hash.clone(),
+                        interface_hash: spec.interface_hash,
+                        state_schema: spec.state_schema,
+                        concurrency: spec.concurrency.min(u32::MAX as usize) as u32,
+                        config: config.to_vec(),
+                        services: spec.services.clone(),
+                        logical_services: normalized_logical_services(spec),
+                        imports: spec.imports.clone(),
+                        interfaces: spec.interfaces.clone(),
+                        generation_id: id,
+                    };
+                    self.register_pending_remote(&spec.id, id);
+                    let _pending_remote = PendingRemoteGuard {
+                        runtime: self,
+                        plugin_id: spec.id.clone(),
+                        generation_id: id,
+                    };
+                    let ready = client
+                        .ensure_remote(&group, remote_spec)
+                        .map_err(|error| bridge_to_core_error(error, &spec.id))?;
+                    let capabilities = ready.capabilities;
+                    let token = self.capability_authority.issue(
+                        &spec.id,
+                        id,
+                        backend,
+                        capabilities,
+                        DEFAULT_TOKEN_TTL_MS,
+                    );
+                    return Ok(Arc::new(Generation::new_remote(
+                        id,
+                        spec,
+                        path,
+                        artifact_hash,
+                        config.to_vec(),
+                        backend,
+                        capabilities,
+                        token,
+                        client,
+                        group,
+                    )));
+                }
+                Ok(clevis_bridge_protocol::ExecutionTarget::Local) => {}
+                Err(error) => {
+                    eprintln!(
+                        "plugin-bridge policy lookup failed for {}: {error}; falling back to local execution",
+                        spec.id
+                    );
+                }
+            }
+        }
         let loaded = NativeLoader::load(&path, spec, self, config, id)?;
         let capabilities = loaded.info.capabilities;
         let token = self.capability_authority.issue(

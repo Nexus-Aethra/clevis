@@ -28,7 +28,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const SYSTEM_PLUGIN_REL: &str = "sys/nexusdb";
-const RESERVED_PERMISSION_IDS: &[&str] = &["host", "cli", "cli-control"];
+const BRIDGE_PLUGIN_ID: &str = "plugin-bridge";
+const RESERVED_PERMISSION_IDS: &[&str] = &["host", "cli", "cli-control", "plugin-bridge"];
 
 pub struct HostSystem {
     pub config: HostConfig,
@@ -289,15 +290,58 @@ impl HostSystem {
         }
         runtime.replace_permissions(effective);
 
+        // 3b. Preload the system plugin-bridge (when installed) after nexusdb
+        // and before ordinary plugins, so policy-routed loads can resolve a
+        // remote execution target immediately.
+        let mut preloaded: HashSet<String> = HashSet::from([system_id.clone()]);
+        let mut bridge_loaded = false;
+        if let Some(record) = plugins.get(BRIDGE_PLUGIN_ID).cloned() {
+            let manifest = manifests
+                .get(BRIDGE_PLUGIN_ID)
+                .ok_or_else(|| format!("missing manifest for {BRIDGE_PLUGIN_ID}"))?
+                .clone();
+            let library = resolve_plugin_path(&config.plugin_dir, &record.library_path);
+            let actual_hash = artifact_hash_hex(&library)
+                .map_err(|e| format!("hash system plugin {BRIDGE_PLUGIN_ID}: {e}"))?;
+            if record.artifact_hash.is_empty() || record.artifact_hash != actual_hash {
+                return Err(format!(
+                    "system plugin {BRIDGE_PLUGIN_ID} artifact hash mismatch; explicit re-admission required"
+                ));
+            }
+            verify_library(&library, &manifest, &trust_store, config.trust_policy, true)
+                .map_err(|e| format!("trust check system plugin {BRIDGE_PLUGIN_ID}: {e}"))?;
+            let worker = config
+                .bridge_worker
+                .clone()
+                .unwrap_or_else(resolve_bridge_worker_path);
+            let bridge_config = serde_json::json!({
+                "socket": config.bridge_socket.to_string_lossy(),
+                "worker": worker.to_string_lossy(),
+            })
+            .to_string()
+            .into_bytes();
+            let spec = build_plugin_spec(&manifest, record.mount.as_deref(), None, 1, true);
+            runtime
+                .load_plugin(&library, spec, &bridge_config)
+                .map_err(|e| format!("load system plugin {BRIDGE_PLUGIN_ID}: {e}"))?;
+            runtime.set_bridge_client(clevis_bridge_protocol::BridgeClient::new(
+                config.bridge_socket.clone(),
+            ));
+            preloaded.insert(BRIDGE_PLUGIN_ID.to_string());
+            bridge_loaded = true;
+        }
+
         // 4. Load enabled plugins in dependency order, cli-control first.
         let enabled: HashSet<String> = plugins
             .iter()
             .filter(|(plugin_id, record)| {
-                plugin_id.as_str() != system_id && record.enabled && record.auto_load
+                plugin_id.as_str() != system_id
+                    && !(bridge_loaded && plugin_id.as_str() == BRIDGE_PLUGIN_ID)
+                    && record.enabled
+                    && record.auto_load
             })
             .map(|(plugin_id, _)| plugin_id.clone())
             .collect();
-        let preloaded: HashSet<String> = HashSet::from([system_id.clone()]);
         let resolution = dependency_order(&enabled, &plugins, &manifests, &preloaded)?;
         let load_order = resolution.order.clone();
         let pending: Vec<String> = resolution.pending.iter().cloned().collect();
@@ -394,6 +438,26 @@ impl HostSystem {
         system.audit("host", "startup", "host", "ok", &pending_detail);
         Ok(system)
     }
+
+    /// Best-effort cleanup on SIGTERM/SIGINT: signal worker groups to stop
+    /// and flush NexusDB so HostContext state writes survive a host restart.
+    pub fn shutdown_for_signal(&self) {
+        for (service, method) in [
+            ("/system/plugin-bridge/control", "shutdown"),
+            ("/system/nexusdb/admin", "flush"),
+        ] {
+            let request = RpcRequest {
+                version: clevis_rpc::RPC_VERSION,
+                id: 0,
+                service: service.to_string(),
+                method: method.to_string(),
+                payload: Vec::new(),
+            };
+            if let Err(error) = self.runtime.invoke("host", request) {
+                eprintln!("shutdown cleanup {service}/{method} failed: {error}");
+            }
+        }
+    }
 }
 
 mod startup;
@@ -401,3 +465,15 @@ mod sync;
 
 use startup::{bootstrap_permissions, compute_paths, dependency_order, load_trust_store};
 pub(crate) use startup::{build_plugin_spec, is_system_manifest};
+
+fn resolve_bridge_worker_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("clevis-worker");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("clevis-worker")
+}
