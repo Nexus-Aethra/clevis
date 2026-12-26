@@ -431,6 +431,20 @@ fn short_image_key(png: &[u8]) -> String {
     format!("img-{:x}-{:x}.png", hasher.finish(), nanos & 0xffff_ffff)
 }
 
+/// Updates the edit baseline after a live `change_action` dispatch.
+///
+/// Only `last_committed` advances: it records the text already sent so that
+/// blur/Enter do not submit the same value again. `last_declared` must keep
+/// tracking the value last reported by the plugin protocol. Advancing it to
+/// the unconfirmed local draft would make the trailing
+/// `sync_interaction_elements` (invoked by `on_node_action_with_value`) compare
+/// the draft against the still-old declared value, conclude that the plugin
+/// changed the value, and reset the input text to the old/empty value after
+/// every keystroke.
+fn note_live_change_dispatched(state: &mut TextInputState, text: &str) {
+    state.last_committed = Some(text.to_string());
+}
+
 impl ClevisUi {
     fn focused_state(&self) -> Option<&TextInputState> {
         let focused = self.focused_input.as_ref()?;
@@ -568,8 +582,7 @@ impl ClevisUi {
             return;
         };
         let text = state.text.clone();
-        state.last_declared = Some(text.clone());
-        state.last_committed = Some(text.clone());
+        note_live_change_dispatched(state, &text);
         self.on_node_action_with_value(
             focused.origin,
             focused.node_id,
@@ -578,6 +591,23 @@ impl ClevisUi {
             Some(Value::String(text)),
             cx,
         );
+    }
+
+    /// Handles Ctrl+X: copies the focused selection to the clipboard and
+    /// deletes it, then dispatches a live change like the Backspace path.
+    fn cut_focused_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.focused_selected_text() else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let deleted = self.delete_focused_selection(window, cx);
+        if deleted {
+            self.dispatch_live_change(cx);
+        }
+        deleted
     }
 
     fn focused_selected_text(&self) -> Option<String> {
@@ -699,13 +729,7 @@ impl ClevisUi {
                     cx.stop_propagation();
                 }
                 "x" => {
-                    if let Some(text) = self.focused_selected_text() {
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            let deleted = self.delete_focused_selection(window, cx);
-                            let _ = deleted;
-                        }
-                    }
+                    self.cut_focused_selection(window, cx);
                     cx.stop_propagation();
                 }
                 "v" => {
@@ -1218,5 +1242,102 @@ mod tests {
         assert_eq!(state.text, "a");
         assert_eq!(state.marked, None);
         assert_eq!(state.cursor, 1);
+    }
+
+    /// Mirrors the declared-value adoption loop in
+    /// `ClevisUi::sync_interaction_elements` (app.rs): whenever the plugin
+    /// declared value differs from `last_declared`, the local draft is
+    /// replaced by the declared value.
+    fn sync_adopt_declared(state: &mut TextInputState, declared: Option<&str>) {
+        let declared = declared.map(str::to_string);
+        if state.last_declared != declared {
+            let text = declared.clone().unwrap_or_default();
+            state.text = text.clone();
+            state.cursor = utf16_len(&text);
+            state.anchor = None;
+            state.marked = None;
+            state.last_declared = declared;
+            state.last_committed = Some(text);
+        }
+    }
+
+    /// Mirrors the blur/Enter dedup check in `commit_focused_change`: a
+    /// change action is skipped while the text equals the committed baseline.
+    fn commit_would_fire(state: &TextInputState) -> bool {
+        state.last_committed.as_deref() != Some(state.text.as_str())
+    }
+
+    #[test]
+    fn live_change_dispatch_keeps_declared_baseline_and_preserves_draft() {
+        // ui-demo pattern: the plugin handles change_action but never echoes
+        // the input value, so the declared value stays `None` throughout.
+        let mut state = TextInputState {
+            text: String::new(),
+            cursor: 0,
+            anchor: None,
+            marked: None,
+            last_declared: None,
+            last_committed: Some(String::new()),
+        };
+        let mut declared: Option<&str> = None;
+
+        // First keystroke: edit, pre-dispatch sync, live dispatch, and the
+        // trailing sync inside on_node_action_with_value.
+        assert!(replace_range(&mut state, 0..0, "a", MAX_INPUT_VALUE_BYTES));
+        sync_adopt_declared(&mut state, declared);
+        let text = state.text.clone();
+        note_live_change_dispatched(&mut state, &text);
+        sync_adopt_declared(&mut state, declared);
+
+        assert_eq!(state.text, "a");
+        assert_eq!(state.last_declared, None);
+        assert_eq!(state.last_committed.as_deref(), Some("a"));
+        // Blur/Enter must not re-submit the dispatched text.
+        assert!(!commit_would_fire(&state));
+
+        // Second keystroke must not be reset by a stale declared baseline.
+        assert!(replace_range(&mut state, 1..1, "b", MAX_INPUT_VALUE_BYTES));
+        sync_adopt_declared(&mut state, declared);
+        let text = state.text.clone();
+        note_live_change_dispatched(&mut state, &text);
+        sync_adopt_declared(&mut state, declared);
+        assert_eq!(state.text, "ab");
+        assert_eq!(state.last_declared, None);
+        assert_eq!(state.last_committed.as_deref(), Some("ab"));
+
+        // Plugin writeback equal to the draft still synchronizes normally.
+        declared = Some("ab");
+        sync_adopt_declared(&mut state, declared);
+        assert_eq!(state.text, "ab");
+        assert_eq!(state.last_declared.as_deref(), Some("ab"));
+
+        // A further edit keeps the draft until the plugin responds.
+        assert!(replace_range(&mut state, 2..2, "c", MAX_INPUT_VALUE_BYTES));
+        sync_adopt_declared(&mut state, declared);
+        let text = state.text.clone();
+        note_live_change_dispatched(&mut state, &text);
+        sync_adopt_declared(&mut state, declared);
+        assert_eq!(state.text, "abc");
+        assert_eq!(state.last_declared.as_deref(), Some("ab"));
+
+        // Plugin normalization/rewrite overrides the local draft.
+        declared = Some("ABC");
+        sync_adopt_declared(&mut state, declared);
+        assert_eq!(state.text, "ABC");
+        assert_eq!(state.last_declared.as_deref(), Some("ABC"));
+        assert_eq!(state.last_committed.as_deref(), Some("ABC"));
+        assert!(!commit_would_fire(&state));
+    }
+
+    #[test]
+    fn live_change_dispatch_does_not_touch_declared_baseline() {
+        let mut state = state_with("old", 3);
+        state.last_declared = Some("old".to_string());
+        state.last_committed = Some("old".to_string());
+
+        note_live_change_dispatched(&mut state, "new");
+
+        assert_eq!(state.last_declared.as_deref(), Some("old"));
+        assert_eq!(state.last_committed.as_deref(), Some("new"));
     }
 }

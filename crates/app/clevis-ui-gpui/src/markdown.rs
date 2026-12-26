@@ -222,6 +222,27 @@ fn is_rule(line: &str) -> bool {
     trimmed.chars().all(|ch| ch == first)
 }
 
+/// Parses a fenced-code delimiter after leading indentation has been
+/// trimmed. Returns `(fence_char, run_length, remainder_after_run)` when the
+/// line starts with at least three identical backtick or tilde characters.
+///
+/// CommonMark treats backtick and tilde fences as distinct and a closing
+/// run must be at least as long as the opening run, so callers compare the
+/// returned character and length against the recorded opening fence.
+fn parse_fence_run(trimmed: &str) -> Option<(char, usize, &str)> {
+    let fence_char = trimmed.chars().next()?;
+    if !matches!(fence_char, '`' | '~') {
+        return None;
+    }
+    let run_length = trimmed.chars().take_while(|ch| *ch == fence_char).count();
+    if run_length < 3 {
+        return None;
+    }
+    // Fence characters are ASCII, so the character count is also a byte
+    // offset and lands on a UTF-8 boundary.
+    Some((fence_char, run_length, &trimmed[run_length..]))
+}
+
 fn parse_list_item(line: &str) -> Option<(u8, bool, String, &str)> {
     let leading_spaces = line.chars().take_while(|ch| *ch == ' ').count();
     let depth = ((leading_spaces / 2) as u8).min(MAX_LIST_DEPTH);
@@ -260,6 +281,7 @@ pub(crate) fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
     let mut quote_lines: Vec<&str> = Vec::new();
     let mut code_language: Option<String> = None;
     let mut code_lines: Vec<String> = Vec::new();
+    let mut code_fence: Option<(char, usize)> = None;
     let mut in_code = false;
 
     fn flush_paragraph(blocks: &mut Vec<MarkdownBlock>, paragraph: &mut Vec<MarkdownSpan>) {
@@ -282,14 +304,20 @@ pub(crate) fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
 
     for line in lines {
         if in_code {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let closes = match (code_fence, parse_fence_run(line.trim_start())) {
+                (Some((open_char, open_len)), Some((close_char, close_len, _rest))) => {
+                    open_char == close_char && close_len >= open_len
+                }
+                _ => false,
+            };
+            if closes {
                 let text = code_lines.join("\n");
                 blocks.push(MarkdownBlock::Code {
                     language: code_language.take(),
                     text,
                 });
                 code_lines.clear();
+                code_fence = None;
                 in_code = false;
             } else {
                 code_lines.push(line.to_string());
@@ -297,16 +325,12 @@ pub(crate) fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
         let trimmed_start = line.trim_start();
-        if trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~") {
+        if let Some((fence_char, fence_len, info)) = parse_fence_run(trimmed_start) {
             flush_paragraph(&mut blocks, &mut paragraph);
             flush_quote(&mut blocks, &mut quote_lines, &mut paragraph);
             in_code = true;
-            let fence = if trimmed_start.starts_with("```") {
-                "```"
-            } else {
-                "~~~"
-            };
-            let language = trimmed_start[fence.len()..].trim();
+            code_fence = Some((fence_char, fence_len));
+            let language = info.trim();
             code_language = if language.is_empty() {
                 None
             } else {
@@ -782,6 +806,75 @@ mod tests {
             }
         );
         assert_eq!(blocks[2], MarkdownBlock::Rule);
+    }
+
+    #[test]
+    fn code_fence_closes_only_on_matching_char_and_length() {
+        // A tilde fence cannot close a backtick block and vice versa.
+        let blocks = parse_markdown("```\ncode\n~~~\nstill code\n```");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            MarkdownBlock::Code { language, text } => {
+                assert_eq!(language, &None);
+                assert_eq!(text, "code\n~~~\nstill code");
+            }
+            other => panic!("expected one code block, got {other:?}"),
+        }
+
+        let blocks = parse_markdown("~~~\ncode\n```\nstill code\n~~~");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            MarkdownBlock::Code { text, .. } => assert_eq!(text, "code\n```\nstill code"),
+            other => panic!("expected one code block, got {other:?}"),
+        }
+
+        // A closing run shorter than the opening run is code content; an
+        // equal-or-longer run closes.
+        let blocks = parse_markdown("````\nbody\n```\nmore\n````");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            MarkdownBlock::Code { text, .. } => assert_eq!(text, "body\n```\nmore"),
+            other => panic!("expected one code block, got {other:?}"),
+        }
+
+        let blocks = parse_markdown("```\nbody\n````");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            MarkdownBlock::Code { text, .. } => assert_eq!(text, "body"),
+            other => panic!("expected one code block, got {other:?}"),
+        }
+
+        let blocks = parse_markdown("~~~~\nbody\n~~~\nmore\n~~~~~");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            MarkdownBlock::Code { text, .. } => assert_eq!(text, "body\n~~~\nmore"),
+            other => panic!("expected one code block, got {other:?}"),
+        }
+
+        // Indentation and trailing spaces on the closing line are tolerated.
+        let blocks = parse_markdown("```\nbody\n   ```   ");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            MarkdownBlock::Code { text, .. } => assert_eq!(text, "body"),
+            other => panic!("expected one code block, got {other:?}"),
+        }
+
+        // An unclosed fence runs to end of document.
+        let blocks = parse_markdown("```rust\nfn main() {}");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            MarkdownBlock::Code { language, text } => {
+                assert_eq!(language.as_deref(), Some("rust"));
+                assert_eq!(text, "fn main() {}");
+            }
+            other => panic!("expected one code block, got {other:?}"),
+        }
+
+        // A valid close resets parser state for following blocks.
+        let blocks = parse_markdown("```\nx\n```\nafter");
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(blocks[0], MarkdownBlock::Code { .. }));
+        assert!(matches!(blocks[1], MarkdownBlock::Paragraph(_)));
     }
 
     #[test]
