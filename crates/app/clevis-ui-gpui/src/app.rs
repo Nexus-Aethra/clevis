@@ -1612,6 +1612,29 @@ fn sort_remote_surfaces(surfaces: &mut Vec<&UiSurface>) {
     });
 }
 
+/// Whether a home layout may apply full-bleed chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BleedMode {
+    /// Settings shell: bleed chrome is ignored; slots keep padded chrome.
+    Disabled,
+    /// Home canvas: bleed is scoped per slot, and only an all-bleed layout
+    /// removes the shared canvas padding/gaps.
+    Home,
+}
+
+fn surface_is_bleed(surface: &UiSurface) -> bool {
+    surface.contribution.chrome == Some(UiChrome::Bleed)
+}
+
+/// A slot column is bleed only when every surface stacked in it asks for the
+/// bleed chrome. A mixed column keeps the ordinary gap/scroll chrome so a
+/// normal surface can never be clipped by the bleed `overflow_hidden` shell.
+/// The same predicate over the whole home entry list tells whether the shared
+/// canvas padding/gaps may be removed for an all-bleed home.
+fn slot_is_bleed(entries: &[(UiSurface, ActionOrigin)]) -> bool {
+    !entries.is_empty() && entries.iter().all(|(surface, _)| surface_is_bleed(surface))
+}
+
 fn render_surface(
     surface: &UiSurface,
     origin: &ActionOrigin,
@@ -1723,26 +1746,27 @@ fn render_slot_column(
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
-    full_bleed: bool,
+    column_bleed: bool,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
     let mut el = div()
         .id(id)
         .flex()
         .flex_col()
-        .gap(px(if full_bleed { 0. } else { 12. }))
+        .gap(px(if column_bleed { 0. } else { 12. }))
         .h_full()
         .min_h(px(0.))
         .min_w(px(0.));
-    // A full-bleed column is an app shell: it must hand the viewport height to
+    // A bleed column is an app shell: it must hand the viewport height to
     // the contributed root so inner scroll regions can grow. Scrolling here
     // would give children an intrinsic height and break bottom-pinned nodes.
-    el = if full_bleed {
+    // Ordinary columns keep the outer scroll so long content stays reachable.
+    el = if column_bleed {
         el.overflow_hidden()
     } else {
         el.overflow_y_scroll()
     };
-    if full_bleed && id == "clevis-ui-slot-left" {
+    if column_bleed && id == "clevis-ui-slot-left" {
         el = el.border_r_1().border_color(theme.divider());
     }
     el = match width {
@@ -1792,9 +1816,10 @@ fn render_slot_layout(
     theme: Theme,
     graph_view: GraphView,
     constrain_remote: bool,
-    full_bleed: bool,
+    bleed_mode: BleedMode,
     cx: &mut Context<ClevisUi>,
 ) -> AnyElement {
+    let all_bleed = bleed_mode == BleedMode::Home && slot_is_bleed(&entries);
     let mut by_slot: BTreeMap<u8, Vec<(UiSurface, ActionOrigin)>> = BTreeMap::new();
     for (surface, origin) in entries {
         by_slot
@@ -1824,10 +1849,17 @@ fn render_slot_layout(
     let right = take(UiSlot::Right);
     let bottom = take(UiSlot::Bottom);
 
+    // Bleed is scoped to the slot that actually owns bleed surfaces; ordinary
+    // columns keep their gap/scroll chrome even when another slot is bleed.
+    let left_bleed = bleed_mode == BleedMode::Home && slot_is_bleed(&left);
+    let center_bleed = bleed_mode == BleedMode::Home && slot_is_bleed(&center);
+    let right_bleed = bleed_mode == BleedMode::Home && slot_is_bleed(&right);
+    let container_gap = if all_bleed { 0. } else { 12. };
+
     let mut layout = div()
         .flex()
         .flex_col()
-        .gap(px(if full_bleed { 0. } else { 12. }))
+        .gap(px(container_gap))
         .w_full()
         .flex_1()
         .min_h(px(0.))
@@ -1846,7 +1878,7 @@ fn render_slot_layout(
     let mut middle = div()
         .flex()
         .flex_row()
-        .gap(px(if full_bleed { 0. } else { 12. }))
+        .gap(px(container_gap))
         .flex_1()
         .min_h(px(0.))
         .min_w(px(0.))
@@ -1860,7 +1892,7 @@ fn render_slot_layout(
             theme,
             graph_view,
             constrain_remote,
-            full_bleed,
+            left_bleed,
             cx,
         ));
     }
@@ -1873,7 +1905,7 @@ fn render_slot_layout(
             theme,
             graph_view,
             constrain_remote,
-            full_bleed,
+            center_bleed,
             cx,
         ));
     } else if !left.is_empty() && !right.is_empty() {
@@ -1888,7 +1920,7 @@ fn render_slot_layout(
             theme,
             graph_view,
             constrain_remote,
-            full_bleed,
+            right_bleed,
             cx,
         ));
     }
@@ -2313,7 +2345,15 @@ impl Render for ClevisUi {
             let category_content = if entries.is_empty() {
                 render_settings_empty(theme)
             } else {
-                render_slot_layout(entries, &*self, theme, graph_view, true, false, cx)
+                render_slot_layout(
+                    entries,
+                    &*self,
+                    theme,
+                    graph_view,
+                    true,
+                    BleedMode::Disabled,
+                    cx,
+                )
             };
             content = content.gap(px(12.)).p(px(16.)).pb(px(72.));
             let shell = render_settings_shell(
@@ -2356,15 +2396,22 @@ impl Render for ClevisUi {
                     })
                 })
                 .collect();
-            let full_bleed = entries
-                .iter()
-                .any(|(surface, _)| surface.contribution.chrome == Some(UiChrome::Bleed));
-            if !full_bleed {
+            // The shared canvas padding/gaps are removed only for an
+            // all-bleed home. In a mixed home ordinary slots keep their
+            // inset and scroll; bleed is applied per slot inside the layout.
+            let all_bleed = slot_is_bleed(&entries);
+            if !all_bleed {
                 content = content.gap(px(12.)).p(px(16.)).pb(px(72.));
             }
             self.auto_focus_visible_input(&entries, window, cx);
             content = content.child(render_slot_layout(
-                entries, &*self, theme, graph_view, false, full_bleed, cx,
+                entries,
+                &*self,
+                theme,
+                graph_view,
+                false,
+                BleedMode::Home,
+                cx,
             ));
         }
         if let Ok(mut state) = self.interaction.lock() {
@@ -2379,5 +2426,72 @@ impl Render for ClevisUi {
             }
         }
         root.child(self.render_settings_orb(cx))
+    }
+}
+
+#[cfg(test)]
+mod bleed_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn surface(chrome: Option<UiChrome>) -> UiSurface {
+        let mut contribution: clevis_ui::UiContribution = serde_json::from_value(json!({
+            "protocol": clevis_ui::UI_PROTOCOL_VERSION,
+            "surface_id": "s1",
+            "root": {"type": "text", "id": "t1", "text": "hi"}
+        }))
+        .unwrap();
+        contribution.chrome = chrome;
+        UiSurface {
+            owner: "owner".into(),
+            seq: 1,
+            contribution,
+        }
+    }
+
+    fn entries(surfaces: Vec<UiSurface>) -> Vec<(UiSurface, ActionOrigin)> {
+        surfaces
+            .into_iter()
+            .map(|surface| (surface, ActionOrigin::Local))
+            .collect()
+    }
+
+    #[test]
+    fn empty_layout_is_not_bleed() {
+        assert!(!slot_is_bleed(&[]));
+    }
+
+    #[test]
+    fn pure_bleed_slot_is_bleed() {
+        let bleed = entries(vec![surface(Some(UiChrome::Bleed))]);
+        assert!(slot_is_bleed(&bleed));
+
+        let two = entries(vec![
+            surface(Some(UiChrome::Bleed)),
+            surface(Some(UiChrome::Bleed)),
+        ]);
+        assert!(slot_is_bleed(&two));
+    }
+
+    #[test]
+    fn ordinary_and_plain_surfaces_are_not_bleed() {
+        for chrome in [None, Some(UiChrome::Default), Some(UiChrome::Plain)] {
+            let slot = entries(vec![surface(chrome)]);
+            assert!(!slot_is_bleed(&slot), "chrome {chrome:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_slot_is_not_bleed_but_pure_bleed_slot_stays_bleed() {
+        let mixed = entries(vec![surface(Some(UiChrome::Bleed)), surface(None)]);
+        // A slot stacking bleed with an ordinary surface keeps normal chrome so
+        // the ordinary surface cannot be clipped by overflow_hidden; the same
+        // predicate over the whole home keeps the shared canvas padding.
+        assert!(!slot_is_bleed(&mixed));
+
+        let bleed_only = entries(vec![surface(Some(UiChrome::Bleed))]);
+        let ordinary_only = entries(vec![surface(None)]);
+        assert!(slot_is_bleed(&bleed_only));
+        assert!(!slot_is_bleed(&ordinary_only));
     }
 }
