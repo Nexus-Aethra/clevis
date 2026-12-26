@@ -308,7 +308,7 @@ candidate →│ Preparing │ ────────────────�
 
 ## 06 // 系统存储插件：NexusDB
 
-`/system/nexusdb` 是默认挂载的系统插件（crate `clevis-system-nexusdb`，依赖 NexusDB 固定 rev `4615a6e`）。宿主不直接链接 NexusDB，核心只依赖 `StateStore` 抽象，由宿主 `PluginStateStore` 适配器把 `host.state_*` 转发到 `/system/nexusdb/host`。
+`/system/nexusdb` 是默认挂载的系统插件（crate `clevis-system-nexusdb`，依赖 NexusDB 固定 rev `2263b60`）。宿主不直接链接 NexusDB，核心只依赖 `StateStore` 抽象，由宿主 `PluginStateStore` 适配器把 `host.state_*` 转发到 `/system/nexusdb/host`。
 
 ### 06.1 服务职责
 
@@ -491,7 +491,7 @@ TUI 设计要点：Tokyo-night 风格深色分层配色、无树形连接符、�
 - Linux（NativeBackend 使用 Unix `dlopen` / Unix control socket）；
 - Rust toolchain `1.100.1`（workspace edition 2021）；GPUI 0.3 需要该版本；
 - Linux 链接 GPUI 需要 `libxkbcommon-x11` 开发库；
-- NexusDB 通过 Git 固定 rev `4615a6e` 构建。
+- NexusDB 通过 Git 固定 rev `2263b60` 构建。
 
 ### 09.2 构建与演示
 

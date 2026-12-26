@@ -310,7 +310,7 @@ Hot reload guarantees:
 
 ## 06 // System Storage Plugin: NexusDB
 
-`/system/nexusdb` is mounted by default as a system plugin (crate `clevis-system-nexusdb`, pinned NexusDB rev `4615a6e`). The host does not link NexusDB directly; core depends only on the `StateStore` abstraction, and the host `PluginStateStore` adapter forwards `host.state_*` to `/system/nexusdb/host`.
+`/system/nexusdb` is mounted by default as a system plugin (crate `clevis-system-nexusdb`, pinned NexusDB rev `2263b60`). The host does not link NexusDB directly; core depends only on the `StateStore` abstraction, and the host `PluginStateStore` adapter forwards `host.state_*` to `/system/nexusdb/host`.
 
 ### 06.1 Service Responsibilities
 
@@ -493,7 +493,7 @@ TUI design: Tokyo-night inspired dark layered palette, no tree connector glyphs,
 - Linux (NativeBackend uses `dlopen` and Unix control socket);
 - Rust toolchain `1.100.1` (workspace edition 2021); GPUI 0.3 needs it;
 - Linux GPUI linking needs `libxkbcommon-x11` development files;
-- NexusDB is built from a pinned Git rev `4615a6e`.
+- NexusDB is built from a pinned Git rev `2263b60`.
 
 ### 09.2 Build & Demo
 
