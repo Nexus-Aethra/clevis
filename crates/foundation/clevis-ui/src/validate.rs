@@ -300,6 +300,7 @@ fn validate_node(
             payload,
             escape_action,
             image_paste_action,
+            live_change,
             ..
         } => {
             if let Some(label) = label {
@@ -323,6 +324,11 @@ fn validate_node(
             validate_identifier(action, "text input action", 64)?;
             if let Some(change_action) = change_action {
                 validate_identifier(change_action, "text input change action", 64)?;
+            }
+            if *live_change && change_action.is_none() {
+                return Err(format!(
+                    "text input node {id}: live_change requires change_action"
+                ));
             }
             if let Some(escape_action) = escape_action {
                 validate_identifier(escape_action, "text input escape action", 64)?;
@@ -751,14 +757,15 @@ fn validate_node(
             if tabs.len() > 8 {
                 return Err("tabs exceed max 8 entries".into());
             }
-            let mut tab_ids = HashSet::new();
             for tab in tabs {
                 stats.nodes = stats.nodes.saturating_add(1);
                 if stats.nodes > MAX_NODES {
                     return Err(format!("contribution exceeds max node count {MAX_NODES}"));
                 }
                 validate_identifier(&tab.id, "tab id", 64)?;
-                if !tab_ids.insert(tab.id.clone()) {
+                // Tab ids share the global element-id namespace with node ids:
+                // renderers key interactive elements by the tab id directly.
+                if !stats.ids.insert(tab.id.clone()) {
                     return Err(format!("duplicate tab id: {}", tab.id));
                 }
                 if tab.label.is_empty() {
@@ -903,8 +910,21 @@ fn validate_node(
                 validate_text(action_label, "empty state action label", 80, false)?;
                 add_text(stats, action_label)?;
             }
-            if action_label.is_some() && action.is_none() {
-                return Err("empty state action label requires an action".into());
+            // The renderer only draws the button when both label and action
+            // are present, while the snapshot collects the action whenever it
+            // is set; require the pair so no phantom action element is emitted.
+            match (action_label.is_some(), action.is_some()) {
+                (true, false) => {
+                    return Err(format!(
+                        "empty state node {id}: action label requires an action"
+                    ));
+                }
+                (false, true) => {
+                    return Err(format!(
+                        "empty state node {id}: action requires an action label"
+                    ));
+                }
+                _ => {}
             }
             if let Some(action) = action {
                 validate_identifier(action, "empty state action", 64)?;
