@@ -137,7 +137,7 @@ pub fn restrict_file(path: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        apply_private_dacl(path)
+        apply_private_dacl(path, false)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -156,7 +156,7 @@ pub fn restrict_dir(path: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        apply_private_dacl(path)
+        apply_private_dacl(path, true)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -276,7 +276,7 @@ pub fn portable_path_string(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn apply_private_dacl(path: &Path) -> io::Result<()> {
+fn apply_private_dacl(path: &Path, inherit_to_children: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::core::PWSTR;
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
@@ -334,7 +334,11 @@ fn apply_private_dacl(path: &Path) -> io::Result<()> {
         sid
     };
 
-    let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)");
+    // Directory ACEs must be inheritable (OI/CI); otherwise changing the
+    // directory DACL strips inherited access from existing children and new
+    // files cannot be opened by the current user.
+    let flags = if inherit_to_children { "OICI;" } else { "" };
+    let sddl = format!("D:P(A;{flags}FA;;;{sid})(A;{flags}FA;;;SY)");
     let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
     let mut security_descriptor = std::ptr::null_mut();
     unsafe {
@@ -424,7 +428,11 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("existing.txt");
+        fs::write(&existing, b"existing").unwrap();
         ensure_private_dir(&dir).unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"existing");
         let path = dir.join("secret.txt");
         write_private_file(&path, b"first").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"first");
