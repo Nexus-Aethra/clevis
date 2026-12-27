@@ -17,10 +17,10 @@
 
 ## 1. 环境与构建
 
-要求：Linux（NativeBackend 用 dlopen + Unix socket）、Rust 工具链 **1.100.1**（官方脚本硬编码 `/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu`）、NexusDB 由固定 git rev 构建。
+要求：Linux（NativeBackend 用 dlopen + Unix socket）、Rust 工具链 **1.100.1**（官方 verify 脚本硬编码本机 `$HOME/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu`；其他机器请用 `rustup toolchain list` 找到 1.100.1 的 sysroot 并替换 `$TC`）、NexusDB 由固定 git rev 构建。
 
 ```bash
-TC=/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu
+TC="${TC:-$HOME/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu}"   # 按本机 1.100.1 toolchain 实际路径替换
 export PATH="$TC/bin:$PATH"            # 本机 rustup 默认 stable 损坏，必须前置
 export RUSTC="$TC/bin/rustc"
 export RUSTUP_TOOLCHAIN=1.100.1
@@ -56,7 +56,8 @@ ln -sf $BIN/libclevis_plugin_b.so $P/example/plugin-b/
 
 ## 2. 全局行为、socket/token
 
-- `clevis --help`（或 `-h`/无参数）打印完整 usage。**没有 `--version`**（`unknown command: --version`）。绝大多数子命令**不接受 `--help`**（会被当成路径/未知选项报错）；`clevis repo help` 是例外。参数以 `crates/app/clevis-cli/src/cli_*.rs` 为准。
+- `clevis --help`（或 `-h`/无参数）打印完整 usage。**没有 `--version`**（`unknown command: --version`）。多数子命令**不接受 `--help`**（会被当成路径/未知选项报错），例外见下条。参数以 `crates/app/clevis-cli/src/cli_*.rs` 为准。
+- 帮助入口：顶层 `clevis --help`；另外 `clevis repo help`、`clevis vkernel --help|help|-h`、`clevis data-dir --help|help|-h` 也打印用法；其余子命令大多不支持 `--help`。
 - 全局 token 选项（可出现在 argv 任意位置）：`--token TOKEN`、`--token-file FILE`；或环境变量 `CLEVIS_CONTROL_TOKEN`；否则自动读取 `<socket>.token`（同目录，文件名= socket 路径 + `.token`）。优先级：`--token/--token-file` > `CLEVIS_CONTROL_TOKEN` > `<socket>.token` > 空。
 - 控制面帧：UDS 上 `u64` 大端长度前缀 + JSON 信封；读写超时 30s/5s；单帧上限 16 MiB；所有控制命令输出 JSON。
 - **默认 socket**：
@@ -85,7 +86,7 @@ ln -sf $BIN/libclevis_plugin_b.so $P/example/plugin-b/
 | `bridge_worker` | 自动找同目录 `clevis-worker` | `CLEVIS_WORKER` |
 | `db_shards` | `1` | `CLEVIS_DB_SHARDS` |
 | `trust_policy` | `permissive`（`permissive`/`strict`） | `CLEVIS_TRUST_POLICY` |
-| `trusted_keys` | 无 | `CLEVIS_TRUSTED_KEYS` |
+| `trusted_keys` | 无（单个公钥文件或目录路径） | `CLEVIS_TRUSTED_KEYS` |
 | `retire_delay_ms` | `10000` | `CLEVIS_RETIRE_DELAY_MS` |
 | `drain_timeout_ms` | `5000` | `CLEVIS_DRAIN_TIMEOUT_MS` |
 | `default_concurrency` | `1` | `CLEVIS_DEFAULT_CONCURRENCY` |
@@ -194,7 +195,7 @@ $CLEVIS install "$ART" --socket "$S"
 # {"artifact_hash":"...","interface_hash":"...","plugin_id":"plugin-a",
 #  "package_dir":"<plugin_dir>/.clevis-packages/plugin-a/0.1.0-<hash12>",
 #  "reload":{"status":"committed","old_generation":4,"new_generation":5,"services":["/demo/a"],...},
-#  "version":"0.1.0","enabled":true,"updated":true}
+#  "version":"0.1.0","enabled":true,"updated":false}   # 首次安装 false；更新已存在插件为 true
 ```
 
 - 产物布局 `<out>/<id>/<version>-<hash12>/{plugin.clevis,lib*.so,artifact.json}` + `<out>/.build-cache/target`。
@@ -211,6 +212,9 @@ $CLEVIS revoke cli /demo/a --socket "$S"
 
 $CLEVIS scope list --socket "$S"
 # {"policies":[{"default_grants":[],"required_trust":"system","scope":"/system","updated_at":...}]}
+# 前置：host 上必须已有插件挂载在 /team/alpha 之下（如 apply 把 plugin-a mount override 到 /team/alpha/a）；
+# 干净 host 只有 /system scope，直接 scope set /team/alpha 会报
+#   scope /team/alpha does not match any current aggregate node; mount a plugin under it first
 $CLEVIS scope set /team/alpha --default-grant /demo/b --default-grant /demo/a --trust ordinary --socket "$S"
 # {"ok":true,"policy":{"default_grants":["/demo/b","/demo/a"],"required_trust":"ordinary","scope":"/team/alpha",...}}
 $CLEVIS scope get /team/alpha --socket "$S"; $CLEVIS scope remove /team/alpha --socket "$S"
@@ -246,9 +250,9 @@ $CLEVIS plugin admit <id> --mount /system/<path> [--library PATH] [--manifest FI
 ```bash
 $CLEVIS config get plugin-a --socket "$S"
 # {"config":"{\"feature\":\"on\",\"n\":3}","found":true,"hex":"...","plugin_id":"plugin-a"}
-$CLEVIS config set plugin-a --json '{"feature":"on"}' --socket "$S"   # --json 的值是配置字符串本身
+$CLEVIS config set plugin-a --json '{"feature":"on"}' --socket "$S"   # --json 的值是配置字符串本身（同时传 --file 时 --file 优先）
 # {"applied":true,"plugin_id":"plugin-a","reload":{"new_generation":9,"old_generation":5,"status":"committed",...},"saved":true}
-$CLEVIS config set plugin-a --file /tmp/cw/cfg.bin --no-reload --socket "$S"   # 原样按文件字节保存
+$CLEVIS config set plugin-a --file /tmp/cw/cfg.json --no-reload --socket "$S"   # 按 UTF-8 文本读入并原样作为配置字符串保存（非 UTF-8 文件会报 stream did not contain valid UTF-8；普通 config set 不支持任意二进制配置）
 $CLEVIS config reload --socket "$S"   # 重读 host clevis.conf
 ```
 
@@ -270,7 +274,7 @@ $CLEVIS migrate status --socket "$S"               # {"sql":{"current_version":3
 
 ### 6.7 其他命令
 
-- `clevis backend list`（探测当前 PATH 的 cargo/npm/git/local）；`backend info <name> --socket S`；`backend capabilities --socket S`（host 侧 native/process/wasm 矩阵）。
+- `clevis backend list`（探测当前 PATH 的 cargo/npm/git/local）；`backend info <name>`（本地探测，不接受/忽略 `--socket`）；`backend capabilities --socket S`（host 侧 native/process/wasm 矩阵）。
 - `clevis trust keygen|sign|verify|verify-file`（见 `codegen-and-sdk.md` §8）。
 - `clevis registry list|show|register|package|desktop`、`clevis launch <entry-id> --socket S`、`clevis autostart list|enable|disable <id> --socket S`：桌面入口/启动引导；`registry list` 空时 `{"entries":[]}`；`launch` 缺失 `CONTROL_ERROR: launch entry not found: <id>`。
 - `clevis repo init | config show | import-legacy <plugin_dir> | list | show <id> | status | diff <revA> [revB] | publish | import-path | rollback | gc | resolve`（`$CLEVIS repo help` 查看完整用法）：profile 级内容寻址插件仓库，位于 `<data_dir>/kernel/repo`；`import-legacy` 需要目录中有 `.so`（或清单 artifact）；`repo list` 输出 `{"format_version":1,"revision":N,"revision_sha256":"...","entries":[...]}`；`repo show` 额外给 `package_path`；`repo diff` 给 `added/removed/changed`；`repo status` 给 `head_revision/packages_on_disk/missing_head_packages`。
@@ -378,12 +382,14 @@ kill -KILL $HPID 2>/dev/null || true
 ### 9.2 开发闭环：codegen → build → install → 热重载
 
 ```bash
+# 需先在另一个终端/§9.1 中保持 host 运行；S 指向同一实例 socket
+S="${S:-/tmp/cw-demo/control.sock}"
 P=/tmp/cg/plugin-a; rm -rf /tmp/cg; mkdir -p /tmp/cg
 cp -a "<repo>/plugins/example/plugin-a" "$P"
 "$CLEVIS" rpc generate "$P"
 "$CLEVIS" rpc check "$P"
 "$CLEVIS" idl export "$P" --out "$P.idl.json"
-for L in rust c cpp typescript python go; do
+for L in rust c cpp python go; do               # typescript 的 both 产物当前有已知语法缺陷，未列入
   "$CLEVIS" sdk generate "$P" --lang "$L" --mode both --out "/tmp/cg/sdk-$L"
   "$CLEVIS" sdk check    "$P" --lang "$L" --mode both --out "/tmp/cg/sdk-$L"
 done

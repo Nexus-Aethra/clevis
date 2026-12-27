@@ -22,7 +22,7 @@
 - 空行、行首/行尾空白忽略。
 - `description` 文本：裸文本、`"..."` 或 `'...'` 均可；成对引号必须包住 trim 后的整段；无转义解析（不要依赖 `\"`、`\n`）；内容不能为空、不能含控制字符。
 - `description` 允许出现在：顶层、`import { }`、`provide { }`（含 `initial`/`close` 块）；`struct` 块内**不允许**。
-- 除 `initial`/`close` 必须在 `plugin` 之后外，顶层语句顺序无硬性要求；但单值字段（`mount/state/priority/...`）不要重复写，重复多数会报 duplicate。
+- 除 `initial`/`close` 必须在 `plugin` 之后外，顶层语句顺序无硬性要求；但单值字段不要重复写：`mount`、`state` 重复会显式报 duplicate 错误；`priority`、`concurrency`、`backend`、`build`、`artifact` 重复时静默以后值覆盖（实测 `priority 1` 后 `priority 2` 得到 2），统一建议只写一次。
 
 ## 2. `plugin.clevis` 顶层语句总表
 
@@ -120,8 +120,8 @@ provide /demo/a 1 {
 - `provide <path> <u32-version> { ... }`：同一清单内 path 不可重复；`description` 必填；普通插件的 provide 路径必须位于 `mount` 下（`initial`/`close` 生成路径例外）。
 - **optional 语义**：非 optional import 找不到 provider 或版本不匹配时插件进入 `pending`，不被激活；optional 缺失只记录 `optional_missing`，不阻塞加载。依赖解析中，如果 import 是命名空间（如 `/ui`）且没有精确 path provider，会按前缀 union 匹配子树下的 providers。
 - **运行期 import 校验是路径级**：插件只能调用自己 provide 的服务，或位于某个 import 路径段边界子树内的服务；否则 `POLICY_DENIED`（第一层 grant 通过后才会走到这里）。不校验方法名或签名。
-- **interface hash**（FNV-1a 64，`Manifest::interface_hash()`）覆盖：plugin id；所有 struct（名、字段名、字段类型）；每个 provide（path、version、description、方法名/kind/input/output）；每个 import（path、version、optional、description、方法名/kind/input/output）。
-  **不覆盖**：插件 version、插件顶层 description、mount、state schema、priority、concurrency、backend/build/artifact、layer/requires。
+- **interface hash**（FNV-1a 64，`Manifest::interface_hash()`）覆盖：plugin id；所有 struct（名、字段名、字段类型）；每个 provide（path、version、方法名/kind/input/output）；每个 import（path、version、optional、方法名/kind/input/output）。
+  **不覆盖**：插件 version、插件顶层 description、provide/import 块的 `description`（改描述不会改变 `INTERFACE_HASH`）、mount、state schema、priority、concurrency、backend/build/artifact、layer/requires。
   loader 会把 descriptor 的 `interface_hash` 与清单计算值比对，不一致报 `ABI_MISMATCH`。
 
 ## 6. `initial` / `close` 生命周期接口
@@ -166,7 +166,7 @@ plugins {
 }
 ```
 
-- 语法：`bundle <id> <version>`（第一行）；可选 `description`；必填 `plugins { ... }`，每行一个**相对 bundle 根目录的目录路径**（无行内逗号，不是 YAML）。支持 `#` 注释、空行、引号描述。
+- 语法：`bundle <id> <version>`（第一行）；**必填 `description`**（缺失报 `bundle description is required`）；必填 `plugins { ... }`，每行一个**相对 bundle 根目录的目录路径**（无行内逗号，不是 YAML）。支持 `#` 注释、空行、引号描述。
 - 校验（`resolve_bundle`）：列出的目录存在且含 `plugin.clevis`；禁止绝对路径、`..`、反斜杠、空白、符号链接逃逸（canonicalize 后必须在 bundle 根内）；不能重复列出同一目录；跨插件重复 plugin id、重复 declared mount、重复 provide logical path（含生命周期路径）全部拒绝。错误带 `bundle.clevis` 路径与成员路径。
 - bundle **不检查**：mount 前缀重叠（运行时再拒）、mount override 后重复、priority 冲突、import 能否解析。
 - 发现规则：扫描时遇 `bundle.clevis` → 展开成员并按清单顺序加载，**停止向下递归**该目录；未列入 `plugins {}` 的目录不会被加载。含 `plugin.clevis` 的目录同样停止向下递归。点开头目录跳过。

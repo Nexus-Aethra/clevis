@@ -106,6 +106,8 @@ $CLEVIS sdk pack     <plugin-dir> --lang L --out DIR [--mode M] [--package P] [-
 
 ## 4. 各语言产物
 
+`--mode docs` 不生成代码：产物只有 `README.md` + `sdk.json`（`--lang` 仍必须是六种语言之一；不存在 `--lang docs`，会报 `unsupported SDK language: docs`）。
+
 | 语言 | 文件（相对 `--out`） | 说明 |
 |---|---|---|
 | `rust` | `src/lib.rs` | 多语言 SDK 形式（不是插件内 `src/generated/rpc/mod.rs`） |
@@ -114,7 +116,6 @@ $CLEVIS sdk pack     <plugin-dir> --lang L --out DIR [--mode M] [--package P] [-
 | `typescript` | `src/<pkg>.ts` | `Transport`/`Client`/`ServerHandler` + bytes |
 | `python` | `src/<pkg>.py` | 同上 |
 | `go` | `<pkg>/<pkg>.go` | 同上 |
-| `docs` | 仅 `README.md` | 按语言生成文档，不生成代码 |
 | 所有 | `sdk.json` | 清单与文件 hash |
 
 ### 4.1 C SDK
@@ -190,6 +191,10 @@ Client::Client(Transport& transport) : transport_ref_(transport) {}
 - **C++ 生成器不提供 CMake、socket、bincode codec 或插件 C ABI 适配**；与宿主交互的 transport 需要自行实现（例如经控制面 `clevis call` 或宿主 C ABI `PluginApi` 桥接）。结构体仅作为类型/字段骨架（默认值），payload 仍是原始 bytes。
 - 现有 `noexcept`/`std::` 处理已加固（PR #12）；如遇名称冲突按 §5 规则改名或显式 `--package`。
 
+### 4.3 其他语言的已知问题
+
+- **TypeScript（已知缺陷）**：当前 `server`/`both` 模式在生成 `static readonly PROVIDES: string[] = [ ... ]` 时直接输出 Rust 调试结构（如 `IrInterface { path: "/demo/a", ... }`），产物**不是合法 TypeScript、无法编译**；`--mode client` 也需实编译复核。`sdk check` 只比较 `sdk.json` 与文件内容 hash，不做语法/编译检查，因此会“通过”。使用 TS SDK 前必须自行修生成器或审阅产物；当前可放心使用 Rust/C/C++/Python（均已实测可编译，Go 未实测编译）。
+
 ## 5. 命名消毒规则
 
 - package 名默认由 plugin id 经 `sanitize_package` 得到：ASCII 字母数字转小写保留，其他字符替换 `_`，去首尾 `_`，空则 `clevis_sdk`；若以数字开头加前缀 `sdk_`。可用 `--package` 覆盖。
@@ -234,7 +239,7 @@ $CLEVIS plugin install <dir> --socket S      # 同一安装逻辑
 - 宿主要求目录含 `plugin.clevis` 且**恰好一个 `.so`**（根目录优先，其次 `lib/`）；`artifact.json` 存在则一并复制（可选）。
 - 保留 id 不能安装：`host`、`cli`、`cli-control`、`nexusdb`、`plugin-bridge`；系统 manifest 拒绝；`trust_class=system` 插件拒绝普通 update。
 - 安装前做信任校验与 descriptor/manifest 预览；复制到 `<plugin_dir>/.clevis-packages/<plugin_id>/<version>-<sha12>/`，更新插件记录（保留 enabled/auto_load/mount override 等），随后热加载/reload。
-- 成功输出形如：`{"plugin_id":"plugin-a","version":"0.1.0","artifact_hash":"...","interface_hash":"...","package_dir":"...","enabled":true,"updated":true,"reload":{"status":"committed","old_generation":4,"new_generation":5,"services":["/demo/a"],...}}`。
+- 成功输出形如：`{"plugin_id":"plugin-a","version":"0.1.0","artifact_hash":"...","interface_hash":"...","package_dir":"...","enabled":true,"updated":false,"reload":{"status":"committed","old_generation":4,"new_generation":5,"services":["/demo/a"],...}}`（首次安装 `updated:false`；对已存在插件执行 `install`/`update` 时 `updated:true`）。
 
 ## 8. 签名与 trust policy
 
@@ -245,7 +250,7 @@ $CLEVIS trust verify <plugin-id> --socket S      # 向宿主查询已加载插�
 $CLEVIS trust verify-file <lib.so> --pubkey keys/demo.key.pub [--sig FILE]   # 纯本地，不需要 socket
 ```
 
-- `trust_policy`（host conf）：`permissive`（默认）或 `strict`。`trusted_keys <pubkey-file>`（可多行/多文件，按源码）。
+- `trust_policy`（host conf）：`permissive`（默认）或 `strict`。`trusted_keys <pubkey-file-or-dir>`：当前配置项只接受**一个路径**（重复配置行不保证追加）；该路径是目录时加载目录内所有普通公钥文件（跳过 `.token`/`.sig`），是文件时只加载该文件。
 - `strict`：普通插件（非 `sys/**`、`common/**` 受管目录）必须带有效 `.sig`，否则 `signature required for plugin <id>`（host 直接退出或 reload 拒绝）。系统来源插件免签。
 - `permissive`：未签名可加载；但**如果库旁存在 `.sig` 而签名者不在 `trusted_keys` 中，会拒绝**（`untrusted signer for plugin <id>`）；要么删掉 `.sig`，要么把公钥加入 `trusted_keys`。
 - 签名覆盖库文件字节；重新编译会改变 artifact hash 使旧签名失效，需要重新 `trust sign`。

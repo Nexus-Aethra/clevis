@@ -5,7 +5,7 @@ description: Clevis 原生插件内核（插件 ABI v6 / HostApi v11）的开发
 
 # Clevis 开发指南（插件 / 挂载路由 / 接口 / CLI / 代码生成）
 
-适用基线：clevis 仓库 `feat/plugin-bridge` 基线 `e1819b9`（2026-12-27）：**插件 ABI v6**、**HostApi v11**（宿主协商 `9..=11`，`api_max == 10` 一律拒绝）、RPC v1、控制协议 v1。
+适用基线：clevis 基线提交 `e1819b9`（2026-12-27；父分支/基线分支 `feat/plugin-bridge`，本 skill 所在 PR 分支 `feat/clevis-dev-skills`）：**插件 ABI v6**、**HostApi v11**（宿主协商 `9..=11`，`api_max == 10` 一律拒绝）、RPC v1、控制协议 v1。
 命令行中 `$CLEVIS` = 已构建的 `clevis`，`$HOST` = `clevis-host`，`$WORKER` = `clevis-worker`（通常在同一 `target/release/` 下）。仓库根以 `$REPO` 表示。
 
 ## 1. 一分钟模型
@@ -127,10 +127,10 @@ $CLEVIS call /demo/a remember --hex <bincode hex> --socket "$SOCK"   # 类型化
 ```bash
 $CLEVIS grant cli /common/clevis-gateway --socket "$SOCK"
 $CLEVIS call /common/clevis-gateway discover --payload '{"query":"demo"}' --socket "$SOCK"
-$CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","method":"ping","payload":{"bytes_hex":"6869"}}' --socket "$SOCK"
+$CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","method":"ping","payload":"hi"}' --socket "$SOCK"
 ```
 
-（网关返回的是嵌套 JSON 字符串，需二次解析；详见 `doc/clevis-gateway.md`。）
+（网关返回的是嵌套 JSON 字符串，需二次解析；`payload` 按目标方法的 `TypeExpr` 从 JSON 转换：`bytes` 参数传 JSON 字符串（UTF-8 原始字节）或整数数组（原始字节）、其他 JSON 值按紧凑 JSON 字节；入参不支持 `{"bytes_hex":...}`（该形态只用于输出）。详见 `doc/clevis-gateway.md`。）
 
 ## 5. CLI 速查（先看这 10 条）
 
@@ -179,3 +179,4 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 - 报错速查：`AUTH_FAILED` → token/socket 不匹配；`PERMISSION_DENIED` → 缺 grant/scope 或 `/system` 边界；`POLICY_DENIED` → 插件 `import` 未声明目标路径；`NOT_FOUND` → 无路由/mount 改了/未启用；`mount conflict` / `provider conflict` → 路径冲突；`service ... is outside mount` → provide 不在 mount 下。完整表见 [references/cli-workflows.md](references/cli-workflows.md)。
 - worker（plugin-bridge）进程内插件可用普通 RPC/state/event/async/stream/caller，但 `shm_*`、gateway、kernel data/service 返回 `NOT_SUPPORTED`，`grant/revoke` 与 `bridge_call` 被拒；不要把这些插件放进 worker。
 - 文档可能滞后（README 曾写 HostApi v9；`PluginApi` 没有 `status` 函数；`initial` 不会自动执行）。**以源码与实测为准**，参考文件已按当前源码校正。
+- 代码生成器已知缺陷：`clevis sdk generate --lang typescript --mode both` 当前会把 Rust 调试结构拼进 `PROVIDES` 导致生成的 TS 文件不可编译（`sdk check` 只比对内容 hash，不做编译检查）；使用 TypeScript SDK 前必须实编译/审阅产物，或优先用 C/C++/Python/Rust。

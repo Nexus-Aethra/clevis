@@ -1,6 +1,6 @@
 # plugin-bridge worker 与 v-kernel / kernel-public 插件层
 
-> 基线：仓库 `e1819b9`。源码：`plugins/sys/plugin-bridge/src/lib.rs`、`crates/foundation/clevis-bridge-protocol/src/lib.rs`、`crates/app/clevis-worker/src/main.rs`、`crates/runtime/clevis-core/src/{bridge.rs,vkernel/*}`、`crates/runtime/clevis-worker-proxy/src/*`、`doc/clevis-bridge.md`、`scripts/verify-vkernel-bridge.sh`。
+> 基线：仓库 `e1819b9`。源码：`plugins/sys/plugin-bridge/src/lib.rs`、`crates/foundation/clevis-bridge-protocol/src/lib.rs`、`crates/app/clevis-worker/src/{main.rs,lib.rs}`、`crates/runtime/clevis-core/src/host_api/bridge.rs`、`crates/runtime/clevis-core/src/vkernel/*`、`doc/clevis-bridge.md`、`scripts/verify-vkernel-bridge.sh`。
 
 ## 1. 定位
 
@@ -39,8 +39,9 @@
 ```
 
 - `default_target` 目前**只允许 `"local"`**（传 `group:*` 报 `BAD_REQUEST: default_target must be local`）。
-- 规则 key 是**服务路径**（规范化路径，不能是 `/` 根；不能成环/冲突），value 是 `"local"` 或 `"group:<id>"`；group id 1..=64 字符，仅 ASCII 字母数字与 `_ - .`。
-- 匹配：**最长段边界前缀胜出**（`/demo/a` 覆盖 `/demo/a/x`，不覆盖 `/demo/ab`）；同一插件所有服务路径必须解析到同一 target，否则策略冲突拒绝。
+- 规则 key 是**服务路径**（规范化路径，不能是 `/` 根），value 是 `"local"` 或 `"group:<id>"`；group id 1..=64 字符，仅 ASCII 字母数字与 `_ - .`。
+- 匹配：**最长段边界前缀胜出**（`/demo/a` 覆盖 `/demo/a/x`，不覆盖 `/demo/ab`）。
+- **插件 generation 粒度**：一个插件最终只解析到一个执行 target。算法在该插件所有服务路径中取全局最长匹配规则；仅当多个路径命中**相同长度但不同 target** 的规则时报告 `conflicting execution targets`。若希望同一插件的不同服务分别运行在不同 worker group，当前 generation 粒度不支持，应拆分为不同插件，或调整规则使最终 target 唯一且符合预期。
 - `set_policy` 增量形式在现有 policy 上 `with_rule(path,target)`；`path_rules` 形式替换整表（`default_target` 省略即 `local`）。
 - 应用后 plugin-bridge 对受影响插件 generation 的目标重新判定并下发 worker 加载/重启 worker 组（`clevis plugin reload` 也可触发）。
 - 官方验证脚本示例（vkernel alpha 内）：`vkernel call alpha /system/plugin-bridge/control set_policy --payload '{"path":"/demo/probe","target":"group:g1"}'` → `get_policy`/`status` 出现 `"/demo/probe":"group:g1"`，重启组后 probe 远程加载。
@@ -50,14 +51,15 @@
 - 启动命令（源码）：`<bridge_worker> --socket <bridge_socket> --group <group_id> --token <随机 64 hex>`；stdio 为 null，stderr 不进宿主日志（排错看 worker 行为/GroupInfo.last_error）。
 - `bridge_socket`：host conf `bridge_socket`（默认 `<data_dir>/plugin-bridge.sock`）；v-kernel 为 `<data_dir or run_dir>/bridge-<vk-id>.sock`（run 目录 0700，socket 0600）。
 - `bridge_worker`：host conf `bridge_worker`，默认在 host 可执行文件同目录找 `clevis-worker`（找不到时报 spawn 错，GroupInfo.last_error 记录）。
-- worker 组首条请求到来时按需启动（lazy）；崩溃/失败后按 `restart_delay_ms`（配置）重启并累加 `restarts`/`failures`；`deactivate`/`shutdown` 时停止全部 worker。
+- worker 组首条请求到来时按需启动（lazy）；崩溃/失败后按重启延迟（plugin-bridge 内部配置 `restart_delay_ms`，默认 100ms、最小 10ms；目前未通过 host conf 暴露，普通 CLI 不可热改 system 插件配置）重启并累加 `restarts`/`failures`；`deactivate`/`shutdown` 时停止全部 worker。
 - 每个组一个独立 worker 进程；同组插件共享地址空间与事件循环。
 
 ## 4. worker 内插件的能力边界（重要）
 
 经 `worker-proxy` 隧道可用的 HostContext 能力：
-- 可用：`invoke`（同步）、`reload`/`status`、`state_get/state_set/state_delete`、`event_*`、`invoke_async/task_*`、`invoke_stream/stream_*`、`caller_id/caller_mount`、`permissions`、`plugin_mounts`。
-- **不可用**：`shm_create/shm_map/shm_unmap`（`NOT_SUPPORTED`）；`interfaces_list`/`gateway_invoke`/`gateway_audit`（gateway 回调返回 `NOT_SUPPORTED`）；`kernel_data_call`/`kernel_service_call`（`NOT_SUPPORTED`）；`grant`/`revoke` 与 `bridge_call`（`PERMISSION_DENIED`）。
+- 可用：`invoke`（同步）、`state_get/state_set/state_delete`、`event_*`、`invoke_async/task_*`、`invoke_stream/stream_*`、`caller_id/caller_mount`、`permissions`、`plugin_mounts`。
+- 条件可用：`status` 经 bridge 转发，但宿主按 worker 内插件身份做控制读授权（需要 `/system/cli/status` 或 `/system/cli/snapshot` 的控制读权限，普通业务插件受 `/system/**` 边界限制，通常不可用）；不要依赖。
+- **不可用**：`reload`（host bridge 明确返回 `NOT_SUPPORTED: host.reload is disabled; use authenticated plugin.reload or plugin.admit`，请走 CLI/控制面）；`shm_create/shm_map/shm_unmap`（`NOT_SUPPORTED`）；`interfaces_list`/`gateway_invoke`/`gateway_audit`（gateway 回调返回 `NOT_SUPPORTED`）；`kernel_data_call`/`kernel_service_call`（`NOT_SUPPORTED`）；`grant`/`revoke` 与 `bridge_call`（`PERMISSION_DENIED`）。
 - 因此：需要 SHM、gateway 回调、kernel data/service、`bridge_call` 的插件不要把其服务路径规则指向 `group:*`，保留 `local`。
 - 崩溃隔离：插件 panic/abort/segfault 只杀 worker 进程，宿主侧该组调用得到 `HOST_ERROR`/worker unavailable；bridge 重启组后恢复。宿主进程内（`local`）插件 panic 会被 SDK 捕获为 `PANIC` RPC 错误，但 abort/段错误会杀死宿主。
 - 探针示例：`plugins/example/plugin-bridge-probe` 提供 sync/async/stream/event/state/host_call/crash 方法，验证组内行为与崩溃恢复。
