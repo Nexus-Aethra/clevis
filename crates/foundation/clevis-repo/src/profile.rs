@@ -1807,14 +1807,9 @@ mod tests {
     }
 
     #[test]
-    fn migrate_rejects_busy_or_non_empty_target_and_rolls_back() {
+    fn migrate_rejects_non_empty_target_and_same_dir() {
         let temp = temp_tree("migrate-reject");
         let profile = init(&temp.0);
-        let lock = try_lock_data_dir(&profile.data_dir).unwrap().unwrap();
-        let error =
-            migrate_profile(Some(&profile.config_root), None, &temp.0.join("new-a")).unwrap_err();
-        assert_eq!(error.code(), "DATA_DIR_CHANGE_REQUIRES_STOP");
-        drop(lock);
 
         let non_empty = temp.0.join("non-empty");
         fs::create_dir_all(&non_empty).unwrap();
@@ -1831,6 +1826,20 @@ mod tests {
                 .data_dir,
             profile.data_dir
         );
+    }
+
+    // The busy-target rejection relies on advisory `flock` exclusion, which the
+    // Windows compatibility build does not enforce (see crate::compat).
+    #[cfg(unix)]
+    #[test]
+    fn migrate_rejects_busy_target_when_kernel_lock_held() {
+        let temp = temp_tree("migrate-busy");
+        let profile = init(&temp.0);
+        let lock = try_lock_data_dir(&profile.data_dir).unwrap().unwrap();
+        let error =
+            migrate_profile(Some(&profile.config_root), None, &temp.0.join("new-a")).unwrap_err();
+        assert_eq!(error.code(), "DATA_DIR_CHANGE_REQUIRES_STOP");
+        drop(lock);
     }
 
     #[cfg(unix)]

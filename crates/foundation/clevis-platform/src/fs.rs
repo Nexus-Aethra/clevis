@@ -63,7 +63,19 @@ pub unsafe fn open_library(path: &Path) -> Result<libloading::Library, libloadin
         use libloading::os::windows::{
             Library, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
         };
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        // Keep bare file names (e.g. `kernel32.dll`) unqualified so the
+        // loader's default search order resolves system libraries; only
+        // paths carrying a directory component are absolutized, which is what
+        // makes `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` anchor next to the plugin.
+        let has_directory = path
+            .parent()
+            .map(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(false);
+        let absolute = if has_directory {
+            std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        };
         let load_path = strip_verbatim_prefix(&absolute);
         Library::load_with_flags(
             &load_path,

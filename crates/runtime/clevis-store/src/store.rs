@@ -34,9 +34,19 @@ fn unique_nonce() -> String {
 }
 
 fn dir_sync(path: &Path) -> Result<(), StoreError> {
-    let dir = File::open(path).map_err(|error| map_io("open directory", error))?;
-    dir.sync_all()
-        .map_err(|error| map_io("sync directory", error))
+    // See manager::sync_dir: directory fsync is Unix-only; Windows rejects
+    // FlushFileBuffers on directory handles with ERROR_ACCESS_DENIED.
+    #[cfg(unix)]
+    {
+        let dir = File::open(path).map_err(|error| map_io("open directory", error))?;
+        dir.sync_all()
+            .map_err(|error| map_io("sync directory", error))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -193,7 +193,13 @@ mod tests {
         {
             PathBuf::from("libSystem.B.dylib")
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            // A always-present system DLL resolved through the loader search
+            // path (bare name, no directory component).
+            PathBuf::from("kernel32.dll")
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             PathBuf::from("libc.so.6")
         }

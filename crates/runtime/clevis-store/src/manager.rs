@@ -49,9 +49,20 @@ fn sha256_hex(path: &Path) -> Result<String, StoreError> {
 }
 
 fn sync_dir(path: &Path) -> Result<(), StoreError> {
-    let dir = File::open(path).map_err(|error| map_io("open directory", error))?;
-    dir.sync_all()
-        .map_err(|error| map_io("sync directory", error))
+    // Directory fsync is a Unix durability primitive. Windows cannot flush a
+    // directory handle (FlushFileBuffers returns ERROR_ACCESS_DENIED); file
+    // sync + atomic rename already provide the required crash consistency.
+    #[cfg(unix)]
+    {
+        let dir = File::open(path).map_err(|error| map_io("open directory", error))?;
+        dir.sync_all()
+            .map_err(|error| map_io("sync directory", error))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 fn copy_file_sync(source: &Path, dest: &Path) -> Result<(u64, String), StoreError> {
