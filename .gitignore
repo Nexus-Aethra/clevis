@@ -43,6 +43,7 @@ permissions.json
 .clevis-storage/
 .clevis-vkernel/
 .clevis-vkernel-bridge/
+.clevis-vkernel-bridge.*/
 .clevis-registry/
 .clevis-package/
 .clevis-ui/
