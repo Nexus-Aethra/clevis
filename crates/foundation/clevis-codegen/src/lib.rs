@@ -792,14 +792,28 @@ struct Collide {
             .iter()
             .any(|f| f.path == "include/cpp_demo.hpp"));
         assert!(client.files.iter().any(|f| f.path == "src/cpp_demo.cpp"));
+        // The canonical runtime header is always shipped; no loadable entry in
+        // client mode.
+        assert!(client
+            .files
+            .iter()
+            .any(|f| f.path == "include/clevis_plugin.hpp"));
+        assert!(!client.files.iter().any(|f| f.path == "src/plugin_main.cpp"));
+        assert_eq!(client.files.len(), 3);
         assert!(client_header.contains("class Client {"));
         assert!(!client_header.contains("class ServerHandler {"));
         assert!(client_header.contains("IMPORT_COMMON_STORAGE_PATH"));
         assert!(!client_header.contains("PROVIDE_COMMON_REGISTRY_PATH"));
 
         let server = generate_sdk(&manifest, "cpp", "server", None, "in-process").unwrap();
-        assert_eq!(server.files.len(), 1);
-        assert!(server.files[0].path.ends_with(".hpp"));
+        assert_eq!(server.files.len(), 3);
+        assert_eq!(server.files[0].path, "include/cpp_demo.hpp");
+        assert!(server
+            .files
+            .iter()
+            .any(|f| f.path == "include/clevis_plugin.hpp"));
+        assert!(server.files.iter().any(|f| f.path == "src/plugin_main.cpp"));
+        assert!(!server.files.iter().any(|f| f.path == "src/cpp_demo.cpp"));
         let server_header = cpp_file(&server, ".hpp");
         assert!(server_header.contains("class ServerHandler {"));
         assert!(!server_header.contains("class Client {"));
@@ -807,7 +821,12 @@ struct Collide {
         assert!(!server_header.contains("IMPORT_COMMON_STORAGE_PATH"));
 
         let types = generate_sdk(&manifest, "cpp", "types", None, "in-process").unwrap();
-        assert_eq!(types.files.len(), 1);
+        assert_eq!(types.files.len(), 2);
+        assert!(types
+            .files
+            .iter()
+            .any(|f| f.path == "include/clevis_plugin.hpp"));
+        assert!(!types.files.iter().any(|f| f.path.ends_with(".cpp")));
         let types_header = cpp_file(&types, ".hpp");
         assert!(!types_header.contains("class Client {"));
         assert!(!types_header.contains("class ServerHandler {"));
@@ -818,10 +837,25 @@ struct Collide {
         assert!(types_header.contains("INTERFACES"));
 
         let both = generate_sdk(&manifest, "cpp", "both", None, "in-process").unwrap();
+        // package header, runtime header, client source, generated entry point.
+        assert_eq!(
+            both.files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "include/cpp_demo.hpp",
+                "include/clevis_plugin.hpp",
+                "src/cpp_demo.cpp",
+                "src/plugin_main.cpp",
+            ]
+        );
         let both_header = cpp_file(&both, ".hpp");
         assert!(both_header.contains("class Client {"));
         assert!(both_header.contains("class ServerHandler {"));
-        assert!(both.files.iter().any(|f| f.path.ends_with(".cpp")));
+        // The first .cpp must be the client implementation so the existing
+        // `cpp_file(&sdk, ".cpp")` lookup keeps resolving to it.
+        assert!(cpp_file(&both, ".cpp").contains("Client::Client("));
 
         let docs = generate_sdk(&manifest, "cpp", "docs", None, "in-process").unwrap();
         assert_eq!(docs.files.len(), 1);
@@ -846,5 +880,406 @@ description Bare plugin without types or interfaces
         assert!(!header.contains("IMPORT_"));
         assert!(!header.contains("PROVIDE_"));
         assert!(source.contains("Client::Client(Transport& transport)"));
+    }
+
+    const CPP_ECHO_MANIFEST: &str = r#"
+plugin cpp-echo 0.1.0
+description C++ ABI roundtrip echo plugin
+
+provide /demo/echo 1 {
+  description Echo service
+  rpc ping(bytes) -> bytes
+}
+"#;
+
+    fn cpp_runtime_file<'a>(sdk: &'a GeneratedSdk, path: &str) -> &'a str {
+        let file = sdk
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("missing generated file {path}"));
+        std::str::from_utf8(&file.content).unwrap()
+    }
+
+    #[test]
+    fn cpp_sdk_emits_v11_runtime_and_plugin_main_for_server_modes() {
+        let manifest = Manifest::parse(CPP_ECHO_MANIFEST).unwrap();
+        let both = generate_sdk(&manifest, "cpp", "both", Some("cpp_echo"), "in-process").unwrap();
+
+        // Lock the on-disk order: package header, runtime header, client
+        // source, generated entry point (first `.cpp` must be the client).
+        assert_eq!(
+            both.files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "include/cpp_echo.hpp",
+                "include/clevis_plugin.hpp",
+                "src/cpp_echo.cpp",
+                "src/plugin_main.cpp",
+            ]
+        );
+
+        let runtime = cpp_runtime_file(&both, "include/clevis_plugin.hpp");
+        assert!(runtime.contains("static_assert(sizeof(PluginDescriptor) == 104"));
+        assert!(runtime.contains("static_assert(sizeof(PluginApi) == 64"));
+        assert!(runtime.contains("static_assert(sizeof(HostApi) == 272"));
+        assert!(runtime.contains("offsetof(HostApi, bridge_call) == 264"));
+        assert!(runtime.contains("CLEVIS_PLUGIN_ENTRY"));
+        // Option tags are u8 in bincode 1.x; Result/enum tags are u32.
+        assert!(runtime.contains("writer.option_tag(0);  // Option::None"));
+        assert!(runtime.contains("writer.tag(1);  // Result::Err"));
+
+        let main = cpp_runtime_file(&both, "src/plugin_main.cpp");
+        assert!(main.contains("#include \"cpp_echo.hpp\""));
+        assert!(main.contains("#include \"clevis_plugin.hpp\""));
+        assert!(main.contains("PROVIDE_DEMO_ECHO_PATH"));
+        assert!(main.contains("\"ping\""));
+        assert!(main.contains("CLEVIS_PLUGIN_ENTRY(GeneratedPlugin, \"cpp-echo\", \"0.1.0\""));
+        assert!(main.contains("0x"));
+
+        // server-only: entry point yes, client source no.
+        let server =
+            generate_sdk(&manifest, "cpp", "server", Some("cpp_echo"), "in-process").unwrap();
+        assert!(server.files.iter().any(|f| f.path == "src/plugin_main.cpp"));
+        assert!(!server.files.iter().any(|f| f.path == "src/cpp_echo.cpp"));
+
+        // types mode ships the runtime but no entry point.
+        let types =
+            generate_sdk(&manifest, "cpp", "types", Some("cpp_echo"), "in-process").unwrap();
+        assert!(types
+            .files
+            .iter()
+            .any(|f| f.path == "include/clevis_plugin.hpp"));
+        assert!(!types.files.iter().any(|f| f.path.ends_with(".cpp")));
+
+        // remote transport deploys the server elsewhere: no local dlopen entry.
+        let remote = generate_sdk(&manifest, "cpp", "server", Some("cpp_echo"), "remote").unwrap();
+        assert!(!remote.files.iter().any(|f| f.path == "src/plugin_main.cpp"));
+        assert!(remote
+            .files
+            .iter()
+            .any(|f| f.path == "include/clevis_plugin.hpp"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn cpp_runtime_plugin_entry_dlopen_roundtrip_with_real_rpc_decoder() {
+        use std::process::Command;
+
+        // Skip when g++ is not installed (CI images without a C++ compiler).
+        if Command::new("g++").arg("--version").output().is_err() {
+            eprintln!("g++ unavailable; skipping C++ dlopen roundtrip");
+            return;
+        }
+
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let manifest = Manifest::parse(CPP_ECHO_MANIFEST).unwrap();
+        let sdk = generate_sdk(&manifest, "cpp", "both", Some("cpp_echo"), "in-process").unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "clevis-cpp-rt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDir(dir.clone());
+        write_sdk(&dir, &sdk).unwrap();
+
+        let inc = dir.join("include");
+        let src = dir.join("src");
+        let so = dir.join("libcpp_echo.so");
+        let so_build = Command::new("g++")
+            .args([
+                "-std=c++17",
+                "-O0",
+                "-fPIC",
+                "-shared",
+                "-I",
+                inc.to_str().unwrap(),
+                src.join("cpp_echo.cpp").to_str().unwrap(),
+                src.join("plugin_main.cpp").to_str().unwrap(),
+                "-o",
+                so.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            so_build.status.success(),
+            "g++ shared build failed:\nSTDOUT:{}\nSTDERR:{}",
+            String::from_utf8_lossy(&so_build.stdout),
+            String::from_utf8_lossy(&so_build.stderr)
+        );
+
+        let harness_cpp = r#"
+#include "clevis_plugin.hpp"
+#include <dlfcn.h>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+using namespace clevis::plugin;
+static std::vector<uint8_t> read_file(const char* p) {
+  std::ifstream f(p, std::ios::binary);
+  return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)),
+                              std::istreambuf_iterator<char>());
+}
+static void write_file(const char* p, const std::vector<uint8_t>& b) {
+  std::ofstream f(p, std::ios::binary);
+  f.write(reinterpret_cast<const char*>(b.data()),
+          static_cast<std::streamsize>(b.size()));
+}
+static std::vector<uint8_t> enc_req(std::uint64_t id, const std::string& svc,
+                                    const std::string& m,
+                                    const std::vector<uint8_t>& pl) {
+  Writer w;
+  w.u32(RPC_VERSION);
+  w.u64(id);
+  w.string(svc);
+  w.string(m);
+  w.bytes(pl);
+  return w.out;
+}
+int main(int argc, char** argv) {
+  void* h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+  if (!h) { std::printf("dlopen: %s\n", dlerror()); return 2; }
+  auto desc_fn = reinterpret_cast<const PluginDescriptor* (*)()>(
+      dlsym(h, "clevis_plugin_descriptor"));
+  auto entry_fn = reinterpret_cast<PluginApi (*)()>(
+      dlsym(h, "clevis_plugin_entry"));
+  if (!desc_fn || !entry_fn) { std::printf("missing symbols\n"); return 3; }
+  const PluginDescriptor* d = desc_fn();
+  std::printf("desc size=%u abi=%u api=%u-%u hash=%llx schema=%u caps=%llu "
+              "id=%.*s ver=%.*s\n",
+              d->descriptor_size, d->abi_version, d->api_min, d->api_max,
+              static_cast<unsigned long long>(d->interface_hash),
+              d->state_schema_version,
+              static_cast<unsigned long long>(d->capabilities),
+              static_cast<int>(d->plugin_id_len),
+              reinterpret_cast<const char*>(d->plugin_id_ptr),
+              static_cast<int>(d->version_len),
+              reinterpret_cast<const char*>(d->version_ptr));
+  PluginApi api = entry_fn();
+  std::printf("api_abi=%u\n", api.abi_version);
+  HostApi host{};
+  host.abi_version = ABI_VERSION;
+  void* inst = api.create(&host, nullptr, nullptr, 0);
+  if (!inst) { std::printf("create returned null\n"); return 4; }
+  for (int i = 2; i + 1 < argc; i += 2) {
+    std::vector<uint8_t> req = read_file(argv[i]);
+    std::size_t probe_len = 0;
+    uint8_t tiny[4];
+    int probe_rc = api.invoke(inst, req.data(), req.size(), tiny,
+                              sizeof(tiny), &probe_len);
+    std::printf("probe rc=%d need=%zu\n", probe_rc, probe_len);
+    // Allocate per request: an error envelope can be larger than the
+    // successful echo response, so the first probe length must not be reused.
+    std::vector<uint8_t> out(probe_len > 0 ? probe_len : 1024);
+    std::size_t out_len = 0;
+    int rc = api.invoke(inst, req.data(), req.size(), out.data(), out.size(),
+                        &out_len);
+    if (rc != 0) { std::printf("invoke rc=%d\n", rc); return 5; }
+    out.resize(out_len);
+    write_file(argv[i + 1], out);
+  }
+
+  // Stream/migrate return bincode Result<T, RpcError> (u32 variant tag); the
+  // default Plugin implementation encodes Err(NOT_SUPPORTED). Write next to the
+  // loaded .so so the Rust side can decode them with the real decoder.
+  std::string so_path = argv[1];
+  std::string out_dir = ".";
+  auto slash = so_path.find_last_of('/');
+  if (slash != std::string::npos) out_dir = so_path.substr(0, slash);
+
+  std::vector<uint8_t> stream_req = enc_req(9, "/demo/echo", "ping", {});
+  std::vector<uint8_t> stream_out(4096);
+  std::size_t stream_len = 0;
+  int stream_rc = api.stream(inst, stream_req.data(), stream_req.size(),
+                             stream_out.data(), stream_out.size(), &stream_len);
+  stream_out.resize(stream_len);
+  write_file((out_dir + "/stream.bin").c_str(), stream_out);
+  std::printf("stream rc=%d len=%zu\n", stream_rc, stream_len);
+
+  std::vector<uint8_t> migrate_out(4096);
+  std::size_t migrate_len = 0;
+  int migrate_rc = api.migrate_state(inst, 1, 2, nullptr, 0,
+                                     migrate_out.data(), migrate_out.size(),
+                                     &migrate_len);
+  migrate_out.resize(migrate_len);
+  write_file((out_dir + "/migrate.bin").c_str(), migrate_out);
+  std::printf("migrate rc=%d len=%zu\n", migrate_rc, migrate_len);
+
+  std::printf("health=%d\n", api.health(inst));
+  api.deactivate(inst);
+  api.destroy(inst);
+  dlclose(h);
+  return 0;
+}
+"#;
+        let harness_path = dir.join("harness.cpp");
+        std::fs::write(&harness_path, harness_cpp).unwrap();
+        let harness_bin = dir.join("harness");
+        let mut harness_build = Command::new("g++")
+            .args([
+                "-std=c++17",
+                "-O0",
+                "-I",
+                inc.to_str().unwrap(),
+                harness_path.to_str().unwrap(),
+                "-o",
+                harness_bin.to_str().unwrap(),
+                "-ldl",
+            ])
+            .output()
+            .unwrap();
+        if !harness_build.status.success() {
+            // glibc >= 2.34 exposes dlopen in libc; retry without -ldl.
+            harness_build = Command::new("g++")
+                .args([
+                    "-std=c++17",
+                    "-O0",
+                    "-I",
+                    inc.to_str().unwrap(),
+                    harness_path.to_str().unwrap(),
+                    "-o",
+                    harness_bin.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+        }
+        assert!(
+            harness_build.status.success(),
+            "harness build failed:\nSTDOUT:{}\nSTDERR:{}",
+            String::from_utf8_lossy(&harness_build.stdout),
+            String::from_utf8_lossy(&harness_build.stderr)
+        );
+
+        let request = |id: u64, method: &str, payload: Vec<u8>| {
+            clevis_rpc::encode_request(&clevis_rpc::RpcRequest {
+                version: clevis_rpc::RPC_VERSION,
+                id,
+                service: "/demo/echo".to_string(),
+                method: method.to_string(),
+                payload,
+            })
+            .unwrap()
+        };
+        let req1 = dir.join("req1.bin");
+        let req2 = dir.join("req2.bin");
+        let resp1 = dir.join("resp1.bin");
+        let resp2 = dir.join("resp2.bin");
+        std::fs::write(&req1, request(1, "ping", vec![0x00, 0xFF, 0x41, 0x42])).unwrap();
+        std::fs::write(&req2, request(2, "nope", b"x".to_vec())).unwrap();
+
+        let run = Command::new(&harness_bin)
+            .arg(&so)
+            .arg(&req1)
+            .arg(&resp1)
+            .arg(&req2)
+            .arg(&resp2)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "harness run failed:\nSTDOUT:{}\nSTDERR:{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+        assert!(stdout.contains("size=104 abi=6 api=11-11"), "{stdout}");
+        assert!(stdout.contains("id=cpp-echo ver=0.1.0"), "{stdout}");
+        assert!(stdout.contains("api_abi=6"), "{stdout}");
+        assert!(stdout.contains("health=0"), "{stdout}");
+
+        // Descriptor interface hash matches the generated manifest.
+        let desc_line = stdout
+            .lines()
+            .find(|line| line.starts_with("desc "))
+            .unwrap();
+        let cpp_hash = desc_line
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix("hash="))
+            .unwrap();
+        let cpp_hash = u64::from_str_radix(cpp_hash, 16).unwrap();
+        let rust_hash = u64::from_str_radix(&sdk.manifest.interface_hash, 16).unwrap();
+        assert_eq!(cpp_hash, rust_hash);
+
+        // Two-stage buffer probe: both calls first report BUFFER_TOO_SMALL with
+        // the required length (>4 bytes), then succeed on the retry.
+        let probes: Vec<(i32, usize)> = stdout
+            .lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("probe rc=")?;
+                let mut parts = rest.split_whitespace();
+                let rc = parts.next()?.parse().ok()?;
+                let need = parts.next()?.strip_prefix("need=")?.parse().ok()?;
+                Some((rc, need))
+            })
+            .collect();
+        assert_eq!(probes.len(), 2, "expected two probe lines: {stdout}");
+        for (rc, need) in probes {
+            assert_eq!(rc, 1, "expected BUFFER_TOO_SMALL probe: {stdout}");
+            assert!(need > 4, "expected a real response length: {stdout}");
+        }
+
+        // Authoritative cross-language decode with the real Rust bincode
+        // decoder: success proves the Option::None tag is the u32 value 0.
+        let bytes1 = std::fs::read(&resp1).unwrap();
+        let decoded1 = clevis_rpc::decode_response(&bytes1)
+            .expect("Rust decoder must read the C++ success RpcResponse");
+        assert!(decoded1.ok);
+        assert_eq!(decoded1.id, 1);
+        assert_eq!(decoded1.payload, vec![0x00, 0xFF, 0x41, 0x42]);
+        assert!(decoded1.error.is_none());
+
+        // Unknown method: ok=false with Some(error) (u8 tag 1) and NOT_FOUND.
+        let bytes2 = std::fs::read(&resp2).unwrap();
+        let decoded2 = clevis_rpc::decode_response(&bytes2)
+            .expect("Rust decoder must read the C++ error RpcResponse");
+        assert!(!decoded2.ok);
+        assert!(decoded2.payload.is_empty());
+        let error = decoded2.error.expect("error must be Some");
+        assert_eq!(error.code, "NOT_FOUND");
+
+        // stream/migrate are bincode Result<T, RpcError>: u32 Err tag (1) plus
+        // the RpcError. Decode with the exact host-side types.
+        let stream_bytes = std::fs::read(dir.join("stream.bin")).unwrap();
+        let stream_result =
+            clevis_rpc::decode_typed::<Result<Vec<Vec<u8>>, clevis_rpc::RpcError>>(&stream_bytes)
+                .expect("stream frame must decode as Result<Vec<Vec<u8>>, RpcError>");
+        assert_eq!(
+            stream_result.expect_err("default stream must be Err").code,
+            "NOT_SUPPORTED"
+        );
+
+        let migrate_bytes = std::fs::read(dir.join("migrate.bin")).unwrap();
+        let migrate_result =
+            clevis_rpc::decode_typed::<Result<Vec<u8>, clevis_rpc::RpcError>>(&migrate_bytes)
+                .expect("migrate frame must decode as Result<Vec<u8>, RpcError>");
+        assert_eq!(
+            migrate_result
+                .expect_err("default migrate must be Err")
+                .code,
+            "NOT_SUPPORTED"
+        );
+        assert!(stdout.contains("stream rc=0"), "{stdout}");
+        assert!(stdout.contains("migrate rc=0"), "{stdout}");
+    }
+
+    #[test]
+    #[cfg(not(target_os = "linux"))]
+    fn cpp_runtime_plugin_entry_dlopen_roundtrip_with_real_rpc_decoder() {
+        // The g++/dlopen round-trip is Linux-only; Windows CI only compiles
+        // the cross-platform Rust generator and its (cfg-gated) test surface.
     }
 }

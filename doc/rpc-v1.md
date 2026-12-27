@@ -107,8 +107,10 @@ RpcError {
 }
 ```
 
-- 编解码使用 bincode 1.3；`version` 必须匹配 `RPC_VERSION`，否则返回 `PROTOCOL_ERROR`。
+- 编解码使用 bincode 1.3.3（little-endian、Fixint：`u64` 长度前缀与 `String`/`Vec<u8>` 均为 8 字节小端长度，`bool` 为 1 字节）；`version` 必须匹配 `RPC_VERSION`，否则返回 `PROTOCOL_ERROR`。
+- 判别标签宽度必须与 serde/bincode 一致：`RpcResponse.error` 是 `Option<RpcError>`，其 `None/Some` 标签为 **1 字节 `u8`**（`0`/`1`）；而 `stream`/`migrate_state` 的返回值是 `Result<T, RpcError>`，普通枚举与 `Result` 的变体索引为 **4 字节 `u32`**（`Ok=0`/`Err=1`，Fixint 小端）。跨语言实现（如 C++ 运行时头）切勿把两者都写成 `u32` 或都写成 `u8`。
 - 结构化方法通过 `encode_typed / decode_typed` 使用 bincode 类型化负载；兼容旧 `bytes` 方法。
+- C++ 插件的零依赖运行时头与 `clevis_plugin_entry` 入口由 `clevis sdk generate --lang cpp` 生成，见 [`cpp-plugin-sdk.md`](cpp-plugin-sdk.md)。
 - 错误码包含 `INVALID_REQUEST`、`NOT_FOUND`、`PERMISSION_DENIED`、`PROTOCOL_ERROR`、`NOT_SUPPORTED`、`CANCELLED`、`TIMEOUT`、`STATE_MIGRATION_FAILED` 等。
 
 ## 4. ABI v6 与 Descriptor
