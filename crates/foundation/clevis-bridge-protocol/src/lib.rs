@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
@@ -536,6 +537,12 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], label: &str) -> Result<T, RpcError>
 }
 
 /// Client used by the host runtime to reach the `plugin-bridge` system plugin.
+/// A bidirectional byte stream used by the bridge client. On Unix this is a
+/// connected `UnixStream`; the combined trait lets the client keep one
+/// `Read + Write` signature without naming the platform socket type.
+trait IoStream: Read + Write {}
+impl<T: Read + Write> IoStream for T {}
+
 /// It opens a fresh connection per request; worker connections are long-lived
 /// and handled inside `plugin-bridge`.
 #[derive(Clone, Debug)]
@@ -565,16 +572,29 @@ impl BridgeClient {
         &self.token
     }
 
-    fn connect(&self) -> Result<UnixStream, RpcError> {
-        UnixStream::connect(&self.socket_path).map_err(|error| {
-            bridge_error(
+    fn connect(&self) -> Result<Box<dyn IoStream>, RpcError> {
+        #[cfg(unix)]
+        {
+            let stream = UnixStream::connect(&self.socket_path).map_err(|error| {
+                bridge_error(
+                    "BRIDGE_UNAVAILABLE",
+                    format!(
+                        "connect plugin-bridge socket {}: {error}",
+                        self.socket_path.display()
+                    ),
+                )
+            })?;
+            Ok(Box::new(stream))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &self.socket_path;
+            Err(bridge_error(
                 "BRIDGE_UNAVAILABLE",
-                format!(
-                    "connect plugin-bridge socket {}: {error}",
-                    self.socket_path.display()
-                ),
-            )
-        })
+                "plugin-bridge worker-group transport is only supported on Unix-like systems"
+                    .to_string(),
+            ))
+        }
     }
 
     pub fn request(&self, request: HostRequest) -> Result<Vec<u8>, RpcError> {
@@ -792,8 +812,11 @@ pub fn status_for_rpc_error(error: &RpcError) -> i32 {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[cfg(unix)]
     use std::sync::Arc;
+    #[cfg(unix)]
     use std::thread;
 
     #[test]
@@ -891,6 +914,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn bridge_client_roundtrips_policy_and_concurrent_calls() {
         let socket = std::env::temp_dir().join(format!(

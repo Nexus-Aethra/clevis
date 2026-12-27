@@ -28,6 +28,7 @@ extern "C" fn request_host_shutdown(_signal: libc::c_int) {
 }
 
 pub fn serve(args: &[String]) -> Result<(), String> {
+    #[cfg(unix)]
     if args.iter().any(|arg| arg == "--headless") {
         let filtered: Vec<String> = args
             .iter()
@@ -35,6 +36,12 @@ pub fn serve(args: &[String]) -> Result<(), String> {
             .cloned()
             .collect();
         return crate::commands::headless_serve(&filtered);
+    }
+    #[cfg(not(unix))]
+    if args.iter().any(|arg| arg == "--headless") {
+        return Err(
+            "--headless v-kernel control plane is only supported on Unix-like systems".into(),
+        );
     }
     let (config, leftover) = HostConfig::resolve(args)?;
     if !leftover.is_empty() {

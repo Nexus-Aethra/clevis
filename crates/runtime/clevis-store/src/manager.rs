@@ -1,3 +1,5 @@
+#[cfg(not(unix))]
+use crate::compat::OpenOptionsModeExt;
 use crate::error::{map_io, StoreError};
 use crate::store::{
     create_store_files, verify_store_files, Store, META_FILE, SHARD_MARKER, SNAP_FILE, WAL_FILE,
@@ -7,8 +9,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -208,9 +210,7 @@ impl StoreManager {
                 .mode(0o600)
                 .open(&lock_path)
                 .map_err(|error| map_io("open store lock", error))?;
-            let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if status != 0 {
-                let error = std::io::Error::last_os_error();
+            if let Err(error) = crate::compat::try_lock_exclusive(&file) {
                 if error.kind() == std::io::ErrorKind::WouldBlock {
                     return Err(StoreError::Locked("store is already open elsewhere".into()));
                 }
@@ -264,11 +264,10 @@ impl StoreManager {
                 .mode(0o600)
                 .open(&lock_path)
                 .map_err(|error| map_io("open store lock", error))?;
-            let status = unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if status != 0 {
+            if crate::compat::try_lock_exclusive(&probe).is_err() {
                 return Err(StoreError::Busy("store is still in use".into()));
             }
-            let _ = unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_UN) };
+            let _ = crate::compat::unlock(&probe);
             drop(probe);
         }
         fs::remove_dir_all(&store_dir).map_err(|error| map_io("remove store directory", error))?;
@@ -429,12 +428,10 @@ impl StoreManager {
                     .mode(0o600)
                     .open(&lock_path)
                     .map_err(|error| map_io("open store lock", error))?;
-                let status =
-                    unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-                if status != 0 {
+                if crate::compat::try_lock_exclusive(&probe).is_err() {
                     return Err(StoreError::Busy("store is still in use".into()));
                 }
-                let _ = unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_UN) };
+                let _ = crate::compat::unlock(&probe);
                 drop(probe);
             }
         }

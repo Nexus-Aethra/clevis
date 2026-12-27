@@ -15,6 +15,8 @@
 //! implement the kernel runtime or any physical data engine; those live in
 //! `clevis-core` (or later phases for the DB engine).
 
+#[cfg(not(unix))]
+use crate::compat::OpenOptionsModeExt;
 use crate::config::{
     is_absolute_data_dir_path, normalize_cli_data_dir, RepoConfigPaths, CONFIG_FILE_NAME,
 };
@@ -27,8 +29,8 @@ use crate::util::{
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -732,7 +734,7 @@ fn ensure_data_layout(data_dir: &Path, set_mode: bool) -> Result<(), ProfileErro
                 )
             })?;
             if set_mode {
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+                let _ = crate::compat::make_dir_private(&path);
             }
         }
     }
@@ -808,20 +810,18 @@ pub fn try_lock_data_dir(data_dir: &Path) -> Result<Option<DataDirLock>, Profile
                 format!("open kernel lock {}: {error}", path.display()),
             )
         })?;
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        return Ok(Some(DataDirLock { file, path }));
-    }
-    let error = std::io::Error::last_os_error();
-    if error.kind() == std::io::ErrorKind::WouldBlock
-        || error.raw_os_error() == Some(libc::EWOULDBLOCK)
-    {
-        Ok(None)
-    } else {
-        Err(ProfileError::new(
+    match crate::compat::try_lock_exclusive_nb(&file) {
+        Ok(()) => Ok(Some(DataDirLock { file, path })),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error.raw_os_error() == Some(libc::EWOULDBLOCK) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(ProfileError::new(
             "DATA_DIR_CORRUPT",
             format!("flock kernel lock {}: {error}", path.display()),
-        ))
+        )),
     }
 }
 
@@ -1000,7 +1000,7 @@ pub fn init_profile(
                 ));
             }
             validate_config_root_layout_for(&config_root, &config_file)?;
-            let _ = fs::set_permissions(&config_root, fs::Permissions::from_mode(0o700));
+            let _ = crate::compat::set_permissions_mode(&config_root, 0o700);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(&config_root).map_err(|error| {
@@ -1009,7 +1009,7 @@ pub fn init_profile(
                     format!("create config root {}: {error}", config_root.display()),
                 )
             })?;
-            let _ = fs::set_permissions(&config_root, fs::Permissions::from_mode(0o700));
+            let _ = crate::compat::set_permissions_mode(&config_root, 0o700);
         }
         Err(error) => {
             return Err(ProfileError::new(
@@ -1068,7 +1068,7 @@ pub fn init_profile(
                     format!("create data_dir {}: {error}", data_dir_abs.display()),
                 )
             })?;
-            let _ = fs::set_permissions(&data_dir_abs, fs::Permissions::from_mode(0o700));
+            let _ = crate::compat::set_permissions_mode(&data_dir_abs, 0o700);
             created_data_dir = true;
         }
         Err(error) => {
@@ -1098,8 +1098,8 @@ pub fn init_profile(
         }
         crate::config::set_data_dir_file(&config_file, &config_root, &data_dir_abs)
             .map_err(error_from_repo)?;
-        let _ = fs::set_permissions(&config_file, fs::Permissions::from_mode(0o600));
-        let _ = fs::set_permissions(&config_root, fs::Permissions::from_mode(0o700));
+        let _ = crate::compat::set_permissions_mode(&config_file, 0o600);
+        let _ = crate::compat::set_permissions_mode(&config_root, 0o700);
         Ok(())
     })();
     if let Err(error) = init_result {
@@ -1207,7 +1207,7 @@ pub fn migrate_profile(
                     format!("create new data_dir {}: {error}", new_abs.display()),
                 )
             })?;
-            let _ = fs::set_permissions(&new_abs, fs::Permissions::from_mode(0o700));
+            let _ = crate::compat::set_permissions_mode(&new_abs, 0o700);
             new_created = true;
         }
         Err(error) => {
@@ -1355,7 +1355,7 @@ pub fn migrate_profile(
         let _lock = ConfigLockGuard::acquire(&current.config_root)?;
         crate::config::set_data_dir_file(&current.config_file, &current.config_root, &new_abs)
             .map_err(error_from_repo)?;
-        let _ = fs::set_permissions(&current.config_file, fs::Permissions::from_mode(0o600));
+        let _ = crate::compat::set_permissions_mode(&current.config_file, 0o600);
         match reopen_profile_paths(&current.config_root, &current.config_file) {
             Ok(profile) if profile.data_dir == new_abs => Ok(()),
             Ok(profile) => Err(ProfileError::new(
@@ -1434,7 +1434,7 @@ fn copy_tree_verified(src: &Path, dst: &Path, totals: &mut (u64, u64)) -> Result
                 format!("create {}: {error}", dst.display()),
             )
         })?;
-        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o700));
+        let _ = crate::compat::set_permissions_mode(dst, 0o700);
         let mut entries: Vec<_> = fs::read_dir(src)
             .map_err(|error| {
                 ProfileError::new(
@@ -1622,6 +1622,7 @@ fn verify_tree_matches(source: &Path, dest: &Path, skip_top: &[&str]) -> Result<
     visit(source, dest, source, true, skip_top)
 }
 
+#[cfg(unix)]
 fn available_free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -1636,6 +1637,13 @@ fn available_free_bytes(path: &Path) -> Option<u64> {
         stat.f_bsize as u64
     };
     Some((stat.f_bavail as u64).saturating_mul(frsize))
+}
+
+#[cfg(not(unix))]
+fn available_free_bytes(_path: &Path) -> Option<u64> {
+    // Free-space preflight is best-effort; Windows reports via its own API in
+    // a future port. Callers already tolerate `None`.
+    None
 }
 
 #[cfg(test)]
@@ -1735,19 +1743,23 @@ mod tests {
         let error = open_profile(Some(&config_root), None).unwrap_err();
         assert_eq!(error.code(), "DATA_DIR_NOT_INITIALIZED");
 
-        let temp2 = temp_tree("readonly");
-        let profile = init(&temp2.0);
-        let mut perms = fs::metadata(&profile.data_dir).unwrap().permissions();
-        perms.set_mode(0o500);
-        fs::set_permissions(&profile.data_dir, perms).unwrap();
-        let error = open_profile(Some(&profile.config_root), None).unwrap_err();
-        // Running as root could bypass permissions; otherwise this is fail-closed.
-        if unsafe { libc::geteuid() } != 0 {
-            assert_eq!(error.code(), "DATA_DIR_NOT_WRITABLE");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let temp2 = temp_tree("readonly");
+            let profile = init(&temp2.0);
+            let mut perms = fs::metadata(&profile.data_dir).unwrap().permissions();
+            perms.set_mode(0o500);
+            fs::set_permissions(&profile.data_dir, perms).unwrap();
+            let error = open_profile(Some(&profile.config_root), None).unwrap_err();
+            // Running as root could bypass permissions; otherwise this is fail-closed.
+            if unsafe { libc::geteuid() } != 0 {
+                assert_eq!(error.code(), "DATA_DIR_NOT_WRITABLE");
+            }
+            let mut perms = fs::metadata(&profile.data_dir).unwrap().permissions();
+            perms.set_mode(0o700);
+            fs::set_permissions(&profile.data_dir, perms).unwrap();
         }
-        let mut perms = fs::metadata(&profile.data_dir).unwrap().permissions();
-        perms.set_mode(0o700);
-        fs::set_permissions(&profile.data_dir, perms).unwrap();
     }
 
     #[test]
@@ -1821,6 +1833,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn migrate_copy_failure_rolls_back_config_and_cleans_new_dir() {
         let temp = temp_tree("migrate-rollback");
