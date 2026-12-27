@@ -184,7 +184,11 @@ expect_fail() {
     echo "EXPECTED FAILURE ($label): command unexpectedly succeeded: $OUT" >&2
     exit 1
   fi
-  if ! grep -Eqi "$pattern" <<<"$OUT"; then
+  # Flatten multi-line JSON/pretty-printed payloads before matching so a
+  # structured error spread across lines cannot evade the pattern check.
+  local FLAT
+  FLAT="$(printf '%s' "$OUT" | tr '\r\n' '  ')"
+  if ! grep -Eqi -- "$pattern" <<<"$FLAT"; then
     echo "EXPECTED FAILURE ($label): exited $code but output did not match /$pattern/; output: $OUT" >&2
     exit 1
   fi
@@ -264,7 +268,9 @@ payload = struct.pack("<I", 0) + struct.pack("<I", 1) + enc_str("forged-host-tok
 sock.sendall(struct.pack(">I", len(payload)) + payload)
 try:
     data = sock.recv(4)
-except (socket.timeout, ConnectionResetError, BrokenPipeError):
+except socket.timeout:
+    raise SystemExit("bridge did not close forged HostHello connection (timeout)")
+except (ConnectionResetError, BrokenPipeError):
     data = b""
 assert data == b"", "bridge accepted an unauthenticated forged HostHello"
 sock.close()
@@ -344,8 +350,8 @@ assert_eq "$WORKER_COUNT_2" "1" "still only the alpha worker"
 # Metadata proof: the explicit --plugins plugin-bridge entry is recorded once
 # and the probe plugin (and thus its route/grant) is absent from beta.
 assert_json "$(vk status beta)" \
-  '"plugin-bridge" in ((d.get("info") or d).get("plugins") or []) and "plugin-bridge-probe" not in ((d.get("info") or d).get("plugins") or [])' \
-  "beta records explicit plugin-bridge but not plugin-bridge-probe"
+  'len((d.get("info") or d).get("plugins") or [])==3 and ((d.get("info") or d).get("plugins") or []).count("plugin-bridge")==1 and "plugin-a" in ((d.get("info") or d).get("plugins") or []) and "plugin-b" in ((d.get("info") or d).get("plugins") or []) and "plugin-bridge-probe" not in ((d.get("info") or d).get("plugins") or [])' \
+  "beta records explicit plugin-bridge exactly once (plugin-a/b/bridge) and not plugin-bridge-probe"
 # The probe call must be refused for the specific missing/ungranted route. The
 # host authorization gate runs before routing, so the observed code is
 # PERMISSION_DENIED; NOT_FOUND/unknown are accepted if ordering changes. The
