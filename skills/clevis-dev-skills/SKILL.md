@@ -136,7 +136,7 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 
 | 目的 | 命令 |
 |---|---|
-| 顶层帮助（**没有** `--version`；大多数字命令无 `--help`，例外 `repo help`、`vkernel --help/help`、`data-dir --help/help`） | `$CLEVIS --help`；`$CLEVIS repo help` |
+| 顶层帮助（**没有** `--version`；大多数子命令无 `--help`，例外 `repo help`、`vkernel --help/help`、`data-dir --help/help`） | `$CLEVIS --help`；`$CLEVIS repo help` |
 | 生成/校验 Rust 绑定 | `$CLEVIS rpc generate <plugin-dir\|bundle-dir>`；`$CLEVIS rpc check <dir>` |
 | 导出 IDL IR | `$CLEVIS idl export <plugin-dir> [--out FILE]` |
 | 生成多语言 SDK | `$CLEVIS sdk generate <dir> --lang rust\|c\|cpp\|typescript\|python\|go --mode client\|server\|both\|types\|docs --out DIR [--package P] [--transport T]`；`sdk check` 同参数；`sdk pack` 只落盘并标 `packed:true` |
