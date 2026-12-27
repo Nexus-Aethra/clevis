@@ -42,6 +42,7 @@ pub(crate) fn build_plugin_spec(
         priority: manifest.plugin.priority,
         concurrency,
         system,
+        layer: manifest.plugin.layer,
         backend: manifest.plugin.backend.clone(),
         reloadable: manifest.plugin.id != "nexusdb",
         persist_config: !system,
@@ -133,6 +134,8 @@ pub fn bootstrap_permissions() -> PermissionStore {
     permissions.grant("host", "/common/registry");
     permissions.grant("cli", "/common/storage");
     permissions.grant("host", "/common/storage");
+    permissions.grant("cli", "/system/plugin-bridge/control");
+    permissions.grant("host", "/system/plugin-bridge/control");
     permissions.grant("storage", "/system/nexusdb/record");
     permissions.grant("registry", "/common/storage");
     for service in [

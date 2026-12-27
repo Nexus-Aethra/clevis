@@ -37,9 +37,12 @@
 permissions.json
 
 # Extended verification, sockets and generated staging
+.clevis-bridge/
 .clevis-ext/
 .clevis-perm/
 .clevis-storage/
+.clevis-vkernel/
+.clevis-vkernel-bridge/
 .clevis-registry/
 .clevis-package/
 .clevis-ui/
@@ -55,3 +58,10 @@ artifacts/
 # Local UI preview and media e2e staging
 .clevis-preview-*/
 .clevis-ui-media-e2e/
+
+# P4 kernel e2e + legacy gateway staging
+.clevis-p4/
+.clevis-gateway/
+
+# P5 kernel/UI e2e staging
+.clevis-p5/

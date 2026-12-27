@@ -1,5 +1,20 @@
+/// Exports the plugin entry point, static descriptor and ABI callbacks.
+///
+/// The descriptor always advertises the single supported standard,
+/// `api_min = api_max = 11` (HostApi v11, `ABI_VERSION` 6). There is no
+/// legacy-version export path; plugins built for older HostApi versions are
+/// rejected by the host during descriptor negotiation and must be rebuilt
+/// with this SDK.
 #[macro_export]
 macro_rules! export_plugin {
+    ($plugin:ty, $id:literal, $version:literal) => {
+        $crate::__export_plugin_impl!($plugin, $id, $version);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_plugin_impl {
     ($plugin:ty, $id:literal, $version:literal) => {
         const __CLEVIS_PLUGIN_ID: &[u8] = concat!($id, "\0").as_bytes();
         const __CLEVIS_PLUGIN_VERSION: &[u8] = concat!($version, "\0").as_bytes();
@@ -9,7 +24,7 @@ macro_rules! export_plugin {
                 descriptor_size: $crate::clevis_abi::PluginDescriptor::SIZE as u32,
                 abi_version: $crate::clevis_abi::ABI_VERSION,
                 interface_hash: <$plugin as $crate::Plugin>::INTERFACE_HASH,
-                api_min: 1,
+                api_min: $crate::SDK_API_MIN,
                 api_max: $crate::clevis_abi::HOST_API_VERSION,
                 capabilities: <$plugin as $crate::Plugin>::CAPABILITIES,
                 plugin_id_ptr: __CLEVIS_PLUGIN_ID.as_ptr(),
@@ -264,4 +279,51 @@ macro_rules! export_plugin {
             $crate::clevis_abi::STATUS_OK
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::clevis_abi::{PluginDescriptor, ABI_VERSION, CAP_SYNC, HOST_API_VERSION};
+    use crate::{HostContext, Plugin};
+    use clevis_rpc::{RpcError, RpcRequest};
+
+    struct MockPlugin;
+
+    impl Plugin for MockPlugin {
+        fn new(_host: HostContext, _config: &[u8]) -> Result<Self, RpcError> {
+            Ok(Self)
+        }
+
+        fn invoke(&mut self, _request: RpcRequest) -> Result<Vec<u8>, RpcError> {
+            Ok(Vec::new())
+        }
+    }
+
+    export_plugin!(MockPlugin, "mock-plugin", "0.1.0");
+
+    #[test]
+    fn exported_descriptor_uses_v11_sdk_api_range() {
+        let descriptor = unsafe { *clevis_plugin_descriptor() };
+        assert_eq!(descriptor.abi_version, ABI_VERSION);
+        assert_eq!(descriptor.abi_version, 6);
+        assert_eq!(descriptor.api_min, crate::SDK_API_MIN);
+        assert_eq!(descriptor.api_min, 11);
+        assert_eq!(descriptor.api_max, HOST_API_VERSION);
+        assert_eq!(descriptor.api_max, 11);
+        assert_eq!(descriptor.capabilities, CAP_SYNC);
+        assert_eq!(
+            descriptor.descriptor_size as usize,
+            std::mem::size_of::<PluginDescriptor>()
+        );
+        let id = unsafe {
+            std::slice::from_raw_parts(descriptor.plugin_id_ptr, descriptor.plugin_id_len)
+        };
+        assert_eq!(id, b"mock-plugin");
+        let version =
+            unsafe { std::slice::from_raw_parts(descriptor.version_ptr, descriptor.version_len) };
+        assert_eq!(version, b"0.1.0");
+        assert_eq!(descriptor.state_schema_version, 1);
+        let api = clevis_plugin_entry();
+        assert_eq!(api.abi_version, ABI_VERSION);
+    }
 }

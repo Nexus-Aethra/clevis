@@ -1,0 +1,12 @@
+[package]
+name = "clevis-plugin-vkernel-fixture"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "clevis_plugin_vkernel_fixture"
+crate-type = ["cdylib"]
+
+[dependencies]
+clevis-plugin-sdk = { path = "../clevis-plugin-sdk" }
+clevis-rpc = { path = "../../foundation/clevis-rpc" }

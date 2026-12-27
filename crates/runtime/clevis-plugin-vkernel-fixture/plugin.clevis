@@ -1,0 +1,23 @@
+plugin vkernel-fixture 0.1.0
+description v-kernel fixture plugin using host state and RPC for isolation tests
+mount /demo/vkernel
+state 1
+concurrency 1
+backend native
+build cargo
+artifact libclevis_plugin_vkernel_fixture.so
+
+provide /demo/vkernel 1 {
+  description v-kernel fixture service
+  rpc ping(bytes) -> bytes
+  rpc remember(bytes) -> bytes
+  rpc recall(bytes) -> bytes
+  rpc boot_config(bytes) -> bytes
+  rpc whoami(bytes) -> bytes
+  rpc caller_id(bytes) -> bytes
+  rpc caller_mount(bytes) -> bytes
+  rpc kernel_service_call(bytes) -> bytes
+  rpc data_put(bytes) -> bytes
+  rpc data_get(bytes) -> bytes
+  rpc data_path_put(bytes) -> bytes
+}

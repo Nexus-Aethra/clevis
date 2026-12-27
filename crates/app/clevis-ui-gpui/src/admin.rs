@@ -34,6 +34,9 @@ pub struct AdminView<'a> {
     pub launch_page: usize,
     pub appearance: AppearanceSettings,
     pub system_dark: bool,
+    pub kernel_state: &'a crate::kernel::KernelUiState,
+    pub kernel_selected_plugins: &'a BTreeSet<String>,
+    pub window_scope: Option<&'a str>,
 }
 
 fn id_part(value: &str) -> String {
@@ -2530,6 +2533,8 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     }
     surfaces.push(launch_surface(view));
     surfaces.push(general::general_surface(view.appearance, view.system_dark));
+    surfaces.push(crate::kernel::kernel_surface(view));
+    surfaces.push(crate::kernel::data_location_surface(view));
     surfaces
 }
 
@@ -2704,6 +2709,9 @@ mod launch_tests {
             launch_page: 0,
             appearance: AppearanceSettings::default(),
             system_dark: false,
+            kernel_state: crate::kernel::empty_kernel_ui(),
+            kernel_selected_plugins: crate::kernel::empty_selected_plugins(),
+            window_scope: None,
         }
     }
 
@@ -2760,7 +2768,7 @@ mod launch_tests {
             .filter(|surface| {
                 !matches!(
                     surface.contribution.surface_id.as_str(),
-                    "clevis.launch" | "clevis.general"
+                    "clevis.launch" | "clevis.general" | "clevis.kernel" | "clevis.data"
                 )
             })
             .collect();

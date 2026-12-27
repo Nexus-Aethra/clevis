@@ -27,7 +27,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Native boundary | `repr(C)` fixed-width ABI, ABI v6 + static `PluginDescriptor`; Rust `cdylib` plugins |
 | Call model | Unary RPC plus async task handles, response streams, event bus and shared mmap regions; bincode frames |
 | Interface definition | Concise line DSL `.clevis`: `struct`, `state`, `import`, `provide`, `rpc / rpc_async / stream / subscribe / mmap`, `priority`, `concurrency`, `backend` |
-| Code generation | `clevis rpc generate` and `clevis sdk generate` emit Rust / C / TypeScript / Python / Go SDKs + stable IR JSON |
+| Code generation | `clevis rpc generate` and `clevis sdk generate` emit Rust / C / C++ / TypeScript / Python / Go SDKs + stable IR JSON |
 | Hot update | Immutable `RegistrySnapshot` (`ArcSwap`) + generation pool + service-set changes + drain/retire/reaper |
 | Control plane | SQL tables `plugins / paths / grants / records / snapshots / audit / applied_resources / meta` |
 | Persistence | Dedicated system plugin `/system/nexusdb` with SQL schema v3 + KV hybrid storage |
@@ -41,7 +41,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Kernel capability | Status | Notes |
 | --- | --- | --- |
 | NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL / RTLD_NOW`; descriptor + ABI validation; multi-instance generation pool |
-| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v9 with `caller_id` identity, `caller_mount` effective mount and gateway callbacks `interfaces_list` / `gateway_invoke` / `gateway_audit` |
+| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v11 with `caller_id` identity, `caller_mount` effective mount and gateway callbacks `interfaces_list` / `gateway_invoke` / `gateway_audit` |
 | Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
 | Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
 | Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
@@ -51,7 +51,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags; optional `close` block receives a graceful shutdown signal with a bounded wait before retirement |
 | Shared services & storage abstraction | ✅ | Protected `/common/**` namespace and host-managed `plugins/common`; `/common/storage` maps request path to a collision-free DB namespace, hiding DB/tables from callers while storage uses bootstrap permission on `/system/nexusdb/record` |
 | Shared registry | ✅ | `/common/registry` enforces owner-namespace writes, resolves launch intents by stable id, persists via `/common/storage`, migrates v1 entries, and stores explicit localized text, PNG icons and desktop package metadata; registry v2 schema stays compatible while autostart registrations live in a separate versioned store |
-| Controlled gateway | ✅ | Trusted provider `/common/clevis-gateway` v1 exposes `discover/describe/invoke` (JSON↔bincode/schema); checks real-caller grants + manifest import + `/system/**` system boundary, executes targets as the real caller, audits `gateway.*` actions, HostApi v9 |
+| Controlled gateway | ✅ | Trusted provider `/common/clevis-gateway` v1 exposes `discover/describe/invoke` (JSON↔bincode/schema); checks real-caller grants + manifest import + `/system/**` system boundary, executes targets as the real caller, audits `gateway.*` actions, HostApi v11 |
 | Desktop entry packaging | ✅ | `clevis registry package` and host control `launch.package` build DEB, pure-Rust RPM, Windows NSIS and portable packages; portable/NSIS installers let users choose a folder and create localized desktop shortcuts; every package embeds `autostart.json` and registers/unregisters the entry on install/uninstall, while `clevis launch` resolves and invokes the registered target |
 | Launch Guides & startup autostart | ✅ | GPUI settings center adds a non-Core local `Launch Guides` (“启动引导”) category listing every `kind=launch` registry entry (all owners, enabled/disabled, localized title/description, target, package metadata, autostart state) with UI package generation (portable/DEB/RPM/Windows through host `launch.package`, format + output path or clear error) and autostart enable/disable; `host serve` runs one idempotent startup autostart cycle per process via the same controlled `cli` chain as `clevis launch`, skipping disabled entries and auditing/logging failures without blocking later entries; `clevis autostart list|enable|disable` exposes the persisted store |
 | Lifecycle interfaces | ✅ | Top-level `initial { ... }` exposes plugin-defined initialization at `/common/initial/<plugin_id>` for external calls; `close { ... }` exposes `/common/close/<plugin_id>` called gracefully before unload/reload/rollback retirement |
@@ -67,7 +67,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Trust & supply chain | ✅ | SHA-256 artifact/interface hashes, Ed25519 detached signatures, permissive/strict trust policy, immutable install layout |
 | Async / streaming RPC | ✅ | Host `TaskHandle`, response streams, event bus (subscribe/publish/poll), shared mmap regions; SDK host callbacks |
 | BuildBackend | ✅ | Cargo / npm / Git / Local backends, provenance `artifact.json`, `clevis build`, install/update packages |
-| Multi-language SDK | ✅ | Rust / C / TypeScript / Python / Go generators, modes client/server/both/types/docs, `sdk check` |
+| Multi-language SDK | ✅ | Rust / C / C++ / TypeScript / Python / Go generators, modes client/server/both/types/docs, `sdk check` |
 | Plugin backends | ◐ | Capability token authority + policy; Native executes; Process/Wasm capability tokens defined but execution isolation is Stage 3 |
 | TUI | ✅ | Focused two-layer path preview, k9s-inspired dark palette, 500 ms refresh; command palette, actions, audit/history/config overlays |
 | UI composition | ✅ | `/ui/bridge` hub with owner-scoped declarative surfaces and action callbacks; optional embedded `ui-renderer` plugin mounted at `/ui/render/r-gpui` (GPUI library, under the `/ui/render/*` renderer namespace) composes level-by-level folder navigation with compact breadcrumbs (for deep paths), an initial rooted directed dependency graph (`Clevis Host` root, zoom/pan and focus-highlighted import links), a dynamic Inspector brief with Open details opening the full multi-page detail, and collapsible Activity with remote plugin surfaces; `/ui/render/r-gpui` exposes self-screenshot plus agent-ready `elements` listing (including graph nodes, text inputs and category rows), stable-ID `click` dispatch and `type_text` single-line text injection; protocol v1 supports a backward-compatible `text_input` node (Enter submit, optional blur `change_action`, IME/CJK input); protocol v1 adds backward-compatible optional `image`/`svg` nodes (inline PNG/SVG base64 data URIs only), root-layer `overlay` (anchor/z/tween/motion, window-clipped, no OS window), `scroll` containers and `UiContribution.chrome` (`plain` hides the remote REMOTE marker); test-only `CLEVIS_UI_DEMO_FIXTURE=media` publishes three-column home surfaces with embedded PNG/SVG and a bottom-right pet overlay, verified by `scripts/e2e-ui-media.sh`; UI chrome localizes to English/Simplified Chinese via `CLEVIS_UI_LANG`/system locale with a CJK font fallback stack; design-system layer adds semantic tokens (spacing 4/8/12/16/24/32, radius 6/10/14/18, type 11/12/13/14/16/20, three elevations, focus ring, motion durations) and backward-compatible component nodes (`icon` set, `icon_button`, `avatar`, `section_header`, `list_row`, `toolbar`, `tabs`, `card`, `code_block`, `tool_call_card`, `empty_state`, `spinner`, `composer`) rendered by r-gpui |
@@ -90,7 +90,7 @@ crates/
     clevis-abi/                      C ABI, status codes, HostApi / PluginApi
     clevis-rpc/                      RPC frames, permission table, ControlSnapshot types
     clevis-manifest/                 .clevis DSL parser, validation, mount/interface hashing
-    clevis-codegen/                  IDL IR + Rust/C/TypeScript/Python/Go generators
+    clevis-codegen/                  IDL IR + Rust/C/C++/TypeScript/Python/Go generators
     clevis-trust/                    SHA-256 hashing, Ed25519 signatures, trust policy
     clevis-ui/                       declarative UI document protocol, validation and ordering
   runtime/                           runtime layer
@@ -136,7 +136,7 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          lock-free hot path reads
   ├─ Lease.active_calls                  protects in-flight calls
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor validation + HostApi v9
+  └─ NativeLoader                        dlopen + descriptor validation + HostApi v11
         │
         ▼
 Plugin .so ── /demo/a · /demo/b · /common/storage · /common/clevis-gateway · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
@@ -209,7 +209,7 @@ Generated Rust code includes:
 - a `types` module with `Serialize / Deserialize` structs;
 - typed clients in `imports::<service>::Client` (sync, async task handles and streams);
 - path, method and kind constants in `provides::<service>`;
-- `clevis sdk generate` additionally emits C, TypeScript, Python and Go SDK files plus `sdk.json` with file hashes, interface hash and generator version.
+- `clevis sdk generate` additionally emits C, C++, TypeScript, Python and Go SDK files plus `sdk.json` with file hashes, interface hash and generator version.
 
 ### 04.3 Plugin-side Entry Point
 
@@ -257,9 +257,9 @@ export_plugin!(PluginA, "plugin-a", "0.1.0");
 | `event_publish / event_subscribe / event_poll / event_unsubscribe` | Host event bus with topic-pattern permissions |
 | `shm_create / shm_map / shm_unmap` | Host-owned mmap shared regions bound to generation lifetime |
 | `caller_id / caller_mount` | HostApi v7/v8 caller identity and effective mount path |
-| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v9 controlled-gateway callbacks: active interface catalog, real-caller-authorized unary forwarding and forced-actor audit |
+| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v11 controlled-gateway callbacks (introduced on the v9 prefix): active interface catalog, real-caller-authorized unary forwarding and forced-actor audit |
 
-Protocol validation rejects requests whose version does not match `RPC_VERSION`; `RpcRequest`, control envelopes and descriptor fields carry explicit versions. `export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. HostApi v9 appends three gateway callbacks at the tail while `ABI_VERSION` stays 6; older plugins with `api_max = 8` are rejected by the loader and must be rebuilt with the new SDK (see `doc/clevis-gateway.md`).
+Protocol validation rejects requests whose version does not match `RPC_VERSION`; `RpcRequest`, control envelopes and descriptor fields carry explicit versions. `export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API range, id/version, interface hash, state schema and artifact digest before creating instances. The current and only supported HostApi standard is **v11** (`ABI_VERSION` stays 6, descriptor `api_min=api_max=11`): after the gateway callbacks the tail is `vkernel_id`, `kernel_data_call`, `kernel_service_call` (multi-instance/v-kernel) then `bridge_call` (plugin-bridge/worker). There is no v9/v10 compatibility or effective-version downgrade: every legacy range (`1..=9`, `9..=11`, `10..=11`, `10..=10`, …) is rejected with `AbiMismatch` by both the loader and clevis-worker; rebuild such plugins with the v11 SDK (see `doc/rpc-v1.md`).
 
 ---
 
@@ -522,7 +522,7 @@ cargo build --release --workspace
 xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 ~~~
 
-The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/Go/C/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed. `verify-registry.sh` covers `/common/registry` owner-namespace write isolation, privileged overrides, launch id conflicts/resolution and restart persistence. `verify-storage.sh` covers the protected `/common` shared namespace, storage system trust and DB grant, path-to-namespace mapping with caller isolation, external `initial` calls and `close` persistence before reload/unload. `verify-gateway.sh` covers `/common/clevis-gateway` trust classification, denial without grant/import, `discover/describe` with `input_schema`/query filtering, ungranted target and system-boundary denial, typed/optional/bytes calls, real caller/mount propagation, non-leaking argument errors, `NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`, large-payload audit redaction, scope-inherited grants and `gateway.*` audit queries. `verify-ui.sh` covers `ui-bridge` contributor ownership, role separation, action callbacks (including `text_input` submit/change/error validation), multi-contributor composition, validation and unload cleanup; `scripts/e2e-ui-input.sh` (Xvfb/X11) verifies text-input rendering, keyboard/backspace/CJK input, Enter submit and `type_text` in a real GPUI window; `scripts/e2e-ui-launch.sh` (Xvfb/X11) verifies the Launch Guides category, empty state, entry metadata, UI package generation (host `launch.package`, output path/error feedback), autostart toggle and Core regression; `verify-autostart.sh` covers persisted autostart control, host startup/restart triggering, disabled/failure isolation and removal; `verify-package.sh` asserts DEB/RPM/NSIS/portable autostart content plus portable install/uninstall registration and a real host restart trigger; see `doc/desktop-packaging.md` and `doc/ui-bridge.md`:
+The demo assembles plugin packages under `.clevis/plugins` and writes an environment-variable `.clevis/clevis.conf`. `verify-extended.sh` additionally covers strict signatures, socket auth/permissions, mounted routing, config hot reload, snapshot replay/restore, prune/Delete/multi-namespace apply, build/install/restart, plugin state schema 1→2 migration, audit, benchmark and build backends/C/C++/Go/Python SDK checks. `verify-permissions.sh` covers aggregate-node subtree grants, scope-policy inheritance, system admission signatures, ordinary-plugin system denial, restart persistence and tampered-artifact fail-closed. `verify-registry.sh` covers `/common/registry` owner-namespace write isolation, privileged overrides, launch id conflicts/resolution and restart persistence. `verify-storage.sh` covers the protected `/common` shared namespace, storage system trust and DB grant, path-to-namespace mapping with caller isolation, external `initial` calls and `close` persistence before reload/unload. `verify-gateway.sh` covers `/common/clevis-gateway` trust classification, denial without grant/import, `discover/describe` with `input_schema`/query filtering, ungranted target and system-boundary denial, typed/optional/bytes calls, real caller/mount propagation, non-leaking argument errors, `NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`, large-payload audit redaction, scope-inherited grants and `gateway.*` audit queries. `verify-ui.sh` covers `ui-bridge` contributor ownership, role separation, action callbacks (including `text_input` submit/change/error validation), multi-contributor composition, validation and unload cleanup; `scripts/e2e-ui-input.sh` (Xvfb/X11) verifies text-input rendering, keyboard/backspace/CJK input, Enter submit and `type_text` in a real GPUI window; `scripts/e2e-ui-launch.sh` (Xvfb/X11) verifies the Launch Guides category, empty state, entry metadata, UI package generation (host `launch.package`, output path/error feedback), autostart toggle and Core regression; `verify-autostart.sh` covers persisted autostart control, host startup/restart triggering, disabled/failure isolation and removal; `verify-package.sh` asserts DEB/RPM/NSIS/portable autostart content plus portable install/uninstall registration and a real host restart trigger; see `doc/desktop-packaging.md` and `doc/ui-bridge.md`:
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -594,13 +594,13 @@ clevis-host serve --config .clevis/clevis.conf
 **Landed**
 
 - ABI v6 + descriptor/interface hash/state schema validation + native cdylib loading;
-- Path-based RPC with effective mount routing, aggregate-node subtree grants, scope-policy inheritance, explicit `trust_class`, signed system admission and runtime system-path guard; typed IDL IR and Rust/C/TypeScript/Python/Go SDK generators;
+- Path-based RPC with effective mount routing, aggregate-node subtree grants, scope-policy inheritance, explicit `trust_class`, signed system admission and runtime system-path guard; typed IDL IR and Rust/C/C++/TypeScript/Python/Go SDK generators;
 - Generation hot reload (including service-set changes), rollback, drain/retire/reaper, explicit `ResidentRetired`, online unload/disable/enable;
 - Instance-pool concurrency, async TaskHandle, streams, event bus, shared mmap regions and protocol version validation;
 - NexusDB system plugin + SQL v3 migrations (`trust_class`, `scope_policies`) / KV persistence / shard marker lock / audit / applied resources / snapshot history;
 - Signed artifacts (Ed25519 + SHA-256), permissive/strict trust policy, immutable installed package store, Cargo/npm/Git/Local BuildBackends;
 - SQL control plane with token-authenticated 0600 Unix socket, audit trail, snapshot list/show/diff/replay/restore, scope policy management, system admission, config hot reload and plugin config editing;
-- `/common/clevis-gateway` controlled gateway (discover/describe/invoke, real-caller grant/import/system boundary, real identity propagation, `gateway.*` audit, JSON↔bincode/schema) and HostApi v9;
+- `/common/clevis-gateway` controlled gateway (discover/describe/invoke, real-caller grant/import/system boundary, real identity propagation, `gateway.*` audit, JSON↔bincode/schema) and HostApi v11;
 - YAML apply with dry-run, prune, Delete, multi-namespace tracking and real mount/route enforcement;
 - Actionable TUI with command palette, confirmations, generation history/audit/config overlays;
 - Plugin state schema migration hook; capability token authority/policy for Native/Process/Wasm.

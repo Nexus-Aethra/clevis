@@ -58,8 +58,13 @@ fn run() -> Result<(), String> {
         "install" => install_cmd(&args[1..], false),
         "update" => install_cmd(&args[1..], true),
         "backend" => backend(&args[1..]),
+        "repo" => repo_command(&args[1..]),
         "trust" => trust(&args[1..]),
         "tui" => tui_command(&args[1..]),
+        "init" => init_command(&args[1..]),
+        "data-dir" => data_dir_command(&args[1..]),
+        "vkernel" => vkernel_command(&args[1..], false),
+        "instance" => vkernel_command(&args[1..], true),
         other => Err(format!("unknown command: {other}")),
     }
 }
@@ -93,7 +98,14 @@ fn print_help() {
     println!("  clevis install|update <package-dir> [--socket PATH]");
     println!("  clevis backend list | info <name>");
     println!("  clevis trust keygen --out FILE | sign <lib> --key FILE | verify <plugin-id> | verify-file <lib> --pubkey FILE");
+    println!("  clevis repo <init|config|import-legacy|publish|import-path|list|status|show|diff|rollback|gc|resolve> ... (see clevis repo help)");
     println!("  clevis tui [attach] [--socket PATH]");
+    println!("  clevis init --data-dir PATH [--config-root DIR | --config FILE]");
+    println!(
+        "  clevis data-dir show|status | migrate <NEW_PATH> [--config-root DIR | --config FILE]"
+    );
+    println!("  clevis vkernel list|status|create|start|stop|delete|enable|disable|switch|current|config|grant|revoke|backup|restore|upgrade|rollback|services|gc|call|data ...");
+    println!("  clevis instance ... (compatibility alias for vkernel)");
     println!(
         "global: --token TOKEN | --token-file FILE (or CLEVIS_CONTROL_TOKEN, or <socket>.token)"
     );
@@ -103,10 +115,14 @@ mod cli_codegen;
 mod cli_ops;
 mod cli_plugin;
 mod cli_registry;
+mod cli_repo;
 mod cli_support;
+mod cli_vkernel;
 
 use cli_codegen::*;
 use cli_ops::*;
 use cli_plugin::*;
 use cli_registry::*;
+use cli_repo::*;
 use cli_support::*;
+use cli_vkernel::*;

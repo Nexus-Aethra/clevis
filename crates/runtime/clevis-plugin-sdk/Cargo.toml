@@ -6,4 +6,5 @@ edition = "2021"
 [dependencies]
 clevis-abi = { path = "../../foundation/clevis-abi" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }
+clevis-kernel-api = { path = "../../foundation/clevis-kernel-api" }
 bincode = "1.3"

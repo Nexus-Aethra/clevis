@@ -1,5 +1,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use clevis_platform::fs::{fill_random, write_private_file};
 use clevis_platform::ipc::{token_path, ControlListener, ControlStream};
@@ -18,7 +20,22 @@ use crate::system::HostSystem;
 
 const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
 
+static HOST_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn request_host_shutdown(_signal: libc::c_int) {
+    HOST_SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
 pub fn serve(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--headless") {
+        let filtered: Vec<String> = args
+            .iter()
+            .filter(|arg| arg.as_str() != "--headless")
+            .cloned()
+            .collect();
+        return crate::commands::headless_serve(&filtered);
+    }
     let (config, leftover) = HostConfig::resolve(args)?;
     if !leftover.is_empty() {
         return Err(format!("unknown option: {}", leftover[0]));
@@ -40,18 +57,48 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     println!("control token file: {}", token_file.display());
     println!("loaded services: {}", system.runtime.services().join(", "));
 
+    // Graceful SIGTERM/SIGINT shutdown is a Unix facility. Windows runs the
+    // same portable non-blocking accept loop and terminates on console close.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            request_host_shutdown as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            request_host_shutdown as *const () as libc::sighandler_t,
+        );
+    }
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("set control listener nonblocking: {e}"))?;
     loop {
-        let mut stream = match listener.accept() {
-            Ok(stream) => stream,
-            Err(error) => {
-                eprintln!("accept control connection failed: {error}");
-                continue;
+        match listener.accept() {
+            Ok(mut stream) => {
+                let _ = stream.set_nonblocking(false);
+                if let Err(error) = handle_connection(&mut system, &mut stream, &token) {
+                    eprintln!("control connection error: {error}");
+                }
             }
-        };
-        if let Err(error) = handle_connection(&mut system, &mut stream, &token) {
-            eprintln!("control connection error: {error}");
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if HOST_SHUTDOWN.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                if HOST_SHUTDOWN.load(Ordering::SeqCst) {
+                    break;
+                }
+                eprintln!("accept control connection failed: {error}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
+    system.shutdown_for_signal();
+    let _ = std::fs::remove_file(&socket);
+    Ok(())
 }
 
 fn handle_connection(

@@ -10,6 +10,10 @@ pub struct HostConfig {
     pub data_dir: PathBuf,
     pub autostart_dir: PathBuf,
     pub control_socket: PathBuf,
+    pub bridge_socket: PathBuf,
+    pub bridge_worker: Option<PathBuf>,
+    pub bridge_socket_override: Option<PathBuf>,
+    pub bridge_worker_override: Option<PathBuf>,
     pub db_shards: usize,
     pub trust_policy: TrustMode,
     pub trusted_keys: Option<PathBuf>,
@@ -28,6 +32,8 @@ impl HostConfig {
         let mut data_dir_flag: Option<PathBuf> = None;
         let mut autostart_dir_flag: Option<PathBuf> = None;
         let mut control_socket_flag: Option<PathBuf> = None;
+        let mut bridge_socket_flag: Option<PathBuf> = None;
+        let mut bridge_worker_flag: Option<PathBuf> = None;
         let mut db_shards_flag: Option<usize> = None;
         let mut trust_policy_flag: Option<String> = None;
         let mut trusted_keys_flag: Option<PathBuf> = None;
@@ -67,6 +73,18 @@ impl HostConfig {
                     index += 1;
                     control_socket_flag = Some(PathBuf::from(
                         args.get(index).ok_or("--control-socket requires a path")?,
+                    ));
+                }
+                "--bridge-socket" => {
+                    index += 1;
+                    bridge_socket_flag = Some(PathBuf::from(
+                        args.get(index).ok_or("--bridge-socket requires a path")?,
+                    ));
+                }
+                "--bridge-worker" => {
+                    index += 1;
+                    bridge_worker_flag = Some(PathBuf::from(
+                        args.get(index).ok_or("--bridge-worker requires a path")?,
                     ));
                 }
                 "--db-shards" => {
@@ -196,6 +214,37 @@ impl HostConfig {
             clevis_platform::paths::default_control_socket(&base_dir)
         };
 
+        let (bridge_socket, bridge_socket_override) = if let Some(path) = bridge_socket_flag {
+            (path.clone(), Some(path))
+        } else if let Some(value) = file_values.get("bridge_socket") {
+            (
+                resolve_config_value(value, &base_dir, "bridge_socket")?,
+                None,
+            )
+        } else if let Some(value) = env::var("CLEVIS_BRIDGE_SOCKET")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            let path = PathBuf::from(value);
+            (path.clone(), Some(path))
+        } else {
+            (data_dir.join("plugin-bridge.sock"), None)
+        };
+
+        let (bridge_worker, bridge_worker_override) = if let Some(path) = bridge_worker_flag {
+            (Some(path.clone()), Some(path))
+        } else if let Some(value) = file_values.get("bridge_worker") {
+            (
+                Some(resolve_config_value(value, &base_dir, "bridge_worker")?),
+                None,
+            )
+        } else if let Some(value) = env::var("CLEVIS_WORKER").ok().filter(|v| !v.is_empty()) {
+            let path = PathBuf::from(value);
+            (Some(path.clone()), Some(path))
+        } else {
+            (None, None)
+        };
+
         let db_shards = if let Some(shards) = db_shards_flag {
             shards
         } else if let Some(value) = file_values.get("db_shards") {
@@ -282,6 +331,10 @@ impl HostConfig {
                 data_dir,
                 autostart_dir,
                 control_socket,
+                bridge_socket,
+                bridge_worker,
+                bridge_socket_override,
+                bridge_worker_override,
                 db_shards,
                 trust_policy,
                 trusted_keys,
@@ -317,6 +370,20 @@ impl HostConfig {
             Some(value) => resolve_config_value(value, &base_dir, "control_socket")?,
             None => clevis_platform::paths::default_control_socket(&base_dir),
         };
+        let bridge_socket = match &self.bridge_socket_override {
+            Some(path) => path.clone(),
+            None => match values.get("bridge_socket") {
+                Some(value) => resolve_config_value(value, &base_dir, "bridge_socket")?,
+                None => data_dir.join("plugin-bridge.sock"),
+            },
+        };
+        let bridge_worker = match &self.bridge_worker_override {
+            Some(path) => Some(path.clone()),
+            None => match values.get("bridge_worker") {
+                Some(value) => Some(resolve_config_value(value, &base_dir, "bridge_worker")?),
+                None => None,
+            },
+        };
         let db_shards = match values.get("db_shards") {
             Some(value) => {
                 let (raw, _) = expand_value(value, "db_shards")?;
@@ -328,10 +395,12 @@ impl HostConfig {
             || data_dir != self.data_dir
             || autostart_dir != self.autostart_dir
             || control_socket != self.control_socket
+            || bridge_socket != self.bridge_socket
+            || bridge_worker != self.bridge_worker
             || db_shards != self.db_shards
         {
             return Err(
-                "plugin_dir, data_dir, autostart_dir, control_socket and db_shards are immutable at runtime"
+                "plugin_dir, data_dir, autostart_dir, control_socket, bridge_socket, bridge_worker and db_shards are immutable at runtime"
                     .into(),
             );
         }
@@ -398,6 +467,8 @@ fn parse_config_text(text: &str) -> Result<HashMap<String, String>, String> {
                 | "data_dir"
                 | "autostart_dir"
                 | "control_socket"
+                | "bridge_socket"
+                | "bridge_worker"
                 | "db_shards"
                 | "trust_policy"
                 | "trusted_keys"
@@ -625,6 +696,65 @@ mod tests {
         let error = reloaded.reload_mutable().unwrap_err();
         assert!(error.contains("autostart_dir"));
         reloaded.trust_policy = TrustMode::Strict;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_keeps_bridge_cli_and_env_overrides_stable() {
+        let dir = temp_dir();
+        let config_path = dir.join("clevis.conf");
+        fs::write(
+            &config_path,
+            "plugin_dir ./plugins\ntrust_policy permissive\n",
+        )
+        .unwrap();
+        let override_socket = dir.join("cli-bridge.sock");
+        let override_worker = dir.join("cli-worker");
+        let args = vec![
+            "--config".to_string(),
+            config_path.to_string_lossy().into_owned(),
+            "--bridge-socket".to_string(),
+            override_socket.to_string_lossy().into_owned(),
+            "--bridge-worker".to_string(),
+            override_worker.to_string_lossy().into_owned(),
+        ];
+        let (config, _) = HostConfig::resolve(&args).unwrap();
+        assert_eq!(config.bridge_socket, override_socket);
+        assert_eq!(config.bridge_worker, Some(override_worker.clone()));
+        fs::write(
+            &config_path,
+            "plugin_dir ./plugins\ntrust_policy strict\ndrain_timeout_ms 4321\n",
+        )
+        .unwrap();
+        let reloaded = config.reload_mutable().unwrap();
+        assert_eq!(reloaded.bridge_socket, override_socket);
+        assert_eq!(reloaded.bridge_worker, Some(override_worker));
+        assert_eq!(reloaded.trust_policy, TrustMode::Strict);
+        assert_eq!(reloaded.drain_timeout_ms, 4321);
+
+        fs::write(
+            &config_path,
+            "plugin_dir ./plugins\ntrust_policy permissive\n",
+        )
+        .unwrap();
+        let env_socket = dir.join("env-bridge.sock");
+        let env_worker = dir.join("env-worker");
+        env::set_var("CLEVIS_BRIDGE_SOCKET", &env_socket);
+        env::set_var("CLEVIS_WORKER", &env_worker);
+        let env_args = vec![
+            "--config".to_string(),
+            config_path.to_string_lossy().into_owned(),
+        ];
+        let (config, _) = HostConfig::resolve(&env_args).unwrap();
+        env::remove_var("CLEVIS_BRIDGE_SOCKET");
+        env::remove_var("CLEVIS_WORKER");
+        assert_eq!(config.bridge_socket, env_socket);
+        assert_eq!(config.bridge_worker, Some(env_worker.clone()));
+        fs::write(&config_path, "plugin_dir ./plugins\ntrust_policy strict\n").unwrap();
+        let reloaded = config.reload_mutable().unwrap();
+        assert_eq!(reloaded.bridge_socket, env_socket);
+        assert_eq!(reloaded.bridge_worker, Some(env_worker));
+        assert_eq!(reloaded.trust_policy, TrustMode::Strict);
         let _ = fs::remove_dir_all(&dir);
     }
 }

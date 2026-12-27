@@ -34,12 +34,14 @@ pub(super) fn finalize_artifact(
         state_schema: manifest.plugin.state_schema,
         priority: manifest.plugin.priority,
         concurrency: manifest.plugin.concurrency,
-        system: manifest
-            .plugin
-            .mount
-            .as_deref()
-            .map(|m| m.starts_with("/system"))
-            .unwrap_or(false),
+        system: manifest.plugin.layer != clevis_manifest::Layer::VKernel
+            || manifest
+                .plugin
+                .mount
+                .as_deref()
+                .map(|m| m.starts_with("/system"))
+                .unwrap_or(false),
+        layer: manifest.plugin.layer,
         backend: manifest.plugin.backend.clone(),
         reloadable: true,
         persist_config: true,

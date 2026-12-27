@@ -12,4 +12,5 @@ provide /demo/b 1 {
   description Demo business service B exposed by plugin-b
   rpc ping(bytes) -> bytes
   rpc call_a(bytes) -> bytes
+  rpc large(bytes) -> bytes
 }

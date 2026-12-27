@@ -26,7 +26,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 原生边界 | `repr(C)` 固定宽度 ABI，ABI v6 + 静态 `PluginDescriptor`；Rust 动态库 `cdylib` |
 | 调用模型 | 一元 RPC，以及异步 task handle、响应流、事件总线与共享 mmap region；bincode 帧 |
 | 接口定义 | 简洁行式 DSL `.clevis`：`struct`、`state`、`import`、`provide`、`rpc / rpc_async / stream / subscribe / mmap`、`priority`、`concurrency`、`backend` |
-| 代码生成 | `clevis rpc generate` 与 `clevis sdk generate` 生成 Rust / C / TypeScript / Python / Go SDK 与稳定 IR JSON |
+| 代码生成 | `clevis rpc generate` 与 `clevis sdk generate` 生成 Rust / C / C++ / TypeScript / Python / Go SDK 与稳定 IR JSON |
 | 热更新 | 不可变 `RegistrySnapshot`（`ArcSwap`）+ generation 实例池 + services 集合变化 + drain/retire/reaper |
 | 控制面 | SQL 表保存 `plugins / paths / grants / records / snapshots / audit / applied_resources / meta` |
 | 持久化 | 独立系统插件 `/system/nexusdb`，SQL schema v3 与 KV 混合存储 |
@@ -40,7 +40,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 内核能力 | 状态 | 说明 |
 | --- | --- | --- |
 | NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL \| RTLD_NOW`；静态 descriptor + ABI 校验；多实例 generation 池 |
-| ABI v6 | ✅ | 静态 `PluginDescriptor`（id/version/interface hash/state schema/capabilities）；`HostApi` v9 支持调用方身份 `caller_id`、调用方生效挂载 `caller_mount` 与网关回调 `interfaces_list` / `gateway_invoke` / `gateway_audit` |
+| ABI v6 | ✅ | 静态 `PluginDescriptor`（id/version/interface hash/state schema/capabilities）；`HostApi` v11 支持调用方身份 `caller_id`、调用方生效挂载 `caller_mount` 与网关回调 `interfaces_list` / `gateway_invoke` / `gateway_audit` |
 | 路径化路由 | ✅ | 挂载后的 effective 路由 + logical 接口路由；段边界挂载校验；按 priority 选择 provider；聚合节点子树授权 |
 | 结构化 IDL | ✅ | `struct` + `rpc/rpc_async/stream/subscribe/mmap`；稳定 IR JSON 导出 |
 | 类型化 RPC | ✅ | bincode `encode_typed / decode_typed`；协议版本校验并兼容旧 `bytes` 方法 |
@@ -51,7 +51,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
 | 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化；registry v2 schema 保持不变，自动启动登记使用独立版本化存储 |
 | 启动引导与自动启动 | ✅ | GPUI 设置中心新增非 Core 的本地“启动引导”（Launch Guides）分类，列出所有 owner 的 `kind=launch` 入口（含禁用、本地化标题/描述、目标、包名/版本、自动启动状态）并提供空态；可从 UI 生成 portable/DEB/RPM/Windows 安装包（经宿主 `launch.package` 复用 `clevis-package`，显示格式/输出路径或明确错误）并开关自动启动；安装包（DEB/RPM/NSIS/portable）内嵌 `autostart.json` 并在安装/卸载时登记/清理记录；`host serve` 每次启动以与 `clevis launch` 等价的受控 `cli` 链路幂等拉起启用入口，禁用跳过、缺失/失败记日志与审计且不阻塞后续；`clevis autostart list|enable|disable` 提供持久化控制接口 |
-| 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v9 |
+| 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v11 |
 | 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`（外部可调用的插件自定义初始化逻辑），`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
 | 权限边界 | ✅ | 显式 `trust_class`；普通插件不可挂载或获得 `/system/**`；系统准入要求签名校验（宿主受管 `system/**` 目录除外）；运行时守卫拒绝越权系统调用 |
@@ -65,7 +65,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 信任与供应链 | ✅ | SHA-256 artifact/interface hash、Ed25519 detached 签名、permissive/strict 信任策略、不可变安装目录 |
 | 异步 / 流式 RPC | ✅ | 宿主 `TaskHandle`、响应流、事件 bus（publish/subscribe/poll）、共享 mmap region；SDK 回调 |
 | BuildBackend | ✅ | Cargo / npm / Git / Local 后端、provenance `artifact.json`、`clevis build`、install/update 包管理 |
-| 多语言 SDK | ✅ | Rust / C / TypeScript / Python / Go 生成器，client/server/both/types/docs 模式与 `sdk check` |
+| 多语言 SDK | ✅ | Rust / C / C++ / TypeScript / Python / Go 生成器，client/server/both/types/docs 模式与 `sdk check` |
 | 插件后端 | ◐ | capability token 签发与策略已实现；Native 可执行；Process/Wasm token 已定义，隔离运行时属 Stage 3 |
 | TUI | ✅ | 聚焦两层路径预览、k9s 风格深色配色、500ms 刷新；命令面板、操作、审计/历史/配置浮层 |
 | UI 组合 | ✅ | `/ui/bridge` 中继按所有者隔离的声明式 surface 与动作回调；settings surface 支持可选 `category`（缺省 `core`，旧 surface 兼容）；可选内嵌插件 `ui-renderer` 挂载在 `/ui/render/r-gpui`（GPUI 渲染库，位于 `/ui/render/*` 渲染端命名空间）提供设置中心（左侧 Core 默认选中的动态分类边栏 + 右侧内容区、多 settings surface 按分类共存、统一 220ms 打开/关闭壳层动画并遵守 GPUI reduce_motion/`CLEVIS_UI_REDUCE_MOTION`），并在同一窗口组合适配深层路径的逐级文件夹导航与紧凑面包屑（进入下级、Up/root 返回上级）、带 `Clevis Host` 根节点和箭头边的初始有向依赖图（支持缩放/拖拽与聚焦高亮关系线）、右栏动态 Inspector 简介（Open details 后中栏进入完整多级详情并可返回依赖图）、可隐藏 Activity 与远端插件 UI，并通过 `/ui/render/r-gpui` 提供自截屏、面向 Agent 的 `elements`（含 graph_node、text_input 与分类项）可交互元素列表、稳定 ID `click` 点击分发与 `type_text` 单行文本注入；协议 v1 支持向后兼容的 `text_input`（Enter 提交、可选失焦 `change_action`、IME/CJK 输入）；协议 v1 另新增向后兼容的可选 `image`/`svg` 节点（仅内联 PNG/SVG base64 data URI）、窗口根层 `overlay`（anchor/z/tween/motion，受窗口裁剪，不新开 OS 窗口）、`scroll` 滚动容器与 `UiContribution.chrome`（`plain` 隐藏远端 REMOTE 归属条）；仅测试用的 `CLEVIS_UI_DEMO_FIXTURE=media` fixture 发布三栏 home surface、内嵌 PNG/SVG 与右下桌宠 overlay，由 `scripts/e2e-ui-media.sh` 验收；UI chrome 支持 `CLEVIS_UI_LANG`/系统 locale 的英文与简体中文本地化，并配置 CJK 字体 fallback 栈 |
@@ -88,7 +88,7 @@ crates/
     clevis-abi/                      C ABI、错误码、HostApi / PluginApi
     clevis-rpc/                      RPC 帧、权限表、ControlSnapshot 等共享协议类型
     clevis-manifest/                 .clevis DSL 解析、校验、挂载/接口 hash
-    clevis-codegen/                  IDL IR + Rust/C/TypeScript/Python/Go 生成器
+    clevis-codegen/                  IDL IR + Rust/C/C++/TypeScript/Python/Go 生成器
     clevis-trust/                    SHA-256 哈希、Ed25519 签名、信任策略
     clevis-ui/                       声明式 UI 文档协议、校验与排序
   runtime/                           运行时层
@@ -134,7 +134,7 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          无锁热路径读取
   ├─ Lease.active_calls                  保护在途调用
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v9
+  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v11
         │
         ▼
 Plugin .so ── /demo/a · /demo/b · /common/storage · /common/clevis-gateway · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
@@ -207,7 +207,7 @@ clevis sdk check    plugins/example/plugin-a --lang rust --mode both --out sdk/r
 - `types` 模块：带 `Serialize / Deserialize` 的结构体；
 - `imports::<service>::Client`：同步、async task 与 stream 客户端；
 - `provides::<service>`：路径、方法与 kind 常量；
-- `clevis sdk generate` 还可生成 C、TypeScript、Python、Go SDK 文件与 `sdk.json`（包含文件 hash、interface hash 和 generator 版本）。
+- `clevis sdk generate` 还可生成 C、C++、TypeScript、Python、Go SDK 文件与 `sdk.json`（包含文件 hash、interface hash 和 generator 版本）。
 
 ### 04.3 插件侧入口
 
@@ -253,9 +253,9 @@ export_plugin!(PluginA, "plugin-a", "0.1.0");
 | `event_publish / event_subscribe / event_poll / event_unsubscribe` | 带 topic 权限匹配的宿主事件 bus |
 | `shm_create / shm_map / shm_unmap` | 绑定 generation 生命周期的宿主 mmap 共享 region |
 | `caller_id / caller_mount` | HostApi v7/v8 调用方身份与生效挂载路径 |
-| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v9 受控网关回调：活动接口目录、经真实调用方授权的一元转发、强制 actor 审计 |
+| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v11 受控网关回调（自 v9 前缀引入）：活动接口目录、经真实调用方授权的一元转发、强制 actor 审计 |
 
-协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。HostApi v9 在末尾 append-only 追加三个网关回调，`ABI_VERSION` 保持 6；旧 `api_max = 8` 插件会被 loader 拒绝，需用新 SDK 重新编译（详见 `doc/clevis-gateway.md`）。
+协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。当前唯一支持的标准是 HostApi **v11**（`ABI_VERSION` 仍为 6，descriptor 为 `api_min=api_max=11`）：网关回调之后尾部依次为 `vkernel_id`、`kernel_data_call`、`kernel_service_call`（多实例/v-kernel）与 `bridge_call`（plugin-bridge/worker）。不存在 v9/v10 兼容或 effective 降级：所有旧范围（`1..=9`、`9..=11`、`10..=11`、`10..=10` 等）都会被 loader 与 clevis-worker 以 `AbiMismatch` 拒绝，需用 v11 SDK 重新编译（详见 `doc/rpc-v1.md`）。
 
 ---
 
@@ -515,7 +515,7 @@ cargo build --release --workspace
 xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/Python/Go SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；`scripts/e2e-ui-launch.sh`（Xvfb/X11）验证启动引导分类、空态、入口元数据、UI 生成便携包（宿主 `launch.package`/输出路径/错误反馈）、自动启动开关与 Core 回归；`verify-autostart.sh` 覆盖自动启动控制面与持久化、host 启动/重启触发、禁用与失败隔离、移除后停止触发；`verify-package.sh` 断言 DEB/RPM/NSIS/portable 自动启动内容并验证 portable 安装/卸载登记及重启后宿主触发；协议、打包与渲染规则见 `doc/desktop-packaging.md` 和 `doc/ui-bridge.md`：
+演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/C++/Go/Python SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口以及 reload/卸载前 `close` 优雅关闭落盘。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；`scripts/e2e-ui-launch.sh`（Xvfb/X11）验证启动引导分类、空态、入口元数据、UI 生成便携包（宿主 `launch.package`/输出路径/错误反馈）、自动启动开关与 Core 回归；`verify-autostart.sh` 覆盖自动启动控制面与持久化、host 启动/重启触发、禁用与失败隔离、移除后停止触发；`verify-package.sh` 断言 DEB/RPM/NSIS/portable 自动启动内容并验证 portable 安装/卸载登记及重启后宿主触发；协议、打包与渲染规则见 `doc/desktop-packaging.md` 和 `doc/ui-bridge.md`：
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -585,13 +585,13 @@ clevis-host serve --config .clevis/clevis.conf
 **已落地**
 
 - ABI v6 + descriptor/interface hash/state schema 校验 + 原生 cdylib 插件装载；
-- 挂载路由 + logical 接口路由、聚合节点子树授权、scope 策略继承、显式 `trust_class`、签名系统准入与运行时系统路径守卫；结构化 IDL IR 与 Rust/C/TypeScript/Python/Go SDK 生成；
+- 挂载路由 + logical 接口路由、聚合节点子树授权、scope 策略继承、显式 `trust_class`、签名系统准入与运行时系统路径守卫；结构化 IDL IR 与 Rust/C/C++/TypeScript/Python/Go SDK 生成；
 - generation 热重载（含 services 集合变化）、rollback、drain/retire/reaper、ResidentRetired、在线 unload/disable/enable；
 - 实例池并发、async TaskHandle、stream、事件 bus、共享 mmap region 与协议版本校验；
 - NexusDB 系统插件 + SQL v3 迁移（`trust_class`、`scope_policies`）/KV 持久化/shard 标记锁/审计/applied/快照历史；
 - 制品签名（Ed25519 + SHA-256）、permissive/strict 信任策略、不可变安装包目录、Cargo/npm/Git/Local BuildBackend；
 - SQL 控制面 + 0600 token 认证 Unix socket、审计、快照 list/show/diff/replay/restore、scope 策略管理、系统准入、配置热加载与插件配置编辑；
-- `/common/clevis-gateway` 受控网关（discover/describe/invoke、真实调用方 grant/import/系统边界、真实身份传播、`gateway.*` 审计、JSON↔bincode/schema）与 HostApi v9；
+- `/common/clevis-gateway` 受控网关（discover/describe/invoke、真实调用方 grant/import/系统边界、真实身份传播、`gateway.*` 审计、JSON↔bincode/schema）与 HostApi v11；
 - YAML apply 支持 dry-run、prune、Delete、多 namespace 与真实挂载/路由约束；
 - 可操作 TUI：命令面板、确认层、generation 历史/审计/配置浮层；
 - 插件 state schema 迁移钩子；Native/Process/Wasm capability token 签发与策略。

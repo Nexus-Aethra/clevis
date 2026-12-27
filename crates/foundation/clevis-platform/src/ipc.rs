@@ -133,6 +133,17 @@ impl ControlListener {
         }
     }
 
+    /// Toggle non-blocking mode on the underlying listener. Used by hosts that
+    /// poll `accept` so a signal/stop flag can break the loop promptly.
+    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix { listener, .. } => listener.set_nonblocking(nonblocking),
+            #[cfg(windows)]
+            Self::Tcp { listener, .. } => listener.set_nonblocking(nonblocking),
+        }
+    }
+
     /// Human-readable endpoint description for startup logs.
     pub fn display_endpoint(&self, endpoint: &Path) -> String {
         match self {
@@ -236,6 +247,16 @@ impl ControlStream {
             Self::Unix(stream) => stream.set_write_timeout(timeout),
             #[cfg(windows)]
             Self::Tcp(stream) => stream.set_write_timeout(timeout),
+        }
+    }
+
+    /// Toggle non-blocking mode on the accepted connection.
+    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.set_nonblocking(nonblocking),
+            #[cfg(windows)]
+            Self::Tcp(stream) => stream.set_nonblocking(nonblocking),
         }
     }
 

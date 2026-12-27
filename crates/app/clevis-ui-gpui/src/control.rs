@@ -1,6 +1,6 @@
 use clevis_rpc::{
-    decode_response, encode_control, ControlEnvelope, RpcRequest, RpcResponse,
-    CONTROL_PROTOCOL_VERSION, RPC_VERSION,
+    decode_response, encode_control, encode_control_v2, ControlEnvelope, ControlEnvelopeV2,
+    RpcRequest, RpcResponse, CONTROL_PROTOCOL_VERSION, CONTROL_PROTOCOL_VERSION_V2, RPC_VERSION,
 };
 use serde_json::Value;
 use std::env;
@@ -18,6 +18,9 @@ pub struct ControlClient {
     socket: PathBuf,
     token_override: Option<String>,
     next_id: AtomicU64,
+    /// When set, requests use control protocol v2 carrying this logical
+    /// v-kernel target (per-v-kernel GPUI windows). Unset keeps legacy v1.
+    vkernel: Option<String>,
 }
 
 impl ControlClient {
@@ -26,6 +29,20 @@ impl ControlClient {
             socket,
             token_override,
             next_id: AtomicU64::new(1),
+            vkernel: None,
+        }
+    }
+
+    pub fn with_vkernel(
+        socket: PathBuf,
+        token_override: Option<String>,
+        vkernel: Option<String>,
+    ) -> Self {
+        Self {
+            socket,
+            token_override,
+            next_id: AtomicU64::new(1),
+            vkernel,
         }
     }
 
@@ -50,19 +67,34 @@ impl ControlClient {
         payload: Vec<u8>,
         timeout: Duration,
     ) -> Result<RpcResponse, String> {
+        let request_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = RpcRequest {
             version: RPC_VERSION,
-            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            id: request_id,
             service: service.to_string(),
             method: method.to_string(),
             payload,
         };
-        let envelope = ControlEnvelope {
-            protocol: CONTROL_PROTOCOL_VERSION,
-            token: self.token(),
-            request,
+        let token = self.token();
+        let envelope_bytes = match &self.vkernel {
+            Some(vkernel) => {
+                let envelope = ControlEnvelopeV2 {
+                    protocol: CONTROL_PROTOCOL_VERSION_V2,
+                    token,
+                    vkernel: Some(vkernel.clone()),
+                    request,
+                };
+                encode_control_v2(&envelope).map_err(|error| error.to_string())?
+            }
+            None => {
+                let envelope = ControlEnvelope {
+                    protocol: CONTROL_PROTOCOL_VERSION,
+                    token,
+                    request,
+                };
+                encode_control(&envelope).map_err(|error| error.to_string())?
+            }
         };
-        let envelope_bytes = encode_control(&envelope).map_err(|error| error.to_string())?;
         let mut stream = clevis_platform::ipc::ControlStream::connect(&self.socket)
             .map_err(|error| format!("connect {}: {error}", self.socket.display()))?;
         stream
@@ -90,10 +122,10 @@ impl ControlClient {
             .read_exact(&mut response_bytes)
             .map_err(|error| error.to_string())?;
         let response = decode_response(&response_bytes).map_err(|error| error.to_string())?;
-        if response.id != envelope.request.id {
+        if response.id != request_id {
             return Err(format!(
-                "control response id mismatch: expected {}, got {}",
-                envelope.request.id, response.id
+                "control response id mismatch: expected {request_id}, got {}",
+                response.id
             ));
         }
         Ok(response)

@@ -3,13 +3,20 @@ use std::os::raw::c_int;
 
 /// Exact ABI layout version. The host only loads plugins built for this value.
 pub const ABI_VERSION: u32 = 6;
-/// Host API capability version negotiated through PluginDescriptor::api_min/api_max.
+/// Highest (and only) HostApi capability version provided by this host.
 ///
-/// v9 appends `interfaces_list`, `gateway_invoke` and `gateway_audit` at the end
-/// of `HostApi` for the host-controlled `/common/clevis-gateway` plugin. Because
-/// the layout grows, plugins must be rebuilt with an `api_max` of at least 9;
-/// older plugins (`api_max = 8`) are rejected by the loader as incompatible.
-pub const HOST_API_VERSION: u32 = 9;
+/// The host implements exactly HostApi **v11** on top of `ABI_VERSION` 6. The
+/// v11 table is the merged layout of the multi-instance/v-kernel and
+/// plugin-bridge/worker branches: after the gateway callbacks the append-only
+/// tail order is `vkernel_id`, `kernel_data_call`, `kernel_service_call`,
+/// `bridge_call`.
+///
+/// There is deliberately **no backward-compatibility layer**. Descriptors
+/// advertising any pre-v11 range (`api_min < 11`, including the old
+/// `1..=9` / `9..=11` / `10..=11` / `10..=10` ranges) are rejected fail-closed
+/// by [`negotiate_host_api`] with `AbiMismatch`; every first-party SDK macro,
+/// template and fixture advertises the exact `11..=11` range.
+pub const HOST_API_VERSION: u32 = 11;
 pub const PLUGIN_ENTRY_SYMBOL: &[u8] = b"clevis_plugin_entry\0";
 pub const PLUGIN_DESCRIPTOR_SYMBOL: &[u8] = b"clevis_plugin_descriptor\0";
 
@@ -29,6 +36,8 @@ pub const CAP_STREAM: u64 = 1 << 1;
 pub const CAP_STATE_MIGRATION: u64 = 1 << 2;
 pub const CAP_EVENTS: u64 = 1 << 3;
 pub const CAP_SHM: u64 = 1 << 4;
+/// Plugin can serve as a `layer kernel-public` kernel service (HostApi v11).
+pub const CAP_KERNEL_SERVICE: u64 = 1 << 5;
 
 /// Static plugin descriptor exported by plugins through the SDK macro.
 ///
@@ -259,6 +268,75 @@ pub struct HostApi {
         response_cap: usize,
         response_len: *mut usize,
     ) -> c_int,
+    /// Returns the current/bound logical v-kernel id as UTF-8, or
+    /// `STATUS_NOT_FOUND` in kernel/internal scope with no active v-kernel.
+    /// Introduced on the multi-instance branch as HostApi v10; retained at the
+    /// v11 tail position after the v9 prefix.
+    pub vkernel_id: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Executes a bincode `KernelDataRequest`; response is bincode
+    /// `KernelDataResponse`. Identity comes only from host context/scope.
+    /// Introduced on the multi-instance branch as HostApi v10.
+    pub kernel_data_call: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        request_ptr: *const u8,
+        request_len: usize,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Calls a selected, pinned kernel-public service method. Introduced on
+    /// the multi-instance branch as HostApi v10.
+    pub kernel_service_call: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        service_ptr: *const u8,
+        service_len: usize,
+        method_ptr: *const u8,
+        method_len: usize,
+        payload_ptr: *const u8,
+        payload_len: usize,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+    /// Executes a bridge host operation on behalf of a worker-hosted plugin.
+    /// Request and response are bincode `BridgeHostCall` / raw payload owned by
+    /// `clevis-bridge-protocol`; only the host-controlled plugin-bridge system
+    /// plugin may call this. Introduced on the plugin-bridge branch as
+    /// HostApi v10 and merged at the final v11 tail position.
+    pub bridge_call: unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        request_ptr: *const u8,
+        request_len: usize,
+        response_ptr: *mut u8,
+        response_cap: usize,
+        response_len: *mut usize,
+    ) -> c_int,
+}
+
+/// Negotiates the only supported HostApi version (v11) for a descriptor range.
+///
+/// Only descriptors whose lower bound is exactly v11 and whose range reaches
+/// v11 are accepted: the current SDK emits `11..=11`, and a forward
+/// `11..=n` range is also accepted and resolves to 11. Every range with
+/// `api_min < 11` — `1..=9`, `9..=11`, `10..=11`, `10..=10`, `9..=10`,
+/// `1..=10`, … — is rejected with `None`, so the loader fails closed with
+/// `AbiMismatch`. There is no v9/v10 fallback and no effective-version
+/// downgrade; rebuild every plugin against the v11 SDK.
+pub fn negotiate_host_api(api_min: u32, api_max: u32) -> Option<u32> {
+    if api_min > api_max {
+        return None;
+    }
+    // Only the v11 floor is supported. A lower bound below 11 means a legacy
+    // descriptor (v9/v10 or a spanning range) and must be rejected outright.
+    if api_min != HOST_API_VERSION || api_max < HOST_API_VERSION {
+        return None;
+    }
+    Some(HOST_API_VERSION)
 }
 
 #[repr(C)]
@@ -303,4 +381,59 @@ pub struct PluginApi {
         response_cap: usize,
         response_len: *mut usize,
     ) -> c_int,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_api_only_v11_is_negotiated_and_all_legacy_ranges_rejected() {
+        assert_eq!(ABI_VERSION, 6);
+        assert_eq!(HOST_API_VERSION, 11);
+        assert_eq!(CAP_KERNEL_SERVICE, 1 << 5);
+
+        // Current SDK descriptor and forward v11 ranges.
+        assert_eq!(negotiate_host_api(11, 11), Some(11));
+        assert_eq!(negotiate_host_api(11, 12), Some(11));
+
+        // Every pre-v11 / spanning-legacy / inverted / future-only range is
+        // rejected: there is no v9/v10 fallback or effective downgrade.
+        for (api_min, api_max) in [
+            (1, 9),
+            (9, 9),
+            (1, 10),
+            (9, 10),
+            (10, 10),
+            (1, 11),
+            (9, 11),
+            (10, 11),
+            (1, 8),
+            (8, 8),
+            (11, 10),
+            (12, 12),
+            (12, 11),
+        ] {
+            assert_eq!(
+                negotiate_host_api(api_min, api_max),
+                None,
+                "expected {api_min}..={api_max} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn host_api_v11_callbacks_are_appended_after_v9_prefix_in_merged_order() {
+        let callback = std::mem::size_of::<unsafe extern "C" fn()>();
+        let vkernel_id = std::mem::offset_of!(HostApi, vkernel_id);
+        let data_call = std::mem::offset_of!(HostApi, kernel_data_call);
+        let service_call = std::mem::offset_of!(HostApi, kernel_service_call);
+        let bridge_call = std::mem::offset_of!(HostApi, bridge_call);
+        assert!(vkernel_id > std::mem::offset_of!(HostApi, gateway_audit));
+        assert_eq!(data_call, vkernel_id + callback);
+        assert_eq!(service_call, data_call + callback);
+        assert_eq!(bridge_call, service_call + callback);
+        // bridge_call is the final field; the struct size ends right after it.
+        assert_eq!(std::mem::size_of::<HostApi>(), bridge_call + callback);
+    }
 }

@@ -1,5 +1,5 @@
-use super::caller::current_invocation_caller;
 use super::*;
+use crate::invocation::current_invocation_caller;
 use clevis_rpc::{
     encode_typed, AuditAppendRequest, GatewayAuditRequest, GatewayInvokeRequest, GATEWAY_PLUGIN_ID,
     GATEWAY_SERVICE_PATH,

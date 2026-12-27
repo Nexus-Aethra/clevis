@@ -14,7 +14,7 @@
 
 三个方法的请求/响应负载都是 UTF-8 JSON；`discover`/`describe` 只暴露活动路由的接口元数据与 `input_schema`，`invoke` 把 JSON 参数按 manifest 类型编码为 bincode、交给宿主网关回调转发，再把目标返回的 bincode 解码回 JSON。它与现有 agent tools 的 `ClevisGateway` 契约字段兼容（`services`、`service`、`output` 等）。
 
-网关只做接口发现与受控的一元调用转发：它**不规划模型调用，不绕过 Runtime 或控制面**。目标路由解析、真实调用方授权、`/system/**` 系统边界、调用方身份传播与审计均由宿主强制实施；网关自身是 `trust_class=system` 插件（`plugins/common` 自动作为系统信任来源发现），并且只能在真实调用的上下文中通过 HostApi v9 回调访问宿主能力。
+网关只做接口发现与受控的一元调用转发：它**不规划模型调用，不绕过 Runtime 或控制面**。目标路由解析、真实调用方授权、`/system/**` 系统边界、调用方身份传播与审计均由宿主强制实施；网关自身是 `trust_class=system` 插件（`plugins/common` 自动作为系统信任来源发现），并且只能在真实调用的上下文中通过 HostApi v11 网关回调（`interfaces_list` / `gateway_invoke` / `gateway_audit`，自 v9 前缀引入）访问宿主能力。
 
 ## 2. 接口契约
 
@@ -63,7 +63,7 @@
 调用链有两层身份与授权检查：
 
 1. **进入网关**：真实调用方必须对 `/common/clevis-gateway` 拥有显式 grant 或 scope 继承 grant（`runtime.allows`），否则返回 `PERMISSION_DENIED`；若真实调用方是插件身份，其 manifest `import` 还必须覆盖 `/common/clevis-gateway`（按段边界匹配），缺失或未覆盖返回 `POLICY_DENIED`。
-2. **HostApi v9 回调再次校验**：宿主在执行 `interfaces_list` / `gateway_invoke` / `gateway_audit` 时再次确认 `ctx.caller_id == "clevis-gateway"` 且该插件是 system identity；当前 invocation 的真实调用方必须存在且不是 `clevis-gateway` 自身；并重新校验真实调用方对 `/common/clevis-gateway` 的 grant 与 manifest `import`。上下文不满足时回调直接返回 `STATUS_PERMISSION_DENIED`。
+2. **HostApi v11 网关回调再次校验**：宿主在执行 `interfaces_list` / `gateway_invoke` / `gateway_audit` 时再次确认 `ctx.caller_id == "clevis-gateway"` 且该插件是 system identity；当前 invocation 的真实调用方必须存在且不是 `clevis-gateway` 自身；并重新校验真实调用方对 `/common/clevis-gateway` 的 grant 与 manifest `import`。上下文不满足时回调直接返回 `STATUS_PERMISSION_DENIED`。
 3. **调用目标**：宿主 `runtime.gateway_invoke_authorized` 用 `runtime.allows(real_caller, target)` 检查真实调用方的显式与继承 grants，其中包含 `/system/**` 系统边界——普通插件即使权限表被误写 grant 也不能调用系统服务。网关禁止调用自身（`PERMISSION_DENIED`）。
 4. **目标执行身份**：目标服务看到的 `caller_id` / `caller_mount` 是**真实调用方**而非 `clevis-gateway`；目标调用在真实调用方身份作用域内执行，嵌套调用身份继续按栈传播。
 5. **import 约束**：调用方不需要在 manifest 中声明目标接口的 `import`（受控动态代理允许跨接口转发），只受“调用方 manifest import 覆盖 `/common/clevis-gateway` + 真实调用方对目标服务拥有 grant”约束；网关本身不声明 `import`，目标检查完全由宿主回调强制执行。
@@ -145,11 +145,12 @@ clevis audit --action gateway.describe
 
 审计写入失败时宿主打印错误日志；插件忽略审计回调结果，因此**审计失败不会改变已执行调用的结果**。大 payload 调用即使成功也不会把内容写入审计（只记录响应字节数等元数据）。
 
-## 7. HostApi v9 与兼容性
+## 7. HostApi 版本与兼容性（当前仅 v11）
 
-- `ABI_VERSION` 保持 `6`；`HOST_API_VERSION` 从 8 升为 9；
-- `HostApi` 末尾 append-only 追加三个函数指针：`interfaces_list`、`gateway_invoke`、`gateway_audit`，不改变既有回调偏移；
-- 由于 `HostApi` 布局增长，旧插件（`api_max = 8`）会被 loader 以 API 范围不兼容拒绝并需重新编译；本轮所有插件与示例都需要用新 SDK 重建；
+> 当前宿主只实现 HostApi **v11**（`ABI_VERSION` 仍为 6，SDK/manifest/模板统一 `api_min=api_max=11`），不提供 v9/v10 兼容或降级。v11 是多实例/v-kernel 与 plugin-bridge/worker 两条分支合并后的统一布局，网关三回调位于网关前缀尾部，其后再追加 `vkernel_id` → `kernel_data_call` → `kernel_service_call` → `bridge_call`；网关三回调的偏移与语义见 `doc/rpc-v1.md`。任何 `api_min < 11` 的旧描述符都在协商阶段被 `AbiMismatch` 拒绝，必须用 v11 SDK 重新编译。
+
+- `ABI_VERSION` 保持 `6`；当前 `HOST_API_VERSION = 11`；
+- `HostApi` 在网关前缀之后 append-only 追加三个函数指针：`interfaces_list`、`gateway_invoke`、`gateway_audit`，不改变既有回调偏移；
 - `clevis-rpc` 新增 `InterfaceCatalogEntry`、`InterfaceMethodSpec`、`InterfaceTypeDef`、`InterfaceTypeField`、`GatewayInvokeRequest`、`GatewayAuditRequest` 与 `GATEWAY_PLUGIN_ID` / `GATEWAY_SERVICE_PATH` / `GATEWAY_INTERFACE_VERSION` 常量，并提供 `interface_catalog(manifest, mount_override)` 按 `effective_services` 生成接口目录（含 effective/logical 路径、provider、描述、方法与类型定义）；
 - `ReloadRequest` 末尾新增 `#[serde(default)] interfaces: Vec<InterfaceCatalogEntry>`：旧控制面 JSON 缺少该字段时缺省为空，reload 沿用旧 generation 的接口目录；插件 `PluginSpec` 新增 `interfaces`，宿主在 reload/remount 时重新生成并按 logical→effective 映射更新接口目录；
 - SDK 在 `clevis-plugin-sdk/src/gateway.rs` 提供 `HostContext::interfaces_list()`、`gateway_invoke(service, method, payload, timeout_ms, version)`、`gateway_audit(action, target, outcome, detail)`。

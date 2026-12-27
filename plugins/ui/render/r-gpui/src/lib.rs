@@ -35,6 +35,8 @@ struct ScreenshotRequest {
 struct ClickRequest {
     #[serde(alias = "element")]
     id: String,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +44,14 @@ struct TypeTextRequest {
     #[serde(alias = "element")]
     id: String,
     text: String,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ScopeRequest {
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 struct UiRenderer {
@@ -174,21 +184,34 @@ impl UiRenderer {
         }))
     }
 
-    fn activate(&self) -> Result<Vec<u8>, RpcError> {
-        let handle = self.require_runtime()?;
-        handle
-            .activate()
-            .map_err(|error| RpcError::new("ACTIVATE_FAILED", error))?;
-        to_json(&json!({ "ok": true, "activated": true }))
+    fn parse_scope(payload: &[u8]) -> Result<Option<String>, RpcError> {
+        if payload.is_empty() || payload == b"{}" {
+            return Ok(None);
+        }
+        let request: ScopeRequest = serde_json::from_slice(payload)
+            .map_err(|error| RpcError::new("BAD_REQUEST", format!("parse request: {error}")))?;
+        Ok(request.scope)
     }
 
-    fn elements(&self) -> Result<Vec<u8>, RpcError> {
+    fn activate(&self, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
         let handle = self.require_runtime()?;
-        let elements = handle.elements();
+        let scope = Self::parse_scope(payload)?;
+        handle
+            .activate_in(scope.as_deref())
+            .map_err(|error| RpcError::new("ACTIVATE_FAILED", error))?;
+        to_json(&json!({ "ok": true, "activated": true, "scope": scope }))
+    }
+
+    fn elements(&self, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+        let handle = self.require_runtime()?;
+        let scope = Self::parse_scope(payload)?;
+        let elements = handle.elements_in(scope.as_deref());
         to_json(&json!({
             "ok": true,
+            "scope": scope,
             "count": elements.len(),
             "elements": elements,
+            "windows": handle.windows(),
         }))
     }
 
@@ -203,10 +226,11 @@ impl UiRenderer {
             ));
         }
         let element = handle
-            .click(&request.id)
+            .click_in(request.scope.as_deref(), &request.id)
             .map_err(|error| RpcError::new("CLICK_FAILED", error))?;
         to_json(&json!({
             "ok": true,
+            "scope": request.scope,
             "clicked": element,
         }))
     }
@@ -222,10 +246,11 @@ impl UiRenderer {
             ));
         }
         let element = handle
-            .text_input(&request.id, &request.text)
+            .text_input_in(request.scope.as_deref(), &request.id, &request.text)
             .map_err(|error| RpcError::new(error.code(), error.message().to_string()))?;
         to_json(&json!({
             "ok": true,
+            "scope": request.scope,
             "typed": element,
         }))
     }
@@ -261,12 +286,11 @@ impl UiRenderer {
             response["start_error"] = json!(error);
         }
         if running {
-            let element_count = self
-                .runtime
-                .as_ref()
-                .map(|handle| handle.elements().len())
-                .unwrap_or(0);
+            let handle = self.runtime.as_ref().expect("running runtime");
+            let element_count = handle.elements().len();
             response["element_count"] = json!(element_count);
+            response["window_count"] = json!(handle.windows().len());
+            response["windows"] = json!(handle.windows());
             match window_geometry() {
                 Ok((width, height)) => {
                     response["x11"] = json!(true);
@@ -303,8 +327,12 @@ impl Plugin for UiRenderer {
                     self.screenshot(&request.payload)
                 }
                 method if method == rpc::provides::ui_render_r_gpui::INFO => self.info(),
-                method if method == rpc::provides::ui_render_r_gpui::ACTIVATE => self.activate(),
-                method if method == rpc::provides::ui_render_r_gpui::ELEMENTS => self.elements(),
+                method if method == rpc::provides::ui_render_r_gpui::ACTIVATE => {
+                    self.activate(&request.payload)
+                }
+                method if method == rpc::provides::ui_render_r_gpui::ELEMENTS => {
+                    self.elements(&request.payload)
+                }
                 method if method == rpc::provides::ui_render_r_gpui::CLICK => {
                     self.click(&request.payload)
                 }

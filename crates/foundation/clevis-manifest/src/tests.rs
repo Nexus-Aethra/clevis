@@ -635,3 +635,211 @@ fn rejects_malformed_bundle_syntax() {
     .unwrap_err();
     assert!(control.to_string().contains("control characters"));
 }
+
+#[test]
+fn parses_layer_with_vkernel_default_and_rejects_invalid_values() {
+    let legacy = Manifest::parse(
+        "plugin legacy 0.1.0
+description Legacy manifest without layer
+mount /demo/legacy
+provide /demo/legacy 1 {
+  description Legacy service
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    assert_eq!(legacy.plugin.layer, Layer::VKernel);
+    assert!(legacy.plugin.requires.is_empty());
+
+    for (text, expected) in [
+        ("v-kernel", Layer::VKernel),
+        ("kernel-public", Layer::KernelPublic),
+        ("kernel-internal", Layer::KernelInternal),
+    ] {
+        let manifest = Manifest::parse(&format!(
+            "plugin demo 0.1.0\ndescription Layer test\nlayer {text}\nmount /demo\nprovide /demo 1 {{\n  description Demo\n  rpc ping(bytes) -> bytes\n}}\n"
+        ))
+        .unwrap();
+        assert_eq!(manifest.plugin.layer, expected);
+        assert_eq!(expected.as_str(), text);
+        assert_eq!(Layer::parse(text), Some(expected));
+    }
+
+    let invalid_layer = Manifest::parse(
+        "plugin demo 0.1.0
+description Invalid layer
+layer base-public
+provide /demo 1 {
+  description Demo
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(invalid_layer
+        .to_string()
+        .contains("unsupported layer value"));
+
+    let duplicate = Manifest::parse(
+        "plugin demo 0.1.0
+description Duplicate layer
+layer v-kernel
+layer kernel-internal
+provide /demo 1 {
+  description Demo
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(duplicate.to_string().contains("duplicate layer directive"));
+
+    let extra = Manifest::parse(
+        "plugin demo 0.1.0
+description Extra layer token
+layer v-kernel extra
+provide /demo 1 {
+  description Demo
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(extra
+        .to_string()
+        .contains("layer requires exactly one value"));
+}
+
+#[test]
+fn parses_requires_kernel_for_vkernel_and_validates() {
+    let manifest = Manifest::parse(
+        "plugin storage 0.1.0
+description Storage facade
+mount /common/storage
+layer v-kernel
+requires kernel storage-data 1
+requires kernel nexusdb 2
+provide /common/storage 1 {
+  description Storage facade
+  rpc put(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    assert_eq!(manifest.plugin.layer, Layer::VKernel);
+    assert_eq!(
+        manifest.plugin.requires,
+        vec![
+            Requirement::new("storage-data", 1).unwrap(),
+            Requirement::new("nexusdb", 2).unwrap()
+        ]
+    );
+    assert_eq!(
+        manifest.plugin.requires[0].to_string(),
+        "kernel:storage-data@1"
+    );
+
+    let default_layer = Manifest::parse(
+        "plugin facade 0.1.0
+description Facade with default layer
+requires kernel storage-data 1
+provide /facade 1 {
+  description Facade
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    assert_eq!(default_layer.plugin.layer, Layer::VKernel);
+    assert_eq!(default_layer.plugin.requires.len(), 1);
+
+    let duplicate = Manifest::parse(
+        "plugin facade 0.1.0
+description Duplicate requires
+requires kernel storage-data 1
+requires kernel storage-data 2
+provide /facade 1 {
+  description Facade
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(duplicate.to_string().contains("duplicate requires kernel"));
+
+    for bad in [
+        "requires storage-data 1",
+        "requires kernel storage-data",
+        "requires kernel storage-data 0",
+        "requires kernel storage-data nope",
+        "requires kernel /bad 1",
+    ] {
+        let error = Manifest::parse(&format!(
+            "plugin facade 0.1.0\ndescription Bad requires\n{bad}\nprovide /facade 1 {{\n  description Facade\n  rpc ping(bytes) -> bytes\n}}\n"
+        ))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("requires")
+                || error.to_string().contains("kernel")
+                || error.to_string().contains("service id")
+                || error.to_string().contains("API version"),
+            "{bad}: {error}"
+        );
+    }
+
+    for layer in ["kernel-public", "kernel-internal"] {
+        let error = Manifest::parse(&format!(
+            "plugin facade 0.1.0\ndescription Requires on {layer}\nlayer {layer}\nrequires kernel storage-data 1\nprovide /facade 1 {{\n  description Facade\n  rpc ping(bytes) -> bytes\n}}\n"
+        ))
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("requires kernel is only valid for layer v-kernel plugins"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn layer_and_requires_do_not_change_interface_hash() {
+    let base = Manifest::parse(
+        "plugin demo 0.1.0
+description Base
+mount /demo
+provide /demo 1 {
+  description Demo
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    let vkernel = Manifest::parse(
+        "plugin demo 0.1.0
+description With layer and requires
+mount /demo
+layer v-kernel
+requires kernel storage-data 1
+provide /demo 1 {
+  description Demo
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    let kernel_public = Manifest::parse(
+        "plugin demo 0.1.0
+description Kernel public
+mount /demo
+layer kernel-public
+provide /demo 1 {
+  description Demo
+  rpc ping(bytes) -> bytes
+}
+",
+    )
+    .unwrap();
+    assert_eq!(base.interface_hash(), vkernel.interface_hash());
+    assert_eq!(base.interface_hash(), kernel_public.interface_hash());
+}

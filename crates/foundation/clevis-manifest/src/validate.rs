@@ -23,6 +23,27 @@ impl Manifest {
                 message: "plugin version is empty".into(),
             });
         }
+        let mut required_services = HashSet::new();
+        for requirement in &self.plugin.requires {
+            requirement
+                .validate()
+                .map_err(|message| ManifestError::Invalid { line, message })?;
+            if !required_services.insert(requirement.service_id.clone()) {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "duplicate requires kernel for service {}",
+                        requirement.service_id
+                    ),
+                });
+            }
+        }
+        if self.plugin.layer != Layer::VKernel && !self.plugin.requires.is_empty() {
+            return Err(ManifestError::Invalid {
+                line,
+                message: "requires kernel is only valid for layer v-kernel plugins".into(),
+            });
+        }
         if self.plugin.state_schema == 0 {
             return Err(ManifestError::Invalid {
                 line,
