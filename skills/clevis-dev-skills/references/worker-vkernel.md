@@ -57,8 +57,8 @@
 ## 4. worker 内插件的能力边界（重要）
 
 经 `worker-proxy` 隧道可用的 HostContext 能力：
-- 可用：`invoke`（同步）、`state_get/state_set/state_delete`、`event_*`、`invoke_async/task_*`、`invoke_stream/stream_*`、`caller_id/caller_mount`、`permissions`、`plugin_mounts`。
-- 条件可用：`status` 经 bridge 转发，但宿主按 worker 内插件身份做控制读授权（需要 `/system/cli/status` 或 `/system/cli/snapshot` 的控制读权限，普通业务插件受 `/system/**` 边界限制，通常不可用）；不要依赖。
+- 可用：`invoke`（同步）、`state_get/state_set/state_delete`、`event_*`、`invoke_async/task_*`、`invoke_stream/stream_*`、`caller_id/caller_mount`。
+- 条件可用（需要控制读授权）：`status`、`permissions`、`plugin_mounts` 经 bridge 转发时，宿主按 worker 内插件身份调用 `authorize_control_read`（需要 `/system/cli/status` 或 `/system/cli/snapshot` 的控制读权限；普通业务插件受 `/system/**` 边界限制，通常被拒）；不要依赖。
 - **不可用**：`reload`（host bridge 明确返回 `NOT_SUPPORTED: host.reload is disabled; use authenticated plugin.reload or plugin.admit`，请走 CLI/控制面）；`shm_create/shm_map/shm_unmap`（`NOT_SUPPORTED`）；`interfaces_list`/`gateway_invoke`/`gateway_audit`（gateway 回调返回 `NOT_SUPPORTED`）；`kernel_data_call`/`kernel_service_call`（`NOT_SUPPORTED`）；`grant`/`revoke` 与 `bridge_call`（`PERMISSION_DENIED`）。
 - 因此：需要 SHM、gateway 回调、kernel data/service、`bridge_call` 的插件不要把其服务路径规则指向 `group:*`，保留 `local`。
 - 崩溃隔离：插件 panic/abort/segfault 只杀 worker 进程，宿主侧该组调用得到 `HOST_ERROR`/worker unavailable；bridge 重启组后恢复。宿主进程内（`local`）插件 panic 会被 SDK 捕获为 `PANIC` RPC 错误，但 abort/段错误会杀死宿主。

@@ -336,11 +336,12 @@ VK=("$CLEVIS" vkernel --config-root /tmp/vk/cfg)
 
 ```bash
 set -euo pipefail
+BIN=${BIN:?请设置 BIN 为 target/release 目录}; REPO=${REPO:?请设置 REPO 为 clevis 仓库根目录}
 D=/tmp/cw-demo; rm -rf "$D"; mkdir -p "$D/plugins"/{sys/nexusdb,sys/cli-control,example/plugin-a,example/plugin-b} "$D/data"
 R=$BIN                                  # 构建产物目录
 for p in sys/nexusdb:system_nexusdb sys/cli-control:cli_control example/plugin-a:plugin_a example/plugin-b:plugin_b; do
   d=${p%%:*}; lib=${p##*:}
-  cp "$R/../../plugins/$d/plugin.clevis" "$D/plugins/$d/" 2>/dev/null || cp "<repo>/plugins/$d/plugin.clevis" "$D/plugins/$d/"
+  cp "$REPO/plugins/$d/plugin.clevis" "$D/plugins/$d/"
   ln -sf "$R/libclevis_$lib.so" "$D/plugins/$d/"
 done
 cat > "$D/clevis.conf" <<EOF
@@ -382,10 +383,14 @@ kill -KILL $HPID 2>/dev/null || true
 ### 9.2 开发闭环：codegen → build → install → 热重载
 
 ```bash
-# 需先在另一个终端/§9.1 中保持 host 运行；S 指向同一实例 socket
-S="${S:-/tmp/cw-demo/control.sock}"
+# 前置：§9.1 的 host 仍在运行（执行 §9.1 时先不要跑它末尾的 kill；或自行重新启动 host）
+# 本块不依赖 §9.1 的 shell 变量，以下路径/变量按需在块内补齐：
+BIN=${BIN:?请设置 BIN 为 target/release 目录}; CLEVIS="$BIN/clevis"
+REPO=${REPO:?请设置 REPO 为 clevis 仓库根目录}
+TC="${TC:-$HOME/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu}"
+S="${S:-/tmp/cw-demo/control.sock}"          # 必须指向仍在运行的 host 实例 socket
 P=/tmp/cg/plugin-a; rm -rf /tmp/cg; mkdir -p /tmp/cg
-cp -a "<repo>/plugins/example/plugin-a" "$P"
+cp -a "$REPO/plugins/example/plugin-a" "$P"
 "$CLEVIS" rpc generate "$P"
 "$CLEVIS" rpc check "$P"
 "$CLEVIS" idl export "$P" --out "$P.idl.json"
