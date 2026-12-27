@@ -29,11 +29,55 @@ impl Runtime {
             streams: Mutex::new(HashMap::new()),
             next_stream: AtomicU64::new(1),
             capability_authority: CapabilityAuthority::new(),
+            library_cache: Arc::new(LibraryCache::new()),
+            kernel_core: None,
+            vkernel_id: None,
             bridge_client: RwLock::new(None),
             pending_remote: Mutex::new(HashSet::new()),
             remote_epochs: Mutex::new(HashMap::new()),
             bridge_call_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Shares one process/kernel LibraryCache across runtimes/generations.
+    pub fn with_library_cache(mut self, cache: Arc<LibraryCache>) -> Self {
+        self.library_cache = cache;
+        self
+    }
+
+    /// Binds this v-kernel runtime to the kernel-backed data plane.
+    pub(crate) fn with_kernel(
+        mut self,
+        kernel_core: Arc<crate::kernel::KernelCore>,
+        vkernel_id: clevis_kernel_api::VKernelId,
+    ) -> Self {
+        self.kernel_core = Some(kernel_core);
+        self.vkernel_id = Some(vkernel_id);
+        self
+    }
+
+    /// Binds a kernel-layer runtime (kernel-public services) to the kernel
+    /// core without assigning a home v-kernel: data calls must get their
+    /// v-kernel from the active invocation scope.
+    pub(crate) fn with_kernel_public(
+        mut self,
+        kernel_core: Arc<crate::kernel::KernelCore>,
+    ) -> Self {
+        self.kernel_core = Some(kernel_core);
+        self.vkernel_id = None;
+        self
+    }
+
+    pub(crate) fn kernel_core(&self) -> Option<&Arc<crate::kernel::KernelCore>> {
+        self.kernel_core.as_ref()
+    }
+
+    pub fn vkernel_id(&self) -> Option<&clevis_kernel_api::VKernelId> {
+        self.vkernel_id.as_ref()
+    }
+
+    pub fn library_cache(&self) -> Arc<LibraryCache> {
+        self.library_cache.clone()
     }
 
     pub fn with_state_store(mut self, store: Arc<dyn StateStore>) -> Self {

@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{BackendKind, CapabilityAuthority, CapabilityToken, DEFAULT_TOKEN_TTL_MS};
 use crate::events::{EventBus, EventBusStats};
-use crate::loader::{NativeLoader, PluginInstance, SharedLibrary};
+use crate::library_cache::LibraryCache;
+use crate::loader::{NativeLoader, PluginInstance};
 use crate::regions::{RegionStats, SharedRegionManager};
 use crate::tasks::{error_response, TaskManager, TaskState};
 use crate::{rpc_error_from_core, CoreError, PluginSpec, StateStore};
@@ -100,7 +101,9 @@ impl GenerationPool {
 enum GenerationExecution {
     Local {
         pool: GenerationPool,
-        library: Mutex<Option<Arc<SharedLibrary>>>,
+        // Shared with the process/kernel LibraryCache; dropping this Arc only
+        // releases the generation's reference, the cache owns dlopen teardown.
+        library: Mutex<Option<Arc<crate::library_cache::LibraryEntry>>>,
     },
     Remote {
         client: clevis_bridge_protocol::BridgeClient,
@@ -121,6 +124,7 @@ pub struct Generation {
     pub priority: u32,
     pub declared_mount: Option<String>,
     pub system: bool,
+    pub layer: clevis_manifest::Layer,
     pub backend: BackendKind,
     pub capabilities: u64,
     pub capability_token: CapabilityToken,
@@ -153,7 +157,7 @@ impl Generation {
         artifact_hash: String,
         config: Vec<u8>,
         instances: Vec<PluginInstance>,
-        library: Arc<SharedLibrary>,
+        library: Arc<crate::library_cache::LibraryEntry>,
         backend: BackendKind,
         capabilities: u64,
         capability_token: CapabilityToken,
@@ -169,6 +173,7 @@ impl Generation {
             priority: spec.priority,
             declared_mount: spec.declared_mount.clone(),
             system: spec.system,
+            layer: spec.layer,
             backend,
             capabilities,
             capability_token,
@@ -215,6 +220,7 @@ impl Generation {
             priority: spec.priority,
             declared_mount: spec.declared_mount.clone(),
             system: spec.system,
+            layer: spec.layer,
             backend,
             capabilities,
             capability_token,
@@ -550,23 +556,19 @@ impl Generation {
                         }
                     }
                 }
-                if let Some(error) = first_error {
-                    return Err(error);
-                }
-                let shared = {
+                // Drop this generation's strong reference to the cached
+                // library entry even if an instance close reported an error.
+                // The process/kernel LibraryCache owns the dlopen handle and
+                // closes it once the last reference (and any loaded instances)
+                // is gone; do not Arc::try_unwrap/close here.
+                let _entry = {
                     let mut library = library.lock().map_err(|_| {
                         CoreError::Poisoned("generation library lock poisoned".into())
                     })?;
                     library.take()
                 };
-                if let Some(shared) = shared {
-                    match Arc::try_unwrap(shared) {
-                        Ok(library) => library.close()?,
-                        Err(shared) => {
-                            drop(shared);
-                            return Err(CoreError::Load("shared library still referenced".into()));
-                        }
-                    }
+                if let Some(error) = first_error {
+                    return Err(error);
                 }
                 Ok(())
             }
@@ -597,6 +599,7 @@ impl Generation {
             priority: 0,
             declared_mount: None,
             system: false,
+            layer: clevis_manifest::Layer::VKernel,
             backend: BackendKind::Native,
             capabilities: 0,
             capability_token,
@@ -719,6 +722,9 @@ pub struct Runtime {
     streams: Mutex<HashMap<u64, StreamEntry>>,
     next_stream: AtomicU64,
     capability_authority: CapabilityAuthority,
+    library_cache: Arc<LibraryCache>,
+    pub(crate) kernel_core: Option<Arc<crate::kernel::KernelCore>>,
+    pub(crate) vkernel_id: Option<clevis_kernel_api::VKernelId>,
     bridge_client: RwLock<Option<clevis_bridge_protocol::BridgeClient>>,
     pending_remote: Mutex<HashSet<(String, u64)>>,
     remote_epochs: Mutex<HashMap<RemoteGenerationKey, u64>>,

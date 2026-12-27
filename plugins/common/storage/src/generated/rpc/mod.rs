@@ -5,7 +5,7 @@ pub const STATE_SCHEMA: u32 = 1;
 pub const INTERFACE_HASH: u64 = 0x9feb17ff2de87fb2;
 pub const PLUGIN_ID: &str = "storage";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Shared path-mapped storage service that hides NexusDB record namespaces from calling plugins";
+pub const PLUGIN_DESCRIPTION: &str = "Per-v-kernel /common/storage facade over kernel-mapped logical data";
 
 pub mod types {
     use clevis_rpc::serde::{Deserialize, Serialize};

@@ -2,6 +2,32 @@ use super::routing::*;
 use super::*;
 
 impl Runtime {
+    /// Stops accepting new calls and closes every loaded plugin (invoking the
+    /// manifest `close` lifecycle hook) before releasing library references.
+    pub fn shutdown(self: &Arc<Self>) -> Result<(), CoreError> {
+        let mut ids: Vec<String> = self
+            .plugins
+            .lock()
+            .map_err(lock_error)?
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids.reverse();
+        let mut first_error = None;
+        for plugin_id in ids {
+            if let Err(error) = self.unload_plugin(&plugin_id, false) {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// Installs the Unix-socket client used to reach the `plugin-bridge`
     /// system plugin. Without a client every generation stays local.
     pub fn set_bridge_client(&self, client: clevis_bridge_protocol::BridgeClient) {
@@ -108,10 +134,12 @@ impl Runtime {
         };
         drop(removed_streams);
         self.tasks.cancel_owner(plugin_id);
+        // Only drop idempotency responses owned by this retired generation;
+        // other remote generations (and their worker epochs) keep their cache.
         self.bridge_call_cache
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clear();
+            .retain(|(_, cached_generation, _, _), _| *cached_generation != generation_id);
     }
 
     pub(crate) fn cached_bridge_response(
@@ -264,7 +292,7 @@ impl Runtime {
                 }
             }
         }
-        let loaded = NativeLoader::load(&path, spec, self, config, id)?;
+        let loaded = NativeLoader::load(&path, spec, self, config, id, &self.library_cache)?;
         let capabilities = loaded.info.capabilities;
         let token = self.capability_authority.issue(
             &spec.id,
@@ -415,6 +443,7 @@ impl Runtime {
                 request.concurrency
             },
             system: request.system,
+            layer: old_generation.layer,
             backend: if request.backend.is_empty() {
                 old_generation.backend.as_str().to_string()
             } else {
@@ -546,6 +575,7 @@ impl Runtime {
             priority: generation.priority,
             concurrency: 1,
             system: generation.system,
+            layer: generation.layer,
             backend: generation.backend.as_str().to_string(),
             reloadable,
             persist_config,

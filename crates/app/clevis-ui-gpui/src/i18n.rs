@@ -66,6 +66,56 @@ fn localize_zh(text: &str) -> String {
         "Close settings" => "关闭设置".into(),
         "Core" => "核心".into(),
         "General" => "通用".into(),
+        "Kernel" => "内核".into(),
+        "Data location" => "数据位置".into(),
+        "Data directory" => "数据目录".into(),
+        "Current location" => "当前位置".into(),
+        "Move data directory" => "迁移数据目录".into(),
+        "Current data directory" => "当前数据目录".into(),
+        "New data directory" => "新数据目录".into(),
+        "Review migration" => "检查迁移".into(),
+        "Confirm migration" => "确认迁移".into(),
+        "Confirm action" => "确认操作".into(),
+        "Layout" => "布局".into(),
+        "Config root" => "配置根目录".into(),
+        "V-kernel name" => "v-kernel 名称".into(),
+        "Display name (optional)" => "显示名称（可选）".into(),
+        "e.g. work" => "例如 work".into(),
+        "Shown in the window title" => "显示在窗口标题中".into(),
+        "New v-kernel" => "新建 v-kernel".into(),
+        "Selectable v-kernel plugins" => "可选 v-kernel 插件".into(),
+        "Create v-kernel" => "创建 v-kernel".into(),
+        "Start, stop, enable, disable and switch v-kernels. Each v-kernel owns isolated plugin state/config in the kernel data store." => {
+            "启动、停止、启用、禁用并切换 v-kernel。每个 v-kernel 都在内核数据存储中拥有隔离的插件状态与配置。".into()
+        }
+        "Kernel control unavailable" => "内核控制面不可用".into(),
+        "Data location unavailable" => "数据位置不可用".into(),
+        "Kernel services" => "内核服务".into(),
+        "Current" => "当前".into(),
+        "Current v-kernel" => "当前 v-kernel".into(),
+        "V-kernels" => "v-kernel 数量".into(),
+        "Start" => "启动".into(),
+        "Stop" => "停止".into(),
+        "Switch" => "切换".into(),
+        "Last error" => "最近错误".into(),
+        "Degraded" => "降级".into(),
+        "Stale" => "已过期".into(),
+        "No v-kernels yet" => "尚无 v-kernel".into(),
+        "Create the first v-kernel below to start using isolated plugin sets." => {
+            "在下方创建第一个 v-kernel，开始使用隔离的插件集合。".into()
+        }
+        "Choose a unique id and the v-kernel plugins to run in it. Only v-kernel layer plugins are offered." => {
+            "选择唯一标识以及要运行的 v-kernel 插件。仅提供 v-kernel 层的插件。".into()
+        }
+        "The tiny config root stores only clevis.conf with the user-selected data_dir; repositories, stores, blobs and snapshots live under data_dir." => {
+            "极小的配置根目录仅保存 clevis.conf 及用户选择的 data_dir；仓库、存储、blob 与快照都位于 data_dir 下。".into()
+        }
+        "Choose an empty directory outside the config root (absolute paths are recommended; relative input is normalized). Clevis copies and verifies every file, atomically switches clevis.conf, and keeps the old data directory as a backup." => {
+            "选择一个配置根目录之外的空目录（建议使用绝对路径；相对路径会被规范化）。Clevis 会复制并校验每个文件，原子切换 clevis.conf，并将旧数据目录保留为备份。".into()
+        }
+        "Changing data_dir requires stopping all v-kernels and the host first. While the host is running the kernel lock rejects the migration with DATA_DIR_CHANGE_REQUIRES_STOP." => {
+            "更改 data_dir 前必须停止所有 v-kernel 与宿主。宿主运行时内核锁会以 DATA_DIR_CHANGE_REQUIRES_STOP 拒绝迁移。".into()
+        }
         "Launch Guides" => "启动引导".into(),
         "Appearance" => "外观".into(),
         "Theme" => "主题".into(),

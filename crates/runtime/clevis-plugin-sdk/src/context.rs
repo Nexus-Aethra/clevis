@@ -28,7 +28,7 @@ impl HostContext {
         (self.host_api, self.host_ctx)
     }
 
-    /// Executes a protocol-specific bridge host call through HostApi v10.
+    /// Executes a protocol-specific bridge host call through HostApi v11.
     /// The request/response payloads are owned by `clevis-bridge-protocol`.
     pub fn bridge_call(&self, request: &[u8]) -> Result<Vec<u8>, RpcError> {
         let mut response_bytes = Vec::with_capacity(4096);
@@ -113,6 +113,14 @@ impl HostContext {
                     return Err(RpcError::new("PERMISSION_DENIED", "permission denied"));
                 }
                 STATUS_NOT_FOUND => return Err(RpcError::new("NOT_FOUND", "not found")),
+                STATUS_NOT_SUPPORTED => {
+                    return Err(RpcError::new("NOT_SUPPORTED", "host call not supported"));
+                }
+                STATUS_UNAVAILABLE => {
+                    return Err(RpcError::new("UNAVAILABLE", "host call unavailable"));
+                }
+                STATUS_CANCELLED => return Err(RpcError::new("CANCELLED", "host call cancelled")),
+                STATUS_TIMEOUT => return Err(RpcError::new("TIMEOUT", "host call timed out")),
                 _ => return Err(RpcError::new("HOST_ERROR", "host call failed")),
             }
         }

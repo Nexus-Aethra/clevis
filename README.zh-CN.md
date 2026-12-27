@@ -255,7 +255,7 @@ export_plugin!(PluginA, "plugin-a", "0.1.0");
 | `caller_id / caller_mount` | HostApi v7/v8 调用方身份与生效挂载路径 |
 | `interfaces_list / gateway_invoke / gateway_audit` | HostApi v9 受控网关回调：活动接口目录、经真实调用方授权的一元转发、强制 actor 审计 |
 
-协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。HostApi v9 在末尾 append-only 追加三个网关回调，`ABI_VERSION` 保持 6；旧 `api_max = 8` 插件会被 loader 拒绝，需用新 SDK 重新编译（详见 `doc/clevis-gateway.md`）。
+协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。HostApi v9 在末尾 append-only 追加三个网关回调，`ABI_VERSION` 保持 6；旧 `api_max = 8` 插件会被 loader 拒绝，需用新 SDK 重新编译（详见 `doc/clevis-gateway.md`）。当前合并后的布局为 HostApi **v11**（`ABI_VERSION` 仍为 6，最低兼容 9）：v9 前缀之后尾部依次为 `vkernel_id`、`kernel_data_call`、`kernel_service_call`（多实例/v-kernel）与 `bridge_call`（plugin-bridge/worker）；新 SDK 描述符为 `api_min=api_max=11`，旧 `1..=9` 插件仍协商为 effective 9（详见 `doc/rpc-v1.md`）。
 
 ---
 

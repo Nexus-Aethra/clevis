@@ -722,6 +722,9 @@ fn worker_host_api() -> HostApi {
         interfaces_list: host_interfaces_list,
         gateway_invoke: host_gateway_invoke,
         gateway_audit: host_gateway_audit,
+        vkernel_id: host_vkernel_id,
+        kernel_data_call: host_kernel_data_call,
+        kernel_service_call: host_kernel_service_call,
         bridge_call: host_bridge_call,
     }
 }
@@ -1239,6 +1242,47 @@ unsafe extern "C" fn host_gateway_audit(
     STATUS_NOT_SUPPORTED
 }
 
+// v-kernel data/kernel-public callbacks are host-runtime concepts; a worker
+// process only proxies the generic HostApi operations over the bridge, so
+// these merged v11 tail callbacks are explicitly unsupported inside workers.
+unsafe extern "C" fn host_vkernel_id(
+    _host_ctx: *mut c_void,
+    _response_ptr: *mut u8,
+    _response_cap: usize,
+    _response_len: *mut usize,
+) -> c_int {
+    STATUS_NOT_SUPPORTED
+}
+
+unsafe extern "C" fn host_kernel_data_call(
+    _host_ctx: *mut c_void,
+    _request_ptr: *const u8,
+    _request_len: usize,
+    _response_ptr: *mut u8,
+    _response_cap: usize,
+    _response_len: *mut usize,
+) -> c_int {
+    STATUS_NOT_SUPPORTED
+}
+
+unsafe extern "C" fn host_kernel_service_call(
+    _host_ctx: *mut c_void,
+    _service_ptr: *const u8,
+    _service_len: usize,
+    _method_ptr: *const u8,
+    _method_len: usize,
+    _payload_ptr: *const u8,
+    _payload_len: usize,
+    _response_ptr: *mut u8,
+    _response_cap: usize,
+    _response_len: *mut usize,
+) -> c_int {
+    STATUS_NOT_SUPPORTED
+}
+
+// bridge_call is only callable by the host-controlled plugin-bridge system
+// plugin inside clevis-host; worker-hosted plugins must use the proxied
+// generic callbacks, never the bridge entry point directly.
 unsafe extern "C" fn host_bridge_call(
     _host_ctx: *mut c_void,
     _request_ptr: *const u8,

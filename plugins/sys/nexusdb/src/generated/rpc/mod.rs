@@ -2,10 +2,10 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xc3c764c21f1db137;
+pub const INTERFACE_HASH: u64 = 0x1910a5bc09277543;
 pub const PLUGIN_ID: &str = "nexusdb";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Built-in NexusDB system storage plugin for SQL control-plane tables and KV data";
+pub const PLUGIN_DESCRIPTION: &str = "Kernel-resident NexusDB data engine and per-v-kernel store manager";
 
 pub mod types {
     use clevis_rpc::serde::{Deserialize, Serialize};
@@ -399,6 +399,33 @@ pub mod imports {
 }
 
 pub mod provides {
+    pub mod system_nexusdb_service {
+        pub const PATH: &str = "/system/nexusdb/service";
+        pub const VERSION: u32 = 1;
+        pub const DESCRIPTION: &str = "Kernel-public data engine logical interface (kernel data broker backed)";
+        pub const PING: &str = "ping";
+        pub const PING_KIND: &str = "rpc";
+        pub const RECORD_PUT: &str = "record_put";
+        pub const RECORD_PUT_KIND: &str = "rpc";
+        pub const RECORD_GET: &str = "record_get";
+        pub const RECORD_GET_KIND: &str = "rpc";
+        pub const RECORD_DELETE: &str = "record_delete";
+        pub const RECORD_DELETE_KIND: &str = "rpc";
+        pub const RECORD_LIST: &str = "record_list";
+        pub const RECORD_LIST_KIND: &str = "rpc";
+        pub const KV_GET: &str = "kv_get";
+        pub const KV_GET_KIND: &str = "rpc";
+        pub const KV_SET: &str = "kv_set";
+        pub const KV_SET_KIND: &str = "rpc";
+        pub const KV_DELETE: &str = "kv_delete";
+        pub const KV_DELETE_KIND: &str = "rpc";
+        pub const KV_LIST: &str = "kv_list";
+        pub const KV_LIST_KIND: &str = "rpc";
+        pub const STATS: &str = "stats";
+        pub const STATS_KIND: &str = "rpc";
+        pub const SCHEMA_STATUS: &str = "schema_status";
+        pub const SCHEMA_STATUS_KIND: &str = "rpc";
+    }
     pub mod system_nexusdb_host {
         pub const PATH: &str = "/system/nexusdb/host";
         pub const VERSION: u32 = 1;

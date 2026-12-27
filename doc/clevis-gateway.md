@@ -147,6 +147,8 @@ clevis audit --action gateway.describe
 
 ## 7. HostApi v9 与兼容性
 
+> 当前宿主已演进到 HostApi **v11**（`ABI_VERSION` 仍为 6，最低支持 9）。v10 曾由多实例/v-kernel 与 plugin-bridge/worker 两条分支分别在 v9 尾部追加字段，合并后统一为 v11，尾部顺序为 `vkernel_id` → `kernel_data_call` → `kernel_service_call` → `bridge_call`；本节描述的 v9 网关三回调偏移与语义保持不变，详见 `doc/rpc-v1.md`。
+
 - `ABI_VERSION` 保持 `6`；`HOST_API_VERSION` 从 8 升为 9；
 - `HostApi` 末尾 append-only 追加三个函数指针：`interfaces_list`、`gateway_invoke`、`gateway_audit`，不改变既有回调偏移；
 - 由于 `HostApi` 布局增长，旧插件（`api_max = 8`）会被 loader 以 API 范围不兼容拒绝并需重新编译；本轮所有插件与示例都需要用新 SDK 重建；

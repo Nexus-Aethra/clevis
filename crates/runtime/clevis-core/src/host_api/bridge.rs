@@ -2,7 +2,8 @@ use super::*;
 use clevis_abi::STATUS_PERMISSION_DENIED;
 use clevis_bridge_protocol::{BridgeHostCall, BridgeHostOp, BridgeHostResult, BRIDGE_PLUGIN_ID};
 
-/// HostApi v10 entry point used exclusively by the host-controlled
+/// HostApi v11 entry point (field appended on the plugin-bridge branch at v10,
+/// merged into the shared v11 tail) used exclusively by the host-controlled
 /// `plugin-bridge` system plugin. It replays a worker-hosted plugin's HostApi
 /// operations against this runtime under the worker plugin's own identity.
 pub(super) unsafe extern "C" fn host_bridge_call(

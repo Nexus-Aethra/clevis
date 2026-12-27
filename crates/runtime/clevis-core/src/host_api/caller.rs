@@ -1,30 +1,7 @@
 use super::*;
-use std::cell::RefCell;
-
-thread_local! {
-    static INVOCATION_CALLERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Pops the invocation caller when a runtime call returns, keeping nested
-/// plugin-to-plugin calls on a stack.
-pub(crate) struct InvocationCallerGuard;
-
-impl Drop for InvocationCallerGuard {
-    fn drop(&mut self) {
-        INVOCATION_CALLERS.with(|callers| {
-            let _ = callers.borrow_mut().pop();
-        });
-    }
-}
-
-pub(crate) fn enter_invocation_caller(caller_id: &str) -> InvocationCallerGuard {
-    INVOCATION_CALLERS.with(|callers| callers.borrow_mut().push(caller_id.to_string()));
-    InvocationCallerGuard
-}
-
-pub(crate) fn current_invocation_caller() -> Option<String> {
-    INVOCATION_CALLERS.with(|callers| callers.borrow().last().cloned())
-}
+// The invocation scope stack in `crate::invocation` is the single source of
+// truth for nested caller identities (multi-instance/v-kernel merge).
+use crate::invocation::current_invocation_caller;
 
 /// Exposes the incoming caller identity to a plugin during its own invocation.
 /// The plugin identity used for outbound host calls stays `HostCallContext`.
@@ -85,9 +62,12 @@ pub(super) unsafe extern "C" fn host_caller_mount(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::invocation::{
+        current_invocation_scope, enter_invocation_caller, enter_invocation_scope, InvocationScope,
+    };
 
     #[test]
-    fn invocation_callers_nest_and_restore() {
+    fn invocation_scopes_nest_and_restore_via_caller_helpers() {
         assert_eq!(current_invocation_caller(), None);
         {
             let _outer = enter_invocation_caller("plugin-a");
@@ -99,5 +79,10 @@ mod tests {
             assert_eq!(current_invocation_caller().as_deref(), Some("plugin-a"));
         }
         assert_eq!(current_invocation_caller(), None);
+        {
+            let _typed = enter_invocation_scope(InvocationScope::new("host"));
+            assert_eq!(current_invocation_scope().unwrap().caller_id, "host");
+        }
+        assert_eq!(current_invocation_scope(), None);
     }
 }

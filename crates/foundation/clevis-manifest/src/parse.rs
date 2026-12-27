@@ -23,6 +23,8 @@ impl Manifest {
                 version: String::new(),
                 description: String::new(),
                 mount: None,
+                layer: Layer::VKernel,
+                requires: Vec::new(),
                 state_schema: 1,
                 priority: 0,
                 concurrency: 1,
@@ -37,6 +39,7 @@ impl Manifest {
         let mut section: Option<Section> = None;
         let mut state_declared = false;
         let mut plugin_declared = false;
+        let mut layer_declared = false;
 
         for (index, raw) in text.lines().enumerate() {
             let line_no = index + 1;
@@ -85,6 +88,63 @@ impl Manifest {
                         manifest.plugin.id = (*id).into();
                         manifest.plugin.version = (*version).into();
                         plugin_declared = true;
+                    }
+                    [keyword, value] if *keyword == "layer" => {
+                        if layer_declared {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: "duplicate layer directive".into(),
+                            });
+                        }
+                        let parsed = Layer::parse(value).ok_or_else(|| ManifestError::Invalid {
+                            line: line_no,
+                            message: format!(
+                                "unsupported layer value {value:?}; expected kernel-public, kernel-internal or v-kernel"
+                            ),
+                        })?;
+                        manifest.plugin.layer = parsed;
+                        layer_declared = true;
+                    }
+                    [keyword, ..] if *keyword == "layer" => {
+                        return Err(ManifestError::Invalid {
+                            line: line_no,
+                            message: "layer requires exactly one value: kernel-public, kernel-internal or v-kernel".into(),
+                        });
+                    }
+                    [keyword, rest @ ..] if *keyword == "requires" => {
+                        if rest.len() != 3 || rest[0] != "kernel" {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: "requires syntax is `requires kernel <service_id> <api_version>`".into(),
+                            });
+                        }
+                        let api_version: u32 =
+                            rest[2].parse().map_err(|_| ManifestError::Invalid {
+                                line: line_no,
+                                message: format!("invalid kernel API version {:?}", rest[2]),
+                            })?;
+                        let requirement =
+                            Requirement::new(rest[1], api_version).map_err(|message| {
+                                ManifestError::Invalid {
+                                    line: line_no,
+                                    message,
+                                }
+                            })?;
+                        if manifest
+                            .plugin
+                            .requires
+                            .iter()
+                            .any(|item| item.service_id == requirement.service_id)
+                        {
+                            return Err(ManifestError::Invalid {
+                                line: line_no,
+                                message: format!(
+                                    "duplicate requires kernel for service {}",
+                                    requirement.service_id
+                                ),
+                            });
+                        }
+                        manifest.plugin.requires.push(requirement);
                     }
                     [keyword, path] if *keyword == "mount" => {
                         if manifest.plugin.mount.is_some() {

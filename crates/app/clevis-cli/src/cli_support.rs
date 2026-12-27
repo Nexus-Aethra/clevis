@@ -44,25 +44,7 @@ pub(crate) fn resolve_token(socket: &Path) -> String {
     String::new()
 }
 
-pub(crate) fn control_request(
-    socket: &Path,
-    service: &str,
-    method: &str,
-    payload: Vec<u8>,
-) -> Result<RpcResponse, String> {
-    let request = RpcRequest {
-        version: RPC_VERSION,
-        id: 1,
-        service: service.into(),
-        method: method.into(),
-        payload,
-    };
-    let envelope = ControlEnvelope {
-        protocol: CONTROL_PROTOCOL_VERSION,
-        token: resolve_token(socket),
-        request,
-    };
-    let envelope_bytes = encode_control(&envelope).map_err(|e| e.to_string())?;
+fn exchange_control(socket: &Path, envelope_bytes: Vec<u8>) -> Result<RpcResponse, String> {
     let mut stream = UnixStream::connect(socket).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -88,7 +70,29 @@ pub(crate) fn control_request(
     stream
         .read_exact(&mut response_bytes)
         .map_err(|e| e.to_string())?;
-    let response = decode_response(&response_bytes).map_err(|e| e.to_string())?;
+    decode_response(&response_bytes).map_err(|e| e.to_string())
+}
+
+pub(crate) fn control_request(
+    socket: &Path,
+    service: &str,
+    method: &str,
+    payload: Vec<u8>,
+) -> Result<RpcResponse, String> {
+    let request = RpcRequest {
+        version: RPC_VERSION,
+        id: 1,
+        service: service.into(),
+        method: method.into(),
+        payload,
+    };
+    let envelope = ControlEnvelope {
+        protocol: CONTROL_PROTOCOL_VERSION,
+        token: resolve_token(socket),
+        request,
+    };
+    let envelope_bytes = encode_control(&envelope).map_err(|e| e.to_string())?;
+    let response = exchange_control(socket, envelope_bytes)?;
     if response.id != envelope.request.id {
         return Err(format!(
             "response id mismatch: expected {}, got {}",
@@ -96,6 +100,57 @@ pub(crate) fn control_request(
         ));
     }
     Ok(response)
+}
+
+/// Sends a v2 control envelope (single socket compatible with v1). An optional
+/// logical v-kernel selects the target for plugin routes/call; kernel-level
+/// control methods ignore it unless their payload/selection uses it.
+pub(crate) fn control_request_v2(
+    socket: &Path,
+    vkernel: Option<&str>,
+    service: &str,
+    method: &str,
+    payload: Vec<u8>,
+) -> Result<RpcResponse, String> {
+    let request = RpcRequest {
+        version: RPC_VERSION,
+        id: 1,
+        service: service.into(),
+        method: method.into(),
+        payload,
+    };
+    let envelope = clevis_rpc::ControlEnvelopeV2 {
+        protocol: clevis_rpc::CONTROL_PROTOCOL_VERSION_V2,
+        token: resolve_token(socket),
+        vkernel: vkernel.map(str::to_string),
+        request,
+    };
+    let envelope_bytes = clevis_rpc::encode_control_v2(&envelope).map_err(|e| e.to_string())?;
+    let response = exchange_control(socket, envelope_bytes)?;
+    if response.id != envelope.request.id {
+        return Err(format!(
+            "response id mismatch: expected {}, got {}",
+            envelope.request.id, response.id
+        ));
+    }
+    Ok(response)
+}
+
+pub(crate) fn control_raw_v2(
+    socket: &Path,
+    vkernel: Option<&str>,
+    method: &str,
+    payload: &serde_json::Value,
+) -> Result<String, String> {
+    let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    let response = control_request_v2(socket, vkernel, "/system/host/control", method, bytes)?;
+    if !response.ok {
+        return Err(response
+            .error
+            .map(|error| format!("{}: {}", error.code, error.message))
+            .unwrap_or_else(|| "control request failed".into()));
+    }
+    Ok(String::from_utf8_lossy(&response.payload).into_owned())
 }
 
 pub(crate) fn control_raw(

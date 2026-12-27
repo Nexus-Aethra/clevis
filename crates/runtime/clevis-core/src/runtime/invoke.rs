@@ -2,6 +2,22 @@ use super::routing::*;
 use super::*;
 
 impl Runtime {
+    /// Kernel-layer dispatch into a kernel-public service runtime. Route and
+    /// permission checks are performed by the kernel service registry; this
+    /// preserves the active v-kernel/caller/mount scope for HostApi callbacks.
+    pub(crate) fn invoke_direct(
+        &self,
+        caller_id: &str,
+        request: RpcRequest,
+    ) -> Result<RpcResponse, CoreError> {
+        validate_request_version(&request)?;
+        let lease = self.acquire(&request.service)?;
+        let mut request = request;
+        request.service = lease.logical_path.clone();
+        let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
+        lease.generation.invoke(request)
+    }
+
     pub fn invoke(&self, caller_id: &str, request: RpcRequest) -> Result<RpcResponse, CoreError> {
         validate_request_version(&request)?;
         let requested_service = request.service.clone();
@@ -43,9 +59,12 @@ impl Runtime {
         let request_id = request.id;
         let thread_caller = caller_id.to_string();
         let thread_cancel = cancel.clone();
+        let inherited_scope = crate::invocation::current_invocation_scope();
         let spawn = std::thread::Builder::new()
             .name(format!("clevis-task-{task_id}"))
             .spawn(move || {
+                let _inherited_scope =
+                    inherited_scope.map(crate::invocation::enter_invocation_scope);
                 if !runtime.tasks.try_start(task_id, &thread_cancel) {
                     runtime.tasks.complete(
                         task_id,

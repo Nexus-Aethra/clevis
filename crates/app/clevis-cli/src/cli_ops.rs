@@ -175,6 +175,7 @@ pub(crate) fn call(args: &[String]) -> Result<(), String> {
     let mut payload_text: Option<String> = None;
     let mut payload_hex: Option<String> = None;
     let mut caller = "cli".to_string();
+    let mut vkernel: Option<String> = None;
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
@@ -186,7 +187,7 @@ pub(crate) fn call(args: &[String]) -> Result<(), String> {
                 index += 1;
                 payload_text = Some(args.get(index).ok_or("--payload requires a value")?.clone());
             }
-            "--hex" => {
+            "--hex" | "--payload-hex" => {
                 index += 1;
                 payload_hex = Some(args.get(index).ok_or("--hex requires a value")?.clone());
             }
@@ -194,9 +195,19 @@ pub(crate) fn call(args: &[String]) -> Result<(), String> {
                 index += 1;
                 caller = args.get(index).ok_or("--as requires a value")?.clone();
             }
+            "--vkernel" | "--instance" => {
+                index += 1;
+                vkernel = Some(args.get(index).ok_or("--vkernel requires an id")?.clone());
+            }
             other => return Err(format!("unknown option: {other}")),
         }
         index += 1;
+    }
+    if vkernel.is_none() {
+        vkernel = env::var("CLEVIS_VKERNEL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
     }
     let mut payload = json!({"service": service, "method": method, "caller": caller});
     if let Some(text) = payload_text {
@@ -205,7 +216,25 @@ pub(crate) fn call(args: &[String]) -> Result<(), String> {
     if let Some(hex) = payload_hex {
         payload["payload_hex"] = json!(hex);
     }
-    let response = control_raw(&socket, "call", &payload)?;
+    let response = if let Some(vkernel) = vkernel {
+        let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+        let response = control_request_v2(
+            &socket,
+            Some(&vkernel),
+            "/system/host/control",
+            "call",
+            bytes,
+        )?;
+        if !response.ok {
+            return Err(response
+                .error
+                .map(|error| format!("{}: {}", error.code, error.message))
+                .unwrap_or_else(|| "call failed".into()));
+        }
+        String::from_utf8_lossy(&response.payload).into_owned()
+    } else {
+        control_raw(&socket, "call", &payload)?
+    };
     println!("{response}");
     Ok(())
 }

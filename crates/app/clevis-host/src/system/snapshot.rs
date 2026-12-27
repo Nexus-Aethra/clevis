@@ -260,6 +260,8 @@ mod tests {
                 version: "0.1.0".into(),
                 description: id.into(),
                 mount: Some(format!("/{id}")),
+                layer: clevis_manifest::Layer::VKernel,
+                requires: Vec::new(),
                 state_schema: 1,
                 priority: 0,
                 concurrency: 1,
