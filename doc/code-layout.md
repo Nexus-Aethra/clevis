@@ -13,7 +13,7 @@ crates/
     clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 settings surface 可选 category、list_item.depth/icon、graph 依赖图、向后兼容的 text_input 单行文本输入与 find_text_input/validate_text_input_value、image/svg/overlay/scroll 节点与 chrome 字段）、校验、快照排序、桥 API 消息；tokens.rs（语义设计 token：间距 4/8/12/16/24/32、圆角 6/10/14/18、字阶 11/12/13/14/16/20、三级 elevation、动效时长与边框/焦点宽度）、成套组件节点（icon 内置矢量图标集、icon_button、avatar、section_header、list_row、toolbar、tabs、card、code_block、tool_call_card、empty_state、spinner、composer）；media.rs（严格 base64、PNG 签名/分块/CRC32/IHDR/IDAT/IEND 校验、SVG 安全筛查、仅内联 data URI 编解码）
   runtime/                # 运行时实现、插件 SDK 与构建后端
     clevis-core/          # lib.rs（公共类型/错误）、runtime.rs（generation/路由/热重载/async/stream/事件/共享内存）
-                          # loader.rs（dlopen/descriptor 校验/实例池）、host_api/（HostApi v9 回调，含 caller_id/caller_mount 与 gateway 回调）
+                          # loader.rs（dlopen/descriptor 校验/实例池）、host_api/（HostApi v11 回调，含 caller_id/caller_mount 与 gateway 回调）
                           # runtime/gateway.rs（受控网关目标授权与超时调用）、host_api/gateway.rs（interfaces_list/gateway_invoke/gateway_audit）
                           # events.rs、regions.rs、tasks.rs、backend.rs（能力 token 与后端矩阵）
     clevis-plugin-sdk/    # Plugin trait、HostContext、export_plugin! 宏
@@ -61,5 +61,5 @@ plugins/
 - `clevis-core/src/host_api/caller.rs`：HostApi v7/v8 `caller_id` 调用方身份作用域（同步/异步/流式与嵌套调用栈）与 `caller_mount` 调用方生效挂载路径。
 - `clevis-core/src/runtime/retire.rs`：卸载/重载/回滚退役流程；活跃调用排空后在独立线程向 `/common/close/<plugin_id>::close` 发送优雅关闭信号并受 `drain_timeout_ms` 限制，超时保留 `resident_retired`。
 - `plugins/common/storage` 与 `doc/common-storage.md`：`/common` 共享命名空间、path→namespace 无碰撞映射、`initial`/`close` 生命周期接口与 storage-demo 示例。
-- `clevis-core/src/runtime/gateway.rs` 与 `host_api/gateway.rs`：受控网关 `/common/clevis-gateway` 的宿主侧实现——真实调用方 grant 与 manifest import 校验、目标 `runtime.allows`（含 `/system/**` 系统边界）、禁止调用自身、独立线程超时调用与真实 caller 身份作用域；HostApi v9 的 `interfaces_list` / `gateway_invoke` / `gateway_audit` 回调及强制 actor 审计。
+- `clevis-core/src/runtime/gateway.rs` 与 `host_api/gateway.rs`：受控网关 `/common/clevis-gateway` 的宿主侧实现——真实调用方 grant 与 manifest import 校验、目标 `runtime.allows`（含 `/system/**` 系统边界）、禁止调用自身、独立线程超时调用与真实 caller 身份作用域；HostApi v11 的 `interfaces_list` / `gateway_invoke` / `gateway_audit` 回调及强制 actor 审计。
 - `plugins/common/clevis-gateway` 与 `plugins/example/gateway-client`：受控网关插件（`discover`/`describe`/`invoke`、JSON↔bincode/schema、审计）与普通 e2e 调用方/echo 目标，契约见 `doc/clevis-gateway.md`。

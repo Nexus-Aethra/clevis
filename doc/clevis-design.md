@@ -162,9 +162,9 @@ Clevis 第一版不包含：
     [plugin]
     id = "registry.example/acme/storage-kv"
     version = "0.2.1"
-    abi = 1
-    api_min = 1
-    api_max = 2
+    abi = 6
+    api_min = 11
+    api_max = 11
     state_schema = 1
 
     [build]

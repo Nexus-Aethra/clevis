@@ -543,23 +543,31 @@ mod tests {
     }
 
     #[test]
-    fn sdk_declares_v11_minimum_and_host_negotiates_legacy_v9() {
+    fn sdk_declares_v11_only_and_host_rejects_legacy_ranges() {
         assert_eq!(crate::SDK_API_MIN, 11);
         assert_eq!(clevis_abi::HOST_API_VERSION, 11);
         assert_eq!(clevis_abi::ABI_VERSION, 6);
-        assert_eq!(clevis_abi::HOST_API_MIN_SUPPORTED, 9);
-        // Legacy v9 SDK range stays effective 9.
-        assert_eq!(clevis_abi::negotiate_host_api(1, 9), Some(9));
-        assert_eq!(clevis_abi::negotiate_host_api(9, 9), Some(9));
-        // v10-only descriptors are rejected: incompatible dual v10 layouts.
-        assert_eq!(clevis_abi::negotiate_host_api(1, 10), None);
-        assert_eq!(clevis_abi::negotiate_host_api(9, 10), None);
-        assert_eq!(clevis_abi::negotiate_host_api(10, 10), None);
-        // Merged v11 SDK descriptor and v11-capable spanning ranges.
+        // The SDK descriptor is the exact v11 range.
         assert_eq!(clevis_abi::negotiate_host_api(11, 11), Some(11));
-        assert_eq!(clevis_abi::negotiate_host_api(9, 11), Some(11));
-        assert_eq!(clevis_abi::negotiate_host_api(10, 11), Some(11));
-        assert_eq!(clevis_abi::negotiate_host_api(12, 11), None);
+        assert_eq!(clevis_abi::negotiate_host_api(11, 12), Some(11));
+        // All legacy / spanning-legacy ranges are rejected: no v9/v10 fallback.
+        for (api_min, api_max) in [
+            (1, 9),
+            (9, 9),
+            (1, 10),
+            (9, 10),
+            (10, 10),
+            (1, 11),
+            (9, 11),
+            (10, 11),
+            (12, 11),
+        ] {
+            assert_eq!(
+                clevis_abi::negotiate_host_api(api_min, api_max),
+                None,
+                "expected {api_min}..={api_max} rejected"
+            );
+        }
         assert_eq!(clevis_abi::CAP_KERNEL_SERVICE, 1 << 5);
         let _ = CAP_SYNC;
     }

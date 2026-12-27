@@ -96,6 +96,14 @@ pub fn validate_layer_rules(
             "api_min {api_min} must be <= api_max {api_max}"
         )));
     }
+    // The only supported HostApi standard is v11. Every layer must advertise a
+    // v11 floor (the SDK emits the exact 11..=11 range); legacy ranges such as
+    // 1..=9, 9..=11 or 10..=11 are rejected at publish time as well.
+    if api_min != KERNEL_API_V11 || api_max < KERNEL_API_V11 {
+        return Err(RepoError::layer(format!(
+            "only HostApi v{KERNEL_API_V11} is supported (api_min=api_max={KERNEL_API_V11}); got api range {api_min}..={api_max}"
+        )));
+    }
     let mut services = HashSet::new();
     for requirement in requires {
         requirement.validate().map_err(RepoError::layer)?;
@@ -113,11 +121,6 @@ pub fn validate_layer_rules(
                 return Err(RepoError::trust(format!(
                     "layer kernel-public requires trust_class=system, got {}",
                     trust_class.as_str()
-                )));
-            }
-            if !(api_min <= KERNEL_API_V11 && api_max >= KERNEL_API_V11) {
-                return Err(RepoError::layer(format!(
-                    "layer kernel-public requires HostApi v{KERNEL_API_V11} compatibility (api range {api_min}..={api_max})"
                 )));
             }
             if capabilities & CAP_KERNEL_SERVICE == 0 {

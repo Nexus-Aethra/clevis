@@ -32,7 +32,7 @@ EXT="$ROOT/.clevis-vkernel"
 rm -rf "$EXT"
 mkdir -p \
   "$EXT/config-root" "$EXT/user-data" \
-  "$EXT/plugins/plugin-a" "$EXT/plugins/plugin-b" "$EXT/plugins/legacy-v9" \
+  "$EXT/plugins/plugin-a" "$EXT/plugins/plugin-b" "$EXT/plugins/vkernel-fixture" \
   "$EXT/bad-config" "$EXT/uninit-config" "$EXT/uninit-data" "$EXT/rel-config" \
   "$EXT/migrate-config" "$EXT/migrate-old" "$EXT/migrate-new"
 
@@ -40,8 +40,8 @@ cp plugins/example/plugin-a/plugin.clevis "$EXT/plugins/plugin-a/"
 cp "$TARGET_DIR/libclevis_plugin_a.so" "$EXT/plugins/plugin-a/libclevis_plugin_a.so"
 cp plugins/example/plugin-b/plugin.clevis "$EXT/plugins/plugin-b/"
 cp "$TARGET_DIR/libclevis_plugin_b.so" "$EXT/plugins/plugin-b/libclevis_plugin_b.so"
-cp crates/runtime/clevis-plugin-legacy-v9-fixture/plugin.clevis "$EXT/plugins/legacy-v9/"
-cp "$TARGET_DIR/libclevis_plugin_legacy_v9_fixture.so" "$EXT/plugins/legacy-v9/libclevis_plugin_legacy_v9_fixture.so"
+cp crates/runtime/clevis-plugin-vkernel-fixture/plugin.clevis "$EXT/plugins/vkernel-fixture/"
+cp "$TARGET_DIR/libclevis_plugin_vkernel_fixture.so" "$EXT/plugins/vkernel-fixture/libclevis_plugin_vkernel_fixture.so"
 
 assert_contains() {
   local haystack="$1" needle="$2" label="$3"
@@ -152,15 +152,15 @@ done
 
 vk() { "$CLEVIS" vkernel "$@" --config-root "$CONFIG_ROOT"; }
 
-CREATE_ALPHA="$(vk create alpha --display-name Alpha --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,legacy-v9)"
+CREATE_ALPHA="$(vk create alpha --display-name Alpha --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,vkernel-fixture)"
 assert_json "$CREATE_ALPHA" 'd["ok"] is True and d["vkernel"] == "alpha" and d["info"]["running"] is False' "create alpha"
 assert_contains "$CREATE_ALPHA" '"enabled":true' "alpha enabled"
 assert_not_contains "$CREATE_ALPHA" "store_uid" "control response hides store_uid"
 assert_not_contains "$CREATE_ALPHA" "store_binding" "control response hides store_binding"
 assert_not_contains "$CREATE_ALPHA" "data_dir" "control response hides data_dir"
-CREATE_BETA="$(vk create beta --display-name Beta --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,legacy-v9)"
+CREATE_BETA="$(vk create beta --display-name Beta --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,vkernel-fixture)"
 assert_json "$CREATE_BETA" 'd["ok"] is True and d["vkernel"] == "beta"' "create beta"
-CREATE_DEFAULT="$(vk create default --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,legacy-v9)"
+CREATE_DEFAULT="$(vk create default --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,vkernel-fixture)"
 assert_json "$CREATE_DEFAULT" 'd["ok"] is True and d["vkernel"] == "default"' "create default"
 expect_fail "duplicate create" vk create alpha
 assert_contains "$OUT" "VKERNEL_EXISTS" "duplicate vkernel rejected"
@@ -168,12 +168,12 @@ assert_contains "$OUT" "VKERNEL_EXISTS" "duplicate vkernel rejected"
 META_FILES=("$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/vkernels/alpha.json" "$DATA_DIR/kernel/meta/vkernels/beta.json" "$DATA_DIR/kernel/meta/mapping.json" "$CONFIG_ROOT/clevis.conf")
 hash_meta() { sha256sum "${META_FILES[@]}" | sha256sum | cut -d' ' -f1; }
 META_BEFORE="$(hash_meta)"
-CONFIG_SET_OUT="$(vk config set alpha legacy-v9 --value '{"fixture":true}')"
+CONFIG_SET_OUT="$(vk config set alpha vkernel-fixture --value '{"fixture":true}')"
 assert_json "$CONFIG_SET_OUT" 'd["ok"] is True and d["bytes"] == 16' "config set alpha"
 assert_eq "$META_BEFORE" "$(hash_meta)" "config set does not change control JSON"
-CONFIG_GET_ALPHA="$(vk config get alpha legacy-v9)"
+CONFIG_GET_ALPHA="$(vk config get alpha vkernel-fixture)"
 assert_json "$CONFIG_GET_ALPHA" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "config get alpha"
-CONFIG_GET_BETA="$(vk config get beta legacy-v9)"
+CONFIG_GET_BETA="$(vk config get beta vkernel-fixture)"
 assert_json "$CONFIG_GET_BETA" 'd["found"] is False' "beta config isolated"
 
 for id in alpha beta default; do
@@ -185,25 +185,25 @@ assert_json "$LIST_OUT" 'len([v for v in d["vkernels"] if v["running"]]) == 3 an
 assert_not_contains "$LIST_OUT" "store_uid" "list hides store_uid"
 assert_not_contains "$LIST_OUT" "data_dir" "list hides data_dir"
 
-echo "== vkernel 4: legacy v9 plugin state/config/rpc isolation + shared store mapping =="
-CALL_ALPHA_BOOT="$(vk call alpha /demo/legacy boot_config)"
+echo "== vkernel 4: v-kernel fixture plugin state/config/rpc isolation + shared store mapping =="
+CALL_ALPHA_BOOT="$(vk call alpha /demo/vkernel boot_config)"
 assert_json "$CALL_ALPHA_BOOT" 'd["ok"] is True and d["payload"] == "{\"fixture\":true}"' "alpha legacy config loaded into plugin"
-CALL_BETA_BOOT="$(vk call beta /demo/legacy boot_config)"
+CALL_BETA_BOOT="$(vk call beta /demo/vkernel boot_config)"
 assert_json "$CALL_BETA_BOOT" 'd["ok"] is True and d["payload"] == "{}"' "beta default plugin config"
-CALL_ALPHA_WHO="$(vk call alpha /demo/legacy whoami)"
+CALL_ALPHA_WHO="$(vk call alpha /demo/vkernel whoami)"
 assert_json "$CALL_ALPHA_WHO" 'd["payload"] == "alpha"' "alpha host vkernel_id"
-CALL_BETA_WHO="$(vk call beta /demo/legacy whoami)"
+CALL_BETA_WHO="$(vk call beta /demo/vkernel whoami)"
 assert_json "$CALL_BETA_WHO" 'd["payload"] == "beta"' "beta host vkernel_id"
-CALL_DEFAULT_WHO="$(vk call default /demo/legacy whoami)"
+CALL_DEFAULT_WHO="$(vk call default /demo/vkernel whoami)"
 assert_json "$CALL_DEFAULT_WHO" 'd["payload"] == "default"' "default host vkernel_id"
 CALL_PLUGIN_A="$(vk call alpha /demo/a ping --payload hi)"
 assert_json "$CALL_PLUGIN_A" 'd["payload"] == "pong A"' "plugin-a workspace example runs in v-kernel"
 
-vk call alpha /demo/legacy remember --payload alpha-state-secret >/dev/null
-vk call beta /demo/legacy remember --payload beta-state-secret >/dev/null
-RECALL_ALPHA="$(vk call alpha /demo/legacy recall)"
+vk call alpha /demo/vkernel remember --payload alpha-state-secret >/dev/null
+vk call beta /demo/vkernel remember --payload beta-state-secret >/dev/null
+RECALL_ALPHA="$(vk call alpha /demo/vkernel recall)"
 assert_json "$RECALL_ALPHA" 'd["payload"] == "alpha-state-secret"' "alpha legacy state isolated"
-RECALL_BETA="$(vk call beta /demo/legacy recall)"
+RECALL_BETA="$(vk call beta /demo/vkernel recall)"
 assert_json "$RECALL_BETA" 'd["payload"] == "beta-state-secret"' "beta legacy state isolated"
 
 # plugin-a (workspace example) HostApi state_get/set also maps per v-kernel.
@@ -220,9 +220,9 @@ plugin_a_state beta remember plugin-key beta-plugin-state-secret
 assert_eq "$(plugin_a_state alpha recall plugin-key ignored)" "plugin-key=alpha-plugin-state-secret" "plugin-a state isolated in alpha"
 assert_eq "$(plugin_a_state beta recall plugin-key ignored)" "plugin-key=beta-plugin-state-secret" "plugin-a state isolated in beta"
 
-vk call alpha /demo/legacy data_path_put --payload '/demo/legacy/inside|k|alpha-path-secret' >/dev/null
-vk call beta /demo/legacy data_path_put --payload '/demo/legacy/inside|k|beta-path-secret' >/dev/null
-expect_fail "plugin data path outside mount" vk call alpha /demo/legacy data_path_put --payload '/outside/path|k|v'
+vk call alpha /demo/vkernel data_path_put --payload '/demo/vkernel/inside|k|alpha-path-secret' >/dev/null
+vk call beta /demo/vkernel data_path_put --payload '/demo/vkernel/inside|k|beta-path-secret' >/dev/null
+expect_fail "plugin data path outside mount" vk call alpha /demo/vkernel data_path_put --payload '/outside/path|k|v'
 assert_contains "$OUT" "DATA_ACCESS_DENIED" "mount-scoped path enforcement"
 
 table_put() {
@@ -255,11 +255,11 @@ table_put alpha same-key alpha-row-secret
 table_put beta same-key beta-row-secret
 assert_eq "$(table_get alpha same-key)" "alpha-row-secret" "alpha table isolation"
 assert_eq "$(table_get beta same-key)" "beta-row-secret" "beta table isolation"
-assert_eq "$(path_get alpha /demo/legacy/inside k)" "alpha-path-secret" "alpha path isolation"
-assert_eq "$(path_get beta /demo/legacy/inside k)" "beta-path-secret" "beta path isolation"
+assert_eq "$(path_get alpha /demo/vkernel/inside k)" "alpha-path-secret" "alpha path isolation"
+assert_eq "$(path_get beta /demo/vkernel/inside k)" "beta-path-secret" "beta path isolation"
 
-vk call alpha /demo/legacy data_put --payload plugin-alpha-row >/dev/null
-vk call beta /demo/legacy data_put --payload plugin-beta-row >/dev/null
+vk call alpha /demo/vkernel data_put --payload plugin-alpha-row >/dev/null
+vk call beta /demo/vkernel data_put --payload plugin-beta-row >/dev/null
 plugin_get() {
   local vk_id="$1" res req
   req='{"version":1,"request_id":4,"op":{"TableGet":{"namespace":null,"table":"items","key":[112,108,117,103,105,110,45,107,101,121]}}}'
@@ -268,7 +268,7 @@ plugin_get() {
 }
 assert_eq "$(plugin_get alpha)" "plugin-alpha-row" "plugin HostApi v11 data callback alpha"
 assert_eq "$(plugin_get beta)" "plugin-beta-row" "plugin HostApi v11 data callback beta"
-expect_fail "kernel_service_call unavailable without kernel-public artifact" vk call alpha /demo/legacy kernel_service_call --payload x
+expect_fail "kernel_service_call unavailable without kernel-public artifact" vk call alpha /demo/vkernel kernel_service_call --payload x
 assert_contains "$OUT" "UNAVAILABLE" "kernel-public service clear unavailable error"
 
 echo "== vkernel 5: forged identity rejected/ignored, audit real v-kernel =="
@@ -285,7 +285,7 @@ entries=[json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 assert any(e["vkernel"]=="alpha" and e["outcome"]=="DATA_VALIDATION" for e in entries), entries[-5:]
 assert any(e["vkernel"]=="alpha" and e["op"]=="table.put" and e["outcome"]=="ok" for e in entries)
 assert any(e["vkernel"]=="beta" and e["op"]=="state.set" and e["outcome"]=="ok" for e in entries)
-assert any(e["vkernel"]=="alpha" and e["op"]=="table.put" and e["actor"]=="legacy-v9" for e in entries)
+assert any(e["vkernel"]=="alpha" and e["op"]=="table.put" and e["actor"]=="vkernel-fixture" for e in entries)
 PY
 expect_fail "unknown control vkernel id" vk status 'bad/id'
 assert_contains "$OUT" "VKERNEL_ID_INVALID" "invalid vkernel id rejected"
@@ -302,21 +302,21 @@ assert_contains "$OUT" "PERMISSION_DENIED" "alpha grant does not apply to beta"
 vk revoke alpha plugin-b /demo/a >/dev/null
 expect_fail "plugin-b denied after revoke" "$CLEVIS" vkernel call alpha /demo/a ping --payload x --as plugin-b --config-root "$CONFIG_ROOT"
 assert_contains "$OUT" "PERMISSION_DENIED" "revoke takes effect"
-vk grant alpha legacy-v9 /demo/legacy >/dev/null
-CALL_MOUNT="$(vk call alpha /demo/legacy caller_mount --as legacy-v9)"
-assert_json "$CALL_MOUNT" 'd["payload"] == "/demo/legacy"' "caller mount resolution in alpha"
-expect_fail "caller mount isolation" "$CLEVIS" vkernel call beta /demo/legacy caller_mount --as legacy-v9 --config-root "$CONFIG_ROOT"
+vk grant alpha vkernel-fixture /demo/vkernel >/dev/null
+CALL_MOUNT="$(vk call alpha /demo/vkernel caller_mount --as vkernel-fixture)"
+assert_json "$CALL_MOUNT" 'd["payload"] == "/demo/vkernel"' "caller mount resolution in alpha"
+expect_fail "caller mount isolation" "$CLEVIS" vkernel call beta /demo/vkernel caller_mount --as vkernel-fixture --config-root "$CONFIG_ROOT"
 assert_contains "$OUT" "PERMISSION_DENIED" "caller grant does not leak to beta"
 
 echo "== vkernel 7: metadata stays control-only; data only under opaque stores =="
 SHA_ALPHA_JSON="$(sha256sum "$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/vkernels/alpha.json" "$CONFIG_ROOT/clevis.conf" | sha256sum | cut -d' ' -f1)"
 vk stop alpha >/dev/null
-vk config set alpha legacy-v9 --value '{"fixture":false}' >/dev/null
+vk config set alpha vkernel-fixture --value '{"fixture":false}' >/dev/null
 vk start alpha >/dev/null
 assert_eq "$SHA_ALPHA_JSON" "$(sha256sum "$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/vkernels/alpha.json" "$CONFIG_ROOT/clevis.conf" | sha256sum | cut -d' ' -f1)" "restart/config leaves control JSON"
-CALL_ALPHA_BOOT2="$(vk call alpha /demo/legacy boot_config)"
+CALL_ALPHA_BOOT2="$(vk call alpha /demo/vkernel boot_config)"
 assert_json "$CALL_ALPHA_BOOT2" 'd["payload"] == "{\"fixture\":false}"' "updated physical _config applied on restart"
-RECALL_ALPHA2="$(vk call alpha /demo/legacy recall)"
+RECALL_ALPHA2="$(vk call alpha /demo/vkernel recall)"
 assert_json "$RECALL_ALPHA2" 'd["payload"] == "alpha-state-secret"' "restart preserves legacy state"
 CONTROL_TEXT="$(cat "$CONFIG_ROOT/clevis.conf" "$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/mapping.json" "$DATA_DIR"/kernel/meta/vkernels/*.json)"
 for marker in alpha-state-secret beta-state-secret alpha-plugin-state-secret beta-plugin-state-secret alpha-row-secret beta-row-secret alpha-path-secret plugin-alpha-row fixture; do
@@ -353,9 +353,9 @@ vk start beta >/dev/null
 vk start default >/dev/null
 assert_eq "$(table_get alpha same-key)" "alpha-row-secret" "table persists across headless restart"
 assert_eq "$(table_get beta same-key)" "beta-row-secret" "beta table persists across headless restart"
-RECALL_ALPHA3="$(vk call alpha /demo/legacy recall)"
+RECALL_ALPHA3="$(vk call alpha /demo/vkernel recall)"
 assert_json "$RECALL_ALPHA3" 'd["payload"] == "alpha-state-secret"' "state persists across headless restart"
-CALL_BOOT3="$(vk call alpha /demo/legacy boot_config)"
+CALL_BOOT3="$(vk call alpha /demo/vkernel boot_config)"
 assert_json "$CALL_BOOT3" 'd["payload"] == "{\"fixture\":false}"' "config persists across headless restart"
 
 echo "== vkernel 9: enable/disable/switch/current/delete/purge =="
@@ -401,7 +401,7 @@ assert_json "$INSTANCE_CALL" 'd["ok"] is True and d["payload"] == "pong A"' "--i
 INSTANCE_LIST="$("$CLEVIS" instance list --config-root "$CONFIG_ROOT" 2>"$EXT/instance.err")"
 assert_json "$INSTANCE_LIST" 'any(v["id"] == "default" for v in d["vkernels"])' "instance alias list"
 assert_contains "$(cat "$EXT/instance.err")" "compatibility alias" "instance deprecation warning"
-V1_DEFAULT_CALL="$("$CLEVIS" call /demo/legacy remember --payload default-v1-secret --socket "$SOCK" >/dev/null && "$CLEVIS" call /demo/legacy recall --socket "$SOCK")"
+V1_DEFAULT_CALL="$("$CLEVIS" call /demo/vkernel remember --payload default-v1-secret --socket "$SOCK" >/dev/null && "$CLEVIS" call /demo/vkernel recall --socket "$SOCK")"
 assert_json "$V1_DEFAULT_CALL" 'd["payload"] == "default-v1-secret"' "v1 legacy state in default"
 
 echo "verify-vkernel: ALL PASSED"

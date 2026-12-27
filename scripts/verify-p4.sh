@@ -56,8 +56,8 @@ install_plugin "example/plugin-a" "plugins/example/plugin-a" \
   "plugins/example/plugin-a/plugin.clevis" "libclevis_plugin_a.so"
 install_plugin "example/plugin-b" "plugins/example/plugin-b" \
   "plugins/example/plugin-b/plugin.clevis" "libclevis_plugin_b.so"
-install_plugin "example/legacy-v9" "crates/runtime/clevis-plugin-legacy-v9-fixture" \
-  "crates/runtime/clevis-plugin-legacy-v9-fixture/plugin.clevis" "libclevis_plugin_legacy_v9_fixture.so"
+install_plugin "example/vkernel-fixture" "crates/runtime/clevis-plugin-vkernel-fixture" \
+  "crates/runtime/clevis-plugin-vkernel-fixture/plugin.clevis" "libclevis_plugin_vkernel_fixture.so"
 cp "$TARGET_DIR/libclevis_plugin_p4_upgrade_fixture.so" "$EXT/libclevis_plugin_p4_upgrade_fixture.so"
 
 assert_contains() {
@@ -220,11 +220,11 @@ KERNEL_JSON="$(cat "$DATA_DIR/kernel/kernel.json")"
 assert_contains "$KERNEL_JSON" '"service_pins"' "kernel.json pins services"
 assert_json "$KERNEL_JSON" 'd["base_revision"] == 1 and "service_pins" in d' "kernel base revision pinned"
 
-CREATE_ALPHA="$(vk create alpha --kernel-services nexusdb,storage-data --plugins storage,storage-demo,plugin-a,plugin-b,legacy-v9)"
+CREATE_ALPHA="$(vk create alpha --kernel-services nexusdb,storage-data --plugins storage,storage-demo,plugin-a,plugin-b,vkernel-fixture)"
 assert_json "$CREATE_ALPHA" 'd["ok"] is True and d["vkernel"] == "alpha"' "create alpha"
 assert_not_contains "$CREATE_ALPHA" "store_uid" "create hides store_uid"
 assert_not_contains "$CREATE_ALPHA" "store_binding" "create hides store_binding"
-CREATE_BETA="$(vk create beta --kernel-services nexusdb,storage-data --plugins storage,storage-demo,plugin-a,plugin-b,legacy-v9)"
+CREATE_BETA="$(vk create beta --kernel-services nexusdb,storage-data --plugins storage,storage-demo,plugin-a,plugin-b,vkernel-fixture)"
 assert_json "$CREATE_BETA" 'd["ok"] is True and d["vkernel"] == "beta"' "create beta"
 expect_fail "kernel-public not selectable as vkernel plugin" vk create bad --plugins nexusdb
 assert_contains "$OUT" "LAYER_MISMATCH" "kernel-public layer rejected for vkernel"
@@ -234,23 +234,23 @@ assert_contains "$OUT" "LAYER_MISMATCH" "kernel-internal layer rejected for vker
 echo "== p4 2: config/state physical persistence + control JSON hash invariant =="
 META_FILES=("$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/vkernels/alpha.json" "$DATA_DIR/kernel/meta/vkernels/beta.json" "$DATA_DIR/kernel/meta/mapping.json" "$CONFIG_ROOT/clevis.conf")
 hash_meta() { sha256sum "${META_FILES[@]}" | sha256sum | cut -d' ' -f1; }
-CONFIG_SET_A="$(vk config set alpha legacy-v9 --value '{"fixture":true}')"
+CONFIG_SET_A="$(vk config set alpha vkernel-fixture --value '{"fixture":true}')"
 assert_json "$CONFIG_SET_A" 'd["ok"] is True' "config set alpha"
 META_BEFORE="$(hash_meta)"
-CONFIG_SET_B="$(vk config set beta legacy-v9 --value '{"fixture":"beta"}')"
+CONFIG_SET_B="$(vk config set beta vkernel-fixture --value '{"fixture":"beta"}')"
 assert_json "$CONFIG_SET_B" 'd["ok"] is True' "config set beta"
-assert_json "$(vk config get alpha legacy-v9)" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "config get alpha"
-assert_json "$(vk config get beta legacy-v9)" 'd["found"] is True and d["value"] == "{\"fixture\":\"beta\"}"' "config get beta"
+assert_json "$(vk config get alpha vkernel-fixture)" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "config get alpha"
+assert_json "$(vk config get beta vkernel-fixture)" 'd["found"] is True and d["value"] == "{\"fixture\":\"beta\"}"' "config get beta"
 vk start alpha >/dev/null
 vk start beta >/dev/null
-assert_json "$(vk call alpha /demo/legacy boot_config)" 'd["payload"] == "{\"fixture\":true}"' "alpha plugin config from physical store"
-assert_json "$(vk call beta /demo/legacy boot_config)" 'd["payload"] == "{\"fixture\":\"beta\"}"' "beta plugin config from physical store"
-assert_json "$(vk call alpha /demo/legacy whoami)" 'd["payload"] == "alpha"' "alpha vkernel context"
-assert_json "$(vk call beta /demo/legacy whoami)" 'd["payload"] == "beta"' "beta vkernel context"
-vk call alpha /demo/legacy remember --payload alpha-state-secret >/dev/null
-vk call beta /demo/legacy remember --payload beta-state-secret >/dev/null
-assert_json "$(vk call alpha /demo/legacy recall)" 'd["payload"] == "alpha-state-secret"' "alpha state physical"
-assert_json "$(vk call beta /demo/legacy recall)" 'd["payload"] == "beta-state-secret"' "beta state physical"
+assert_json "$(vk call alpha /demo/vkernel boot_config)" 'd["payload"] == "{\"fixture\":true}"' "alpha plugin config from physical store"
+assert_json "$(vk call beta /demo/vkernel boot_config)" 'd["payload"] == "{\"fixture\":\"beta\"}"' "beta plugin config from physical store"
+assert_json "$(vk call alpha /demo/vkernel whoami)" 'd["payload"] == "alpha"' "alpha vkernel context"
+assert_json "$(vk call beta /demo/vkernel whoami)" 'd["payload"] == "beta"' "beta vkernel context"
+vk call alpha /demo/vkernel remember --payload alpha-state-secret >/dev/null
+vk call beta /demo/vkernel remember --payload beta-state-secret >/dev/null
+assert_json "$(vk call alpha /demo/vkernel recall)" 'd["payload"] == "alpha-state-secret"' "alpha state physical"
+assert_json "$(vk call beta /demo/vkernel recall)" 'd["payload"] == "beta-state-secret"' "beta state physical"
 assert_eq "$META_BEFORE" "$(hash_meta)" "config/state operations leave control JSON unchanged"
 
 echo "== p4 3: logical table CRUD/schema/forged identity/tx/restart isolation =="
@@ -331,9 +331,9 @@ assert any(e["outcome"]=="DATA_VALIDATION" for e in entries)
 PY
 
 echo "== p4 4: kernel-public service call + storage-data facade + path isolation =="
-SERVICE_CALL_A="$(vk call alpha /demo/legacy kernel_service_call --payload hi)"
+SERVICE_CALL_A="$(vk call alpha /demo/vkernel kernel_service_call --payload hi)"
 assert_json "$SERVICE_CALL_A" 'd["ok"] is True and "nexusdb" in d["payload"] and "alpha" in d["payload"]' "legacy kernel_service_call routes nexusdb"
-SERVICE_CALL_B="$(vk call beta /demo/legacy kernel_service_call --payload hi)"
+SERVICE_CALL_B="$(vk call beta /demo/vkernel kernel_service_call --payload hi)"
 assert_json "$SERVICE_CALL_B" 'd["ok"] is True and "nexusdb" in d["payload"] and "beta" in d["payload"]' "kernel service sees beta context"
 # storage-demo stores through v-kernel storage facade -> kernel-public storage-data
 vk grant alpha storage-demo /common/storage >/dev/null
@@ -380,8 +380,8 @@ assert_not_contains "$BACKUP_OUT" "store_uid" "backup response hides store_uid"
 [ -f "$BACKUP_PATH/db/store.db" ] || { echo "backup store missing" >&2; exit 1; }
 # mutate alpha while stopped (admin data/config) and beta while running
 table_put alpha items same-key mutated-alpha 2
-vk config set alpha legacy-v9 --value '{"fixture":"mutated"}' >/dev/null
-vk call beta /demo/legacy remember --payload beta-state-mutated >/dev/null
+vk config set alpha vkernel-fixture --value '{"fixture":"mutated"}' >/dev/null
+vk call beta /demo/vkernel remember --payload beta-state-mutated >/dev/null
 # corrupted backup fails and leaves alpha untouched
 cp -r "$BACKUP_PATH" "$EXT/backup-corrupt"
 python3 - "$EXT/backup-corrupt/db/store.db" <<'PY'
@@ -396,9 +396,9 @@ assert_contains "$OUT" "DATA_STORE_CORRUPT" "corrupt backup clear error"
 assert_eq "$(table_get alpha items same-key)" "mutated-alpha" "failed restore keeps live alpha data"
 vk restore alpha "$BACKUP_PATH" >/dev/null
 assert_eq "$(table_get alpha items same-key)" "alpha-row-secret" "restore alpha row"
-assert_json "$(vk config get alpha legacy-v9)" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "restore alpha config"
+assert_json "$(vk config get alpha vkernel-fixture)" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "restore alpha config"
 assert_json "$(data_req alpha '{"version":1,"request_id":42,"op":{"BlobGet":{"key":"logo"}}}')" 'd["ok"] is True and bytes(d["payload"]) == b"alpha-blob"' "restore alpha blob"
-assert_json "$(vk call beta /demo/legacy recall)" 'd["payload"] == "beta-state-mutated"' "restore alpha did not affect beta"
+assert_json "$(vk call beta /demo/vkernel recall)" 'd["payload"] == "beta-state-mutated"' "restore alpha did not affect beta"
 assert_eq "$(table_get beta items same-key)" "beta-row-secret" "beta table intact after alpha restore"
 
 stop_host
@@ -408,12 +408,12 @@ vk start beta >/dev/null
 assert_eq "$(table_get alpha items same-key)" "alpha-row-secret" "alpha persists across host restart"
 assert_eq "$(table_get beta items same-key)" "beta-row-secret" "beta persists across host restart"
 assert_eq "$(table_get alpha items tx-key)" "tx-committed" "committed tx persists across host restart"
-assert_json "$(vk call alpha /demo/legacy recall)" 'd["payload"] == "alpha-state-secret"' "alpha state persists across restart"
-assert_json "$(vk config get alpha legacy-v9)" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "alpha config persists across restart"
+assert_json "$(vk call alpha /demo/vkernel recall)" 'd["payload"] == "alpha-state-secret"' "alpha state persists across restart"
+assert_json "$(vk config get alpha vkernel-fixture)" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "alpha config persists across restart"
 # config delete removes physical row and does not modify control JSON
 BEFORE_DELETE="$(hash_meta)"
-vk config delete alpha legacy-v9 >/dev/null
-assert_json "$(vk config get alpha legacy-v9)" 'd["found"] is False' "config delete persisted"
+vk config delete alpha vkernel-fixture >/dev/null
+assert_json "$(vk config get alpha vkernel-fixture)" 'd["found"] is False' "config delete persisted"
 assert_eq "$BEFORE_DELETE" "$(hash_meta)" "config delete leaves control JSON"
 
 echo "== p4 6: delete/tombstone/data GC + data_dir migrate with physical stores =="
@@ -438,10 +438,10 @@ assert_eq "$(find "$DATA_DIR/stores" -mindepth 1 -maxdepth 1 -type d | wc -l | t
 expect_fail "deleted vkernel metadata gone" vk status alpha
 assert_contains "$OUT" "VKERNEL_NOT_FOUND" "deleted alpha not found"
 # create gamma and migrate data_dir; physical store copied and readable after restart
-vk create gamma --kernel-services nexusdb,storage-data --plugins storage,legacy-v9 >/dev/null
+vk create gamma --kernel-services nexusdb,storage-data --plugins storage,vkernel-fixture >/dev/null
 declare_table gamma items 1 >/dev/null
 table_put gamma items migrate-key migrate-value 1
-vk config set gamma legacy-v9 --value '{"fixture":"gamma"}' >/dev/null
+vk config set gamma vkernel-fixture --value '{"fixture":"gamma"}' >/dev/null
 STORE_DIRS_BEFORE="$(find "$DATA_DIR/stores" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
 stop_host
 NEW_DATA="$EXT/migrated-data"
@@ -456,7 +456,7 @@ assert_contains "$OUT" "DATA_DIR_NOT_EMPTY" "migrate failure keeps old config"
 DATA_DIR="$NEW_DATA"
 start_host "$CONFIG_ROOT" "$EXT/plugins"
 assert_eq "$(table_get gamma items migrate-key)" "migrate-value" "migrated store data readable"
-assert_json "$(vk config get gamma legacy-v9)" 'd["found"] is True and d["value"] == "{\"fixture\":\"gamma\"}"' "migrated config readable"
+assert_json "$(vk config get gamma vkernel-fixture)" 'd["found"] is True and d["value"] == "{\"fixture\":\"gamma\"}"' "migrated config readable"
 assert_not_contains "$(vk list)" "store_uid" "vkernel list hides store_uid after migration"
 stop_host
 

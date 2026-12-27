@@ -40,7 +40,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 内核能力 | 状态 | 说明 |
 | --- | --- | --- |
 | NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL \| RTLD_NOW`；静态 descriptor + ABI 校验；多实例 generation 池 |
-| ABI v6 | ✅ | 静态 `PluginDescriptor`（id/version/interface hash/state schema/capabilities）；`HostApi` v9 支持调用方身份 `caller_id`、调用方生效挂载 `caller_mount` 与网关回调 `interfaces_list` / `gateway_invoke` / `gateway_audit` |
+| ABI v6 | ✅ | 静态 `PluginDescriptor`（id/version/interface hash/state schema/capabilities）；`HostApi` v11 支持调用方身份 `caller_id`、调用方生效挂载 `caller_mount` 与网关回调 `interfaces_list` / `gateway_invoke` / `gateway_audit` |
 | 路径化路由 | ✅ | 挂载后的 effective 路由 + logical 接口路由；段边界挂载校验；按 priority 选择 provider；聚合节点子树授权 |
 | 结构化 IDL | ✅ | `struct` + `rpc/rpc_async/stream/subscribe/mmap`；稳定 IR JSON 导出 |
 | 类型化 RPC | ✅ | bincode `encode_typed / decode_typed`；协议版本校验并兼容旧 `bytes` 方法 |
@@ -51,7 +51,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
 | 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化；registry v2 schema 保持不变，自动启动登记使用独立版本化存储 |
 | 启动引导与自动启动 | ✅ | GPUI 设置中心新增非 Core 的本地“启动引导”（Launch Guides）分类，列出所有 owner 的 `kind=launch` 入口（含禁用、本地化标题/描述、目标、包名/版本、自动启动状态）并提供空态；可从 UI 生成 portable/DEB/RPM/Windows 安装包（经宿主 `launch.package` 复用 `clevis-package`，显示格式/输出路径或明确错误）并开关自动启动；安装包（DEB/RPM/NSIS/portable）内嵌 `autostart.json` 并在安装/卸载时登记/清理记录；`host serve` 每次启动以与 `clevis launch` 等价的受控 `cli` 链路幂等拉起启用入口，禁用跳过、缺失/失败记日志与审计且不阻塞后续；`clevis autostart list|enable|disable` 提供持久化控制接口 |
-| 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v9 |
+| 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v11 |
 | 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`（外部可调用的插件自定义初始化逻辑），`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
 | 权限边界 | ✅ | 显式 `trust_class`；普通插件不可挂载或获得 `/system/**`；系统准入要求签名校验（宿主受管 `system/**` 目录除外）；运行时守卫拒绝越权系统调用 |
@@ -134,7 +134,7 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          无锁热路径读取
   ├─ Lease.active_calls                  保护在途调用
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v9
+  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v11
         │
         ▼
 Plugin .so ── /demo/a · /demo/b · /common/storage · /common/clevis-gateway · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
@@ -253,9 +253,9 @@ export_plugin!(PluginA, "plugin-a", "0.1.0");
 | `event_publish / event_subscribe / event_poll / event_unsubscribe` | 带 topic 权限匹配的宿主事件 bus |
 | `shm_create / shm_map / shm_unmap` | 绑定 generation 生命周期的宿主 mmap 共享 region |
 | `caller_id / caller_mount` | HostApi v7/v8 调用方身份与生效挂载路径 |
-| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v9 受控网关回调：活动接口目录、经真实调用方授权的一元转发、强制 actor 审计 |
+| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v11 受控网关回调（自 v9 前缀引入）：活动接口目录、经真实调用方授权的一元转发、强制 actor 审计 |
 
-协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。HostApi v9 在末尾 append-only 追加三个网关回调，`ABI_VERSION` 保持 6；旧 `api_max = 8` 插件会被 loader 拒绝，需用新 SDK 重新编译（详见 `doc/clevis-gateway.md`）。当前合并后的布局为 HostApi **v11**（`ABI_VERSION` 仍为 6，最低兼容 9）：v9 前缀之后尾部依次为 `vkernel_id`、`kernel_data_call`、`kernel_service_call`（多实例/v-kernel）与 `bridge_call`（plugin-bridge/worker）；新 SDK 描述符为 `api_min=api_max=11`，旧 `1..=9` 插件仍协商为 effective 9（详见 `doc/rpc-v1.md`）。
+协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。当前唯一支持的标准是 HostApi **v11**（`ABI_VERSION` 仍为 6，descriptor 为 `api_min=api_max=11`）：网关回调之后尾部依次为 `vkernel_id`、`kernel_data_call`、`kernel_service_call`（多实例/v-kernel）与 `bridge_call`（plugin-bridge/worker）。不存在 v9/v10 兼容或 effective 降级：所有旧范围（`1..=9`、`9..=11`、`10..=11`、`10..=10` 等）都会被 loader 与 clevis-worker 以 `AbiMismatch` 拒绝，需用 v11 SDK 重新编译（详见 `doc/rpc-v1.md`）。
 
 ---
 
@@ -591,7 +591,7 @@ clevis-host serve --config .clevis/clevis.conf
 - NexusDB 系统插件 + SQL v3 迁移（`trust_class`、`scope_policies`）/KV 持久化/shard 标记锁/审计/applied/快照历史；
 - 制品签名（Ed25519 + SHA-256）、permissive/strict 信任策略、不可变安装包目录、Cargo/npm/Git/Local BuildBackend；
 - SQL 控制面 + 0600 token 认证 Unix socket、审计、快照 list/show/diff/replay/restore、scope 策略管理、系统准入、配置热加载与插件配置编辑；
-- `/common/clevis-gateway` 受控网关（discover/describe/invoke、真实调用方 grant/import/系统边界、真实身份传播、`gateway.*` 审计、JSON↔bincode/schema）与 HostApi v9；
+- `/common/clevis-gateway` 受控网关（discover/describe/invoke、真实调用方 grant/import/系统边界、真实身份传播、`gateway.*` 审计、JSON↔bincode/schema）与 HostApi v11；
 - YAML apply 支持 dry-run、prune、Delete、多 namespace 与真实挂载/路由约束；
 - 可操作 TUI：命令面板、确认层、generation 历史/审计/配置浮层；
 - 插件 state schema 迁移钩子；Native/Process/Wasm capability token 签发与策略。

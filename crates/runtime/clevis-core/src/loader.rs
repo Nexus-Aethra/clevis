@@ -1,8 +1,8 @@
 use clevis_abi::{
     negotiate_host_api, PluginApi, PluginDescriptor, PluginDescriptorFn, PluginEntryFn,
-    ABI_VERSION, CAP_KERNEL_SERVICE, CAP_SYNC, HOST_API_MIN_SUPPORTED, HOST_API_VERSION,
-    PLUGIN_DESCRIPTOR_SYMBOL, PLUGIN_ENTRY_SYMBOL, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED,
-    STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_TIMEOUT,
+    ABI_VERSION, CAP_KERNEL_SERVICE, CAP_SYNC, HOST_API_VERSION, PLUGIN_DESCRIPTOR_SYMBOL,
+    PLUGIN_ENTRY_SYMBOL, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_NOT_FOUND,
+    STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_TIMEOUT,
 };
 use clevis_manifest::Layer;
 use clevis_rpc::{decode_response, encode_request, RpcError, RpcRequest, RpcResponse};
@@ -26,9 +26,9 @@ pub struct LibraryInfo {
     pub state_schema: u32,
     pub api_min: u32,
     pub api_max: u32,
-    /// Negotiated HostApi version for this plugin: `9` for legacy v9 ranges or
-    /// `11` for the merged v11 layout. v10-only descriptors are rejected
-    /// fail-closed by [`negotiate_host_api`] (incompatible dual v10 layout).
+    /// Negotiated HostApi version for this plugin. The host implements only
+    /// v11, so every accepted descriptor resolves to `11`; legacy v9/v10
+    /// ranges are rejected fail-closed by [`negotiate_host_api`].
     pub effective_api: u32,
     pub capabilities: u64,
     pub artifact_hash: String,
@@ -393,12 +393,10 @@ fn validate_library(
 ///   signature/kernel-interface review belongs to the host/trust layer and is
 ///   not performed here.
 /// - `kernel-internal`: system trust is mandatory.
-/// - `v-kernel`: no extra descriptor capability requirement; legacy v9
-///   plugins negotiate effective API 9.
+/// - `v-kernel`: no extra descriptor capability requirement.
 ///
-/// v10-only descriptors never reach this layer check: `validate_descriptor`
-/// rejects them during negotiation because the two v10 branch layouts are
-/// ABI-incompatible and the host only provides the merged v11 table.
+/// Every loaded descriptor already negotiated HostApi v11 in
+/// `validate_descriptor`; legacy v9/v10 ranges never reach this layer check.
 pub(crate) fn validate_layer_policy(
     layer: Layer,
     system_trust: bool,
@@ -461,7 +459,7 @@ fn validate_descriptor(
     let effective_api = negotiate_host_api(descriptor.api_min, descriptor.api_max)
         .ok_or_else(|| {
             CoreError::AbiMismatch(format!(
-                "incompatible HostApi range: host supports {HOST_API_MIN_SUPPORTED}..={HOST_API_VERSION}, plugin supports {}..={}",
+                "incompatible HostApi range: host supports only HostApi v{HOST_API_VERSION} (api_min=api_max={HOST_API_VERSION}), plugin supports {}..={}; rebuild with the v11 SDK",
                 descriptor.api_min, descriptor.api_max
             ))
         })?;
@@ -560,13 +558,30 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_negotiates_v9_and_v11_but_rejects_v10_and_v8_and_future() {
-        let legacy = validate_descriptor(&descriptor(1, 9, CAP_SYNC), "unused").unwrap();
-        assert_eq!(legacy.effective_api, 9);
+    fn descriptor_accepts_only_v11_and_rejects_legacy_and_future_ranges() {
+        // The current SDK descriptor and a forward v11 range are accepted.
+        let current =
+            validate_descriptor(&descriptor(11, 11, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
+                .unwrap();
+        assert_eq!(current.effective_api, 11);
 
-        // v10-only descriptors from either feature branch are fail-closed:
-        // the dual v10 tail layouts are incompatible and must be rebuilt v11.
-        for (api_min, api_max) in [(1, 10), (9, 10), (10, 10)] {
+        let forward = validate_descriptor(&descriptor(11, 12, CAP_SYNC), "unused").unwrap();
+        assert_eq!(forward.effective_api, 11);
+
+        // Every legacy / spanning-legacy range is rejected fail-closed with
+        // AbiMismatch: there is no v9/v10 fallback or effective downgrade.
+        for (api_min, api_max) in [
+            (1, 9),
+            (9, 9),
+            (1, 10),
+            (9, 10),
+            (10, 10),
+            (1, 11),
+            (9, 11),
+            (10, 11),
+            (1, 8),
+            (8, 8),
+        ] {
             let error = validate_descriptor(
                 &descriptor(api_min, api_max, CAP_SYNC | CAP_KERNEL_SERVICE),
                 "unused",
@@ -582,25 +597,11 @@ mod tests {
             );
         }
 
-        let current =
-            validate_descriptor(&descriptor(11, 11, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
-                .unwrap();
-        assert_eq!(current.effective_api, 11);
-
-        let wide = validate_descriptor(&descriptor(1, 11, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
-            .unwrap();
-        assert_eq!(wide.effective_api, 11);
-
-        let error = validate_descriptor(&descriptor(1, 8, CAP_SYNC), "unused").unwrap_err();
-        assert!(
-            matches!(error, CoreError::AbiMismatch(_)),
-            "unexpected error: {error}"
-        );
         // Entirely future descriptor (api_min above host) is rejected.
         let error = validate_descriptor(&descriptor(12, 12, CAP_SYNC), "unused").unwrap_err();
         assert!(matches!(error, CoreError::AbiMismatch(_)));
         // Malformed inverted range is rejected.
-        let error = validate_descriptor(&descriptor(10, 9, CAP_SYNC), "unused").unwrap_err();
+        let error = validate_descriptor(&descriptor(11, 10, CAP_SYNC), "unused").unwrap_err();
         assert!(matches!(error, CoreError::AbiMismatch(_)));
     }
 
@@ -615,16 +616,14 @@ mod tests {
         assert!(validate_layer_policy(Layer::KernelInternal, true, &kp).is_ok());
         assert!(validate_layer_policy(Layer::KernelInternal, false, &kp).is_err());
 
-        let old_v9 =
-            validate_descriptor(&descriptor(1, 9, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
-                .unwrap();
-        assert_eq!(old_v9.effective_api, 9);
-        let error = validate_layer_policy(Layer::KernelPublic, true, &old_v9).unwrap_err();
-        assert!(error.to_string().contains("HostApi"), "{error}");
-        assert!(validate_layer_policy(Layer::VKernel, false, &old_v9).is_ok());
+        // A legacy v9 descriptor never reaches the layer gate: negotiation
+        // rejects it with AbiMismatch before any layer policy is evaluated.
+        let error = validate_descriptor(&descriptor(1, 9, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
+            .unwrap_err();
+        assert!(matches!(error, CoreError::AbiMismatch(_)), "{error}");
+        assert!(error.to_string().contains("HostApi v11"), "{error}");
 
-        // A v10-only kernel-public descriptor is rejected during descriptor
-        // negotiation (fail-closed dual-layout v10), before the layer gate.
+        // A v10-only descriptor is likewise rejected during negotiation.
         let error =
             validate_descriptor(&descriptor(10, 10, CAP_SYNC | CAP_KERNEL_SERVICE), "unused")
                 .unwrap_err();

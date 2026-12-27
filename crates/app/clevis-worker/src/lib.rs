@@ -5,10 +5,10 @@
 //! that tunnels every host operation back through `WorkerHostCall` frames.
 
 use clevis_abi::{
-    HostApi, PluginApi, PluginDescriptor, PluginDescriptorFn, PluginEntryFn, ABI_VERSION, CAP_SYNC,
-    HOST_API_VERSION, PLUGIN_DESCRIPTOR_SYMBOL, PLUGIN_ENTRY_SYMBOL, STATUS_BUFFER_TOO_SMALL,
-    STATUS_CANCELLED, STATUS_ERROR, STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED, STATUS_OK,
-    STATUS_PERMISSION_DENIED, STATUS_TIMEOUT, STATUS_UNAVAILABLE,
+    negotiate_host_api, HostApi, PluginApi, PluginDescriptor, PluginDescriptorFn, PluginEntryFn,
+    ABI_VERSION, CAP_SYNC, HOST_API_VERSION, PLUGIN_DESCRIPTOR_SYMBOL, PLUGIN_ENTRY_SYMBOL,
+    STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_ERROR, STATUS_NOT_FOUND,
+    STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_TIMEOUT, STATUS_UNAVAILABLE,
 };
 use clevis_bridge_protocol::{
     read_frame, write_frame, BridgeHostCall, BridgeHostOp, BridgeHostResult, ClientMessage,
@@ -512,14 +512,11 @@ fn validate_descriptor(
             ),
         ));
     }
-    if descriptor.api_min > descriptor.api_max
-        || HOST_API_VERSION < descriptor.api_min
-        || HOST_API_VERSION > descriptor.api_max
-    {
+    if negotiate_host_api(descriptor.api_min, descriptor.api_max).is_none() {
         return Err(RpcError::new(
             "ABI_MISMATCH",
             format!(
-                "worker host API {HOST_API_VERSION} outside plugin range {}..={}",
+                "worker supports only HostApi v{HOST_API_VERSION} (api_min=api_max={HOST_API_VERSION}); plugin range {}..={} is unsupported, rebuild with the v11 SDK",
                 descriptor.api_min, descriptor.api_max
             ),
         ));

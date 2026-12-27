@@ -308,8 +308,8 @@ fn init_import_legacy_real_12_plugins_with_config_data_root_separation() {
                 assert_eq!(entry.capabilities, CAP_SYNC | (1 << 5));
             }
             Layer::KernelInternal | Layer::VKernel => {
-                assert_eq!(entry.api_min, 1);
-                assert_eq!(entry.api_max, 9);
+                assert_eq!(entry.api_min, 11);
+                assert_eq!(entry.api_max, 11);
                 assert_eq!(entry.capabilities, CAP_SYNC);
             }
         }
@@ -926,8 +926,8 @@ fn builtin_layers_requirements_and_resolve_verification() {
     assert_eq!(ki_outcome.revision, 2);
     assert_eq!(ki_outcome.entry.layer, Layer::KernelInternal);
     assert_eq!(ki_outcome.entry.trust_class, TrustClass::System);
-    assert_eq!(ki_outcome.entry.api_min, 1);
-    assert_eq!(ki_outcome.entry.api_max, 9);
+    assert_eq!(ki_outcome.entry.api_min, 11);
+    assert_eq!(ki_outcome.entry.api_max, 11);
     assert_eq!(ki_outcome.entry.capabilities, CAP_SYNC);
 
     // Invalid layer metadata fails closed.
@@ -941,6 +941,17 @@ fn builtin_layers_requirements_and_resolve_verification() {
     let error = repo
         .publish_package(&bad_api, PublishRequest::builtin_system())
         .unwrap_err();
+    assert!(error.to_string().contains("HostApi v11"), "{error}");
+    // The v11-only floor applies to every layer, including v-kernel: a
+    // spanning 9..=11 range with a legacy lower bound is rejected too.
+    let bad_api_vk = write_manifest_package(
+        &parent,
+        "bad-api-vk",
+        "plugin bad-api-vk 0.1.0\ndescription Bad v-kernel API\nlayer v-kernel\napi_min 9\napi_max 11\nartifact libbad_api_vk.so\nprovide /demo/badvk 1 {\n  description bad\n  rpc ping(bytes) -> bytes\n}\n",
+        "libbad_api_vk.so",
+        b"bad",
+    );
+    let error = repo.publish_external(&bad_api_vk, None).unwrap_err();
     assert!(error.to_string().contains("HostApi v11"), "{error}");
     let bad_caps = write_manifest_package(
         &parent,

@@ -2,13 +2,15 @@ use clevis_kernel_api::VKernelId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallOrigin {
-    /// HostApi v11 callback from a plugin instance (v9 state shim uses LegacyState).
+    /// HostApi v11 callback from a plugin instance (the v-kernel state/config
+    /// mapping shim reports [`CallOrigin::LegacyState`]).
     HostApi,
     /// In-process test/admin VKernelClient data convenience method.
     AdminClient,
     /// Kernel control socket admin data call.
     Control,
-    /// Legacy HostApi state/config shim inside a v-kernel runtime.
+    /// State/config mapping shim origin inside a v-kernel runtime; this tags the
+    /// logical state store and is unrelated to HostApi descriptor versions.
     LegacyState,
 }
 
