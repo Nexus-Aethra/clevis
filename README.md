@@ -465,6 +465,7 @@ Semantics:
 | `clevis autostart list|enable <id>|disable <id>` | Inspect or toggle persisted host-startup autostart registrations |
 | `clevis tui attach --socket PATH` | Open the actionable console |
 | `clevis-host serve --config clevis.conf` | Start host, token-protected Unix socket and audit-backed control plane |
+| Windows preview | See [doc/windows-support.md](doc/windows-support.md) for Phase 0 Windows compatibility scope, verification and remaining gaps |
 | `clevis-host bench` | Run synchronous/parallel/async/stream/event/shared-region checks |
 
 ### 08.2 TUI Preview

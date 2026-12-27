@@ -56,18 +56,39 @@ impl StoreError {
     }
 }
 
-/// Maps an I/O failure to a clear store error. ENOSPC/EDQUOT become
-/// `StorageFull` so callers can distinguish disk exhaustion from generic I/O
-/// failures without exposing host paths in plugin-facing messages.
+/// Maps an I/O failure to a clear store error. ENOSPC/EDQUOT (Unix) or the
+/// Windows disk-full codes become `StorageFull` so callers can distinguish
+/// disk exhaustion from generic I/O failures without exposing host paths in
+/// plugin-facing messages. The portable `ErrorKind::StorageFull` is checked
+/// first so the mapping also works on non-Unix targets.
 pub fn map_io(context: &str, error: std::io::Error) -> StoreError {
-    let raw = error.raw_os_error();
-    let full = raw == Some(libc::ENOSPC) || raw == Some(libc::EDQUOT);
     let detail = format!("{context}: {error}");
-    if full {
+    if is_storage_full(&error) {
         StoreError::StorageFull(detail)
     } else if error.kind() == std::io::ErrorKind::ReadOnlyFilesystem {
         StoreError::ReadOnly(detail)
     } else {
         StoreError::Io(detail)
+    }
+}
+
+fn is_storage_full(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    let raw = error.raw_os_error();
+    #[cfg(unix)]
+    {
+        matches!(raw, Some(libc::ENOSPC) | Some(libc::EDQUOT))
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_DISK_FULL (112) and ERROR_HANDLE_DISK_FULL (39).
+        matches!(raw, Some(112) | Some(39))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = raw;
+        false
     }
 }

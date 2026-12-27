@@ -10,6 +10,7 @@ members = [
   "crates/foundation/clevis-kernel-api",
   "crates/foundation/clevis-bridge-protocol",
   "crates/foundation/clevis-ui",
+  "crates/foundation/clevis-platform",
   "crates/runtime/clevis-build",
   "crates/runtime/clevis-package",
   "crates/runtime/clevis-core",

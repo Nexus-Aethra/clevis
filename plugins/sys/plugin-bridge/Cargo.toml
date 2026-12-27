@@ -6,9 +6,13 @@ edition = "2021"
 [lib]
 crate-type = ["cdylib"]
 
+# The Windows stub only needs the SDK export macro and the RPC error/request
+# types; the full Unix worker-group implementation lives in `unix.rs`.
 [dependencies]
 clevis-plugin-sdk = { path = "../../../crates/runtime/clevis-plugin-sdk" }
 clevis-rpc = { path = "../../../crates/foundation/clevis-rpc" }
+
+[target.'cfg(unix)'.dependencies]
 clevis-abi = { path = "../../../crates/foundation/clevis-abi" }
 clevis-bridge-protocol = { path = "../../../crates/foundation/clevis-bridge-protocol" }
 serde = { version = "1", features = ["derive"] }

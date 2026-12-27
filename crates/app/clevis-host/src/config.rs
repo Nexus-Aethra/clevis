@@ -136,6 +136,11 @@ impl HostConfig {
         let config_path = config_flag
             .or_else(|| env_config.map(PathBuf::from))
             .or_else(|| {
+                if let Some(default) = clevis_platform::paths::default_config_file() {
+                    if default.exists() {
+                        return Some(default);
+                    }
+                }
                 let default = PathBuf::from("clevis.conf");
                 if default.exists() {
                     Some(default)
@@ -145,7 +150,7 @@ impl HostConfig {
             });
 
         let mut file_values: HashMap<String, String> = HashMap::new();
-        let mut base_dir = PathBuf::from(".");
+        let mut base_dir = clevis_platform::paths::default_base_dir();
         if let Some(path) = &config_path {
             if !path.exists() {
                 if explicit_config {
@@ -155,6 +160,11 @@ impl HostConfig {
                 let (values, base) = load_file_values(path)?;
                 file_values = values;
                 base_dir = base;
+                if cfg!(windows) && !explicit_config {
+                    // The auto-discovered Windows config lives in %APPDATA%,
+                    // while mutable host state defaults to %LOCALAPPDATA%.
+                    base_dir = clevis_platform::paths::default_base_dir();
+                }
             }
         }
 
@@ -175,7 +185,7 @@ impl HostConfig {
         } else if let Some(value) = env::var("CLEVIS_DATA_DIR").ok().filter(|v| !v.is_empty()) {
             PathBuf::from(value)
         } else {
-            base_dir.join(".clevis-data")
+            clevis_platform::paths::default_data_dir(&base_dir)
         };
 
         let autostart_dir = if let Some(path) = autostart_dir_flag {
@@ -188,7 +198,7 @@ impl HostConfig {
         {
             PathBuf::from(value)
         } else {
-            data_dir.join("autostart")
+            clevis_platform::paths::default_autostart_dir(&data_dir)
         };
 
         let control_socket = if let Some(path) = control_socket_flag {
@@ -201,7 +211,7 @@ impl HostConfig {
         {
             PathBuf::from(value)
         } else {
-            base_dir.join(".clevis-control.sock")
+            clevis_platform::paths::default_control_socket(&base_dir)
         };
 
         let (bridge_socket, bridge_socket_override) = if let Some(path) = bridge_socket_flag {
@@ -350,15 +360,15 @@ impl HostConfig {
         };
         let data_dir = match values.get("data_dir") {
             Some(value) => resolve_config_value(value, &base_dir, "data_dir")?,
-            None => base_dir.join(".clevis-data"),
+            None => clevis_platform::paths::default_data_dir(&base_dir),
         };
         let autostart_dir = match values.get("autostart_dir") {
             Some(value) => resolve_config_value(value, &base_dir, "autostart_dir")?,
-            None => data_dir.join("autostart"),
+            None => clevis_platform::paths::default_autostart_dir(&data_dir),
         };
         let control_socket = match values.get("control_socket") {
             Some(value) => resolve_config_value(value, &base_dir, "control_socket")?,
-            None => base_dir.join(".clevis-control.sock"),
+            None => clevis_platform::paths::default_control_socket(&base_dir),
         };
         let bridge_socket = match &self.bridge_socket_override {
             Some(path) => path.clone(),
@@ -657,7 +667,9 @@ mod tests {
             config_path.to_string_lossy().into_owned(),
         ];
         let (config, _) = HostConfig::resolve(&config_args).unwrap();
-        assert_eq!(config.autostart_dir, dir.join("./data/autostart"));
+        let expected_default = clevis_platform::paths::user_autostart_dir()
+            .unwrap_or_else(|| dir.join("./data/autostart"));
+        assert_eq!(config.autostart_dir, expected_default);
 
         fs::write(
             &config_path,

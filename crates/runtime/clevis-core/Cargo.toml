@@ -12,8 +12,8 @@ clevis-store = { path = "../clevis-store" }
 clevis-repo = { path = "../../foundation/clevis-repo" }
 clevis-bridge-protocol = { path = "../../foundation/clevis-bridge-protocol" }
 clevis-trust = { path = "../../foundation/clevis-trust" }
+clevis-platform = { path = "../../foundation/clevis-platform" }
 libloading = "0.8"
-libc = "0.2"
 bincode = "1.3"
 arc-swap = "1"
 serde = { version = "1", features = ["derive"] }

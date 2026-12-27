@@ -1,3 +1,7 @@
+// The bridge transport is Unix-domain-socket only; the Windows build compiles
+// this integration target as an empty crate.
+#![cfg(unix)]
+
 use clevis_bridge_protocol::{
     read_frame, write_frame, BridgeClient, ClientMessage, ExecutionPolicy, ExecutionTarget,
     HostRequest, RemoteReady, ServerMessage, BRIDGE_PROTOCOL_VERSION,
@@ -11,6 +15,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+
+/// Process-local monotonic suffix so parallel tests in this binary never
+/// derive the same temp path even when `SystemTime` reports the same nanos.
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_temp_path(prefix: &str, extension: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{seq}-{nanos}.{extension}",
+        std::process::id()
+    ))
+}
 
 struct MockBridge {
     socket: PathBuf,
@@ -30,14 +50,7 @@ impl MockBridge {
     }
 
     fn start_with_policy(policy: ExecutionPolicy) -> Self {
-        let socket = std::env::temp_dir().join(format!(
-            "clevis-core-bridge-test-{}-{}.sock",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let socket = unique_temp_path("clevis-core-bridge-test", "sock");
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -194,14 +207,7 @@ fn remote_generation_handles_sync_async_and_stream_calls() {
     ));
     runtime.set_bridge_client(bridge.client());
 
-    let artifact = std::env::temp_dir().join(format!(
-        "clevis-core-remote-artifact-{}-{}.bin",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let artifact = unique_temp_path("clevis-core-remote-artifact", "bin");
     std::fs::write(&artifact, b"dummy remote plugin artifact").unwrap();
     let mut spec = PluginSpec::new("remote-probe", vec!["/demo/probe".into()]);
     spec.version = "0.1.0".into();
@@ -273,14 +279,7 @@ fn policy_conflict_is_fatal_and_never_falls_back_to_local() {
         Duration::from_millis(50),
     ));
     runtime.set_bridge_client(bridge.client());
-    let artifact = std::env::temp_dir().join(format!(
-        "clevis-core-conflict-artifact-{}-{}.bin",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let artifact = unique_temp_path("clevis-core-conflict-artifact", "bin");
     std::fs::write(&artifact, b"not a real library").unwrap();
     let mut spec = PluginSpec::new("conflict-probe", vec!["/demo/a".into(), "/demo/b".into()]);
     spec.version = "0.1.0".into();

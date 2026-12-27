@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -63,17 +64,18 @@ impl AuditLog {
                 }
             }
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|error| {
-                CoreError::kernel(
-                    "DATA_DIR_NOT_WRITABLE",
-                    format!("open audit {}: {error}", path.display()),
-                )
-            })?;
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        // Audit log is owner-only on Unix; Windows relies on the private data
+        // directory ACL installed by clevis-platform.
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = options.open(path).map_err(|error| {
+            CoreError::kernel(
+                "DATA_DIR_NOT_WRITABLE",
+                format!("open audit {}: {error}", path.display()),
+            )
+        })?;
         Ok(Self { file, next_seq })
     }
 

@@ -8,6 +8,7 @@ mod rpc_util;
 mod system;
 
 fn main() {
+    let _ = clevis_platform::console::enable_utf8_console();
     if let Err(err) = run() {
         eprintln!("error: {err}");
         std::process::exit(1);
@@ -35,7 +36,13 @@ fn run() -> Result<(), String> {
         "state-demo" => commands::state_demo(&args[1..]),
         "bench" => commands::bench(&args[1..]),
         "serve" => commands::serve(&args[1..]),
+        #[cfg(unix)]
         "headless" => commands::headless_serve(&args[1..]),
+        #[cfg(not(unix))]
+        "headless" => Err(
+            "the headless v-kernel control plane (Unix domain socket + worker bridge) is only supported on Unix-like systems"
+                .into(),
+        ),
         other => Err(format!("unknown command: {other}")),
     }
 }

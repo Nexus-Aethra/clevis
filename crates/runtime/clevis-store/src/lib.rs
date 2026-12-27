@@ -10,6 +10,7 @@
 //! all-or-nothing and torn tails recover by truncating to the last valid
 //! frame. Snapshot corruption and missing files fail closed.
 
+mod compat;
 mod error;
 mod manager;
 mod store;

@@ -837,7 +837,9 @@ impl Kernel {
         // NUL, so the path itself may be at most 107 bytes. Fail with a clear
         // BRIDGE_INIT error before creating the directory/binding instead of
         // surfacing an opaque bind(2) failure on long data dirs or v-kernel ids.
-        let socket_path_len = std::os::unix::ffi::OsStrExt::as_bytes(socket_path.as_os_str()).len();
+        // `as_encoded_bytes` is the cross-platform OS-string byte view (WTF-8
+        // on Windows); the limit only applies to the Unix socket path below.
+        let socket_path_len = socket_path.as_os_str().as_encoded_bytes().len();
         if socket_path_len >= 108 {
             return Err(CoreError::kernel(
                 "BRIDGE_INIT",

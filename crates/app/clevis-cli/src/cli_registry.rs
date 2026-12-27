@@ -36,7 +36,7 @@ pub(crate) fn launch(args: &[String]) -> Result<(), String> {
         .filter(|value| !value.starts_with("--"))
         .cloned()
         .ok_or("launch requires <registry-entry-id>")?;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     scan_socket(&args[1..], &mut socket)?;
     let response = control_raw(&socket, "launch", &json!({ "id": id }))?;
     println!("{response}");
@@ -58,7 +58,7 @@ pub(crate) fn autostart(args: &[String]) -> Result<(), String> {
         "disable" | "remove" => "disable",
         other => return Err(format!("unknown autostart action: {other}")),
     };
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut id: Option<String> = None;
     let mut source: Option<String> = None;
     let mut index = 1;
@@ -120,7 +120,7 @@ pub(crate) fn autostart(args: &[String]) -> Result<(), String> {
 }
 
 fn registry_list(args: &[String]) -> Result<(), String> {
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut owner = String::new();
     let mut kind = String::new();
     let mut prefix = String::new();
@@ -169,7 +169,7 @@ fn registry_show(args: &[String]) -> Result<(), String> {
         .filter(|value| !value.starts_with("--"))
         .cloned()
         .ok_or("registry show requires <entry-id>")?;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     scan_socket(&args[1..], &mut socket)?;
     let response: RegistryResolveResponse =
         call_registry(&socket, "resolve", &RegistryResolveRequest { id })?;
@@ -185,7 +185,7 @@ fn registry_show(args: &[String]) -> Result<(), String> {
 
 fn registry_register(args: &[String]) -> Result<(), String> {
     let mut file: Option<PathBuf> = None;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut caller = "cli".to_string();
     let mut icon: Option<Vec<u8>> = None;
     let mut payload_hex: Option<String> = None;
@@ -245,7 +245,7 @@ fn registry_package(args: &[String]) -> Result<(), String> {
         .filter(|value| !value.starts_with("--"))
         .cloned()
         .ok_or("registry package requires <entry-id>")?;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut out = PathBuf::from("dist");
     let mut formats = vec![PackageFormat::Portable];
     let mut clevis_binary = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -384,7 +384,7 @@ fn registry_desktop(args: &[String]) -> Result<(), String> {
         .filter(|value| !value.starts_with("--"))
         .cloned()
         .ok_or("registry desktop requires <entry-id>")?;
-    let mut socket = PathBuf::from(".clevis-control.sock");
+    let mut socket = default_control_socket();
     let mut prefix: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut index = 1;

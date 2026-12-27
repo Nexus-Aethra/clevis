@@ -18,7 +18,10 @@ struct RememberMessage {
 }
 
 pub fn state_demo(args: &[String]) -> Result<(), String> {
-    let mut a_v2 = PathBuf::from("target/release/libclevis_plugin_a_v2.so");
+    let mut a_v2 = clevis_core::plugin_library_path(
+        std::path::Path::new("target/release"),
+        "clevis_plugin_a_v2",
+    );
     let mut remaining = Vec::new();
     let mut index = 0;
     while index < args.len() {

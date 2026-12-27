@@ -1,10 +1,12 @@
+#[cfg(not(unix))]
+use crate::compat::OpenOptionsModeExt;
 use crate::error::{map_io, StoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -32,9 +34,19 @@ fn unique_nonce() -> String {
 }
 
 fn dir_sync(path: &Path) -> Result<(), StoreError> {
-    let dir = File::open(path).map_err(|error| map_io("open directory", error))?;
-    dir.sync_all()
-        .map_err(|error| map_io("sync directory", error))
+    // See manager::sync_dir: directory fsync is Unix-only; Windows rejects
+    // FlushFileBuffers on directory handles with ERROR_ACCESS_DENIED.
+    #[cfg(unix)]
+    {
+        let dir = File::open(path).map_err(|error| map_io("open directory", error))?;
+        dir.sync_all()
+            .map_err(|error| map_io("sync directory", error))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,9 +353,7 @@ fn acquire_lock(db_dir: &Path) -> Result<File, StoreError> {
         .mode(0o600)
         .open(&lock_path)
         .map_err(|error| map_io("open store lock", error))?;
-    let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if status != 0 {
-        let error = std::io::Error::last_os_error();
+    if let Err(error) = crate::compat::try_lock_exclusive(&file) {
         if error.kind() == std::io::ErrorKind::WouldBlock {
             return Err(StoreError::Locked("store is already open elsewhere".into()));
         }
@@ -1221,14 +1231,22 @@ mod tests {
         assert_eq!(reopened.get("t", &[3]).unwrap(), Some(vec![3u8; 16]));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn store_lock_rejects_second_opener_and_maps_disk_full() {
+    fn store_lock_rejects_second_opener() {
         let (dir, store) = open_temp("store-a");
         let db_dir = dir.path().join("stores/store-a/db");
         let error = acquire_lock(&db_dir).unwrap_err();
         assert!(matches!(error, StoreError::Locked(_)), "{error:?}");
         drop(store);
-        let full = map_io("write WAL", std::io::Error::from_raw_os_error(libc::ENOSPC));
+    }
+
+    #[test]
+    fn map_io_maps_storage_full_to_data_store_full() {
+        let full = map_io(
+            "write WAL",
+            std::io::Error::from(std::io::ErrorKind::StorageFull),
+        );
         assert!(matches!(full, StoreError::StorageFull(_)), "{full:?}");
         assert_eq!(full.public_code(), "DATA_STORE_FULL");
         assert!(full.public_message().contains("disk space"));

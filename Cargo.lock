@@ -5,13 +5,14 @@ version = 4
 [[package]]
 name = "NexusDB"
 version = "0.1.1"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "config",
  "libc",
  "network",
  "nexusdb-orm-derive",
  "nlog",
+ "ple",
  "pollster",
  "shard_manager",
  "storage",
@@ -852,6 +853,7 @@ version = "0.1.0"
 dependencies = [
  "clevis-core",
  "clevis-manifest",
+ "clevis-platform",
  "clevis-trust",
  "serde",
  "serde_json",
@@ -866,6 +868,7 @@ dependencies = [
  "clevis-codegen",
  "clevis-manifest",
  "clevis-package",
+ "clevis-platform",
  "clevis-registry",
  "clevis-repo",
  "clevis-rpc",
@@ -961,11 +964,11 @@ dependencies = [
  "clevis-bridge-protocol",
  "clevis-kernel-api",
  "clevis-manifest",
+ "clevis-platform",
  "clevis-repo",
  "clevis-rpc",
  "clevis-store",
  "clevis-trust",
- "libc",
  "libloading",
  "serde",
  "serde_json",
@@ -981,6 +984,7 @@ dependencies = [
  "clevis-kernel-api",
  "clevis-manifest",
  "clevis-package",
+ "clevis-platform",
  "clevis-registry",
  "clevis-repo",
  "clevis-rpc",
@@ -1012,12 +1016,23 @@ dependencies = [
 name = "clevis-package"
 version = "0.1.0"
 dependencies = [
+ "clevis-platform",
  "clevis-registry",
  "clevis-trust",
  "flate2",
  "rpm",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "clevis-platform"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "libc",
+ "libloading",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1151,6 +1166,7 @@ name = "clevis-trust"
 version = "0.1.0"
 dependencies = [
  "clevis-manifest",
+ "clevis-platform",
  "ed25519-dalek",
  "serde",
  "serde_json",
@@ -1192,6 +1208,7 @@ dependencies = [
 name = "clevis-ui-gpui"
 version = "0.1.0"
 dependencies = [
+ "clevis-platform",
  "clevis-rpc",
  "clevis-ui",
  "gpui",
@@ -1207,6 +1224,7 @@ dependencies = [
 name = "clevis-ui-renderer"
 version = "0.1.0"
 dependencies = [
+ "clevis-platform",
  "clevis-plugin-sdk",
  "clevis-rpc",
  "clevis-ui-gpui",
@@ -1268,7 +1286,7 @@ dependencies = [
 [[package]]
 name = "compute"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 
 [[package]]
 name = "concurrent-queue"
@@ -1282,7 +1300,7 @@ dependencies = [
 [[package]]
 name = "config"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "platform",
  "serde",
@@ -3830,7 +3848,7 @@ dependencies = [
 [[package]]
 name = "network"
 version = "0.1.1"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -3852,7 +3870,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 [[package]]
 name = "nexusdb-orm-derive"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3862,7 +3880,7 @@ dependencies = [
 [[package]]
 name = "nlog"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "crossbeam-queue",
  "libc",
@@ -4399,7 +4417,7 @@ dependencies = [
 [[package]]
 name = "page"
 version = "0.0.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -4591,7 +4609,17 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "platform"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
+
+[[package]]
+name = "ple"
+version = "0.1.0"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "png"
@@ -5256,7 +5284,7 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "io-uring",
  "libc",
@@ -5494,7 +5522,7 @@ dependencies = [
 [[package]]
 name = "shard_manager"
 version = "0.0.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "compute",
  "crossbeam-queue",
@@ -5727,7 +5755,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "storage"
 version = "0.0.0"
-source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=2263b60b7e88ca54aca3326b3e1bc404fff1e28e#2263b60b7e88ca54aca3326b3e1bc404fff1e28e"
+source = "git+https://github.com/Nexus-Aethra/NexusDB?rev=3138e8d020b108b77b85fde745e82fa55d8fffc0#3138e8d020b108b77b85fde745e82fa55d8fffc0"
 dependencies = [
  "io-uring",
  "libc",

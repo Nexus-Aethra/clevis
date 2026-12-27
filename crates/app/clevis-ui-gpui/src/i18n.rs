@@ -38,6 +38,11 @@ fn detect_language() -> Language {
             }
         }
     }
+    if let Some(locale) = clevis_platform::locale::system_locale() {
+        if locale.trim().to_ascii_lowercase().starts_with("zh") {
+            return Language::Zh;
+        }
+    }
     Language::En
 }
 

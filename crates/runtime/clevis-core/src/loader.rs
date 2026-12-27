@@ -5,9 +5,10 @@ use clevis_abi::{
     STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_TIMEOUT,
 };
 use clevis_manifest::Layer;
+use clevis_platform::fs::open_library;
 use clevis_rpc::{decode_response, encode_request, RpcError, RpcRequest, RpcResponse};
 use clevis_trust::{artifact_hash_hex, hex_encode};
-use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+use libloading::Library;
 use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
@@ -236,10 +237,11 @@ impl NativeLoader {
             LibraryCache::default_target(),
         );
         let (library_entry, (api, info)) = cache.get_or_open(key, path, |library| {
-            let entry: libloading::os::unix::Symbol<PluginEntryFn> =
+            let entry: libloading::Symbol<PluginEntryFn> =
                 unsafe { library.get(PLUGIN_ENTRY_SYMBOL) }
                     .map_err(|error| CoreError::Load(error.to_string()))?;
-            let api = unsafe { entry() };
+            let api = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { entry() }))
+                .map_err(|_| CoreError::Load("plugin entry panicked".into()))?;
             drop(entry);
             if api.abi_version != ABI_VERSION {
                 return Err(CoreError::AbiMismatch(format!(
@@ -296,13 +298,13 @@ pub fn inspect_library(
 ) -> Result<LibraryInfo, CoreError> {
     let artifact_hash =
         artifact_hash_hex(path).map_err(|error| CoreError::Load(error.to_string()))?;
-    let library = unsafe { Library::open(Some(path), RTLD_LOCAL | RTLD_NOW) }
-        .map_err(|error| CoreError::Load(error.to_string()))?;
+    let library =
+        unsafe { open_library(path) }.map_err(|error| CoreError::Load(error.to_string()))?;
     let result = (|| {
-        let entry: libloading::os::unix::Symbol<PluginEntryFn> =
-            unsafe { library.get(PLUGIN_ENTRY_SYMBOL) }
-                .map_err(|error| CoreError::Load(error.to_string()))?;
-        let api = unsafe { entry() };
+        let entry: libloading::Symbol<PluginEntryFn> = unsafe { library.get(PLUGIN_ENTRY_SYMBOL) }
+            .map_err(|error| CoreError::Load(error.to_string()))?;
+        let api = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { entry() }))
+            .map_err(|_| CoreError::Load("plugin entry panicked".into()))?;
         drop(entry);
         if api.abi_version != ABI_VERSION {
             return Err(CoreError::AbiMismatch(format!(
@@ -338,12 +340,14 @@ fn validate_library(
     spec: &PluginSpec,
     computed_artifact: &str,
 ) -> Result<LibraryInfo, CoreError> {
-    let descriptor_fn: libloading::os::unix::Symbol<PluginDescriptorFn> = unsafe {
+    let descriptor_fn: libloading::Symbol<'_, PluginDescriptorFn> = unsafe {
         library.get(PLUGIN_DESCRIPTOR_SYMBOL).map_err(|error| {
             CoreError::AbiMismatch(format!("missing plugin descriptor: {error}"))
         })?
     };
-    let descriptor_ptr = unsafe { descriptor_fn() };
+    let descriptor_ptr =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { descriptor_fn() }))
+            .map_err(|_| CoreError::AbiMismatch("plugin descriptor panicked".into()))?;
     drop(descriptor_fn);
     if descriptor_ptr.is_null() {
         return Err(CoreError::AbiMismatch(
@@ -529,7 +533,7 @@ fn core_error_from_rpc(error: RpcError) -> CoreError {
 }
 
 pub fn plugin_library_path(target_dir: &Path, name: &str) -> PathBuf {
-    target_dir.join(format!("lib{name}.so"))
+    target_dir.join(clevis_platform::fs::dynamic_library_filename(name))
 }
 
 #[cfg(test)]

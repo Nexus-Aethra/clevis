@@ -35,6 +35,7 @@
 //! writes revision 1; rollback always creates a new revision rather than
 //! rewriting history.
 
+mod compat;
 mod config;
 mod error;
 mod gc;
