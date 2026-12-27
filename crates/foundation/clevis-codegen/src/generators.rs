@@ -83,7 +83,7 @@ pub fn generate_sdk(
                 generate_rust_sdk(manifest, mode, &package),
             )],
             "c" => generate_c(&ir, mode, &package),
-            "cpp" => cpp::generate_cpp(&ir, mode, &package),
+            "cpp" => cpp::generate_cpp(&ir, mode, &package, transport),
             "typescript" => vec![(
                 format!("src/{package}.ts"),
                 generate_typescript(&ir, mode, &package),

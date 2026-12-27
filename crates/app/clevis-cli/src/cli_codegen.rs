@@ -355,6 +355,17 @@ provide /common/registry 2 {
         .unwrap();
         assert!(out.join("include/registry_like.hpp").is_file());
         assert!(out.join("src/registry_like.cpp").is_file());
+        // The canonical HostApi v11 runtime header and generated dlopen entry
+        // point are emitted for the C++ server/both surface.
+        let runtime_path = out.join("include/clevis_plugin.hpp");
+        let main_path = out.join("src/plugin_main.cpp");
+        assert!(runtime_path.is_file());
+        assert!(main_path.is_file());
+        let runtime = fs::read_to_string(&runtime_path).unwrap();
+        assert!(runtime.contains("static_assert(sizeof(HostApi) == 272"));
+        let plugin_main = fs::read_to_string(&main_path).unwrap();
+        assert!(plugin_main.contains("#include \"clevis_plugin.hpp\""));
+        assert!(plugin_main.contains("CLEVIS_PLUGIN_ENTRY(GeneratedPlugin"));
         let manifest = fs::read_to_string(out.join("sdk.json")).unwrap();
         assert!(manifest.contains("\"language\": \"cpp\""), "{manifest}");
         assert!(

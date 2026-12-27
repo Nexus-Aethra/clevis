@@ -895,6 +895,7 @@ name = "clevis-codegen"
 version = "0.1.0"
 dependencies = [
  "clevis-manifest",
+ "clevis-rpc",
  "clevis-trust",
  "serde",
  "serde_json",

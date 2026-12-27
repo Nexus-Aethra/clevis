@@ -211,6 +211,8 @@ Generated Rust code includes:
 - path, method and kind constants in `provides::<service>`;
 - `clevis sdk generate` additionally emits C, C++, TypeScript, Python and Go SDK files plus `sdk.json` with file hashes, interface hash and generator version.
 
+The C++ output ships a self-contained C++17 runtime (`include/clevis_plugin.hpp`, exact `ABI 6` / `HostApi v11` layouts and bincode helpers) and, for `server`/`both` in-process mode, a compilable `src/plugin_main.cpp` entry point exporting `clevis_plugin_entry` / `clevis_plugin_descriptor` via `CLEVIS_PLUGIN_ENTRY`. Build with `g++ -std=c++17 -fPIC -shared -Iinclude src/*.cpp -o libplugin.so`; see [`doc/cpp-plugin-sdk.md`](doc/cpp-plugin-sdk.md) for the file matrix, wire tags (`Option` is a u8 tag, `Result`/enum is u32), two-stage buffers and the `g++`/`dlopen` round-trip test.
+
 ### 04.3 Plugin-side Entry Point
 
 ~~~rust
