@@ -41,7 +41,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Kernel capability | Status | Notes |
 | --- | --- | --- |
 | NativeBackend | ✅ | `dlopen` + `RTLD_LOCAL / RTLD_NOW`; descriptor + ABI validation; multi-instance generation pool |
-| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v9 with `caller_id` identity, `caller_mount` effective mount and gateway callbacks `interfaces_list` / `gateway_invoke` / `gateway_audit` |
+| ABI v6 | ✅ | Static `PluginDescriptor` (id/version/interface hash/state schema/capabilities); `HostApi` v11 with `caller_id` identity, `caller_mount` effective mount and gateway callbacks `interfaces_list` / `gateway_invoke` / `gateway_audit` |
 | Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
 | Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
 | Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
@@ -51,7 +51,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags; optional `close` block receives a graceful shutdown signal with a bounded wait before retirement |
 | Shared services & storage abstraction | ✅ | Protected `/common/**` namespace and host-managed `plugins/common`; `/common/storage` maps request path to a collision-free DB namespace, hiding DB/tables from callers while storage uses bootstrap permission on `/system/nexusdb/record` |
 | Shared registry | ✅ | `/common/registry` enforces owner-namespace writes, resolves launch intents by stable id, persists via `/common/storage`, migrates v1 entries, and stores explicit localized text, PNG icons and desktop package metadata; registry v2 schema stays compatible while autostart registrations live in a separate versioned store |
-| Controlled gateway | ✅ | Trusted provider `/common/clevis-gateway` v1 exposes `discover/describe/invoke` (JSON↔bincode/schema); checks real-caller grants + manifest import + `/system/**` system boundary, executes targets as the real caller, audits `gateway.*` actions, HostApi v9 |
+| Controlled gateway | ✅ | Trusted provider `/common/clevis-gateway` v1 exposes `discover/describe/invoke` (JSON↔bincode/schema); checks real-caller grants + manifest import + `/system/**` system boundary, executes targets as the real caller, audits `gateway.*` actions, HostApi v11 |
 | Desktop entry packaging | ✅ | `clevis registry package` and host control `launch.package` build DEB, pure-Rust RPM, Windows NSIS and portable packages; portable/NSIS installers let users choose a folder and create localized desktop shortcuts; every package embeds `autostart.json` and registers/unregisters the entry on install/uninstall, while `clevis launch` resolves and invokes the registered target |
 | Launch Guides & startup autostart | ✅ | GPUI settings center adds a non-Core local `Launch Guides` (“启动引导”) category listing every `kind=launch` registry entry (all owners, enabled/disabled, localized title/description, target, package metadata, autostart state) with UI package generation (portable/DEB/RPM/Windows through host `launch.package`, format + output path or clear error) and autostart enable/disable; `host serve` runs one idempotent startup autostart cycle per process via the same controlled `cli` chain as `clevis launch`, skipping disabled entries and auditing/logging failures without blocking later entries; `clevis autostart list|enable|disable` exposes the persisted store |
 | Lifecycle interfaces | ✅ | Top-level `initial { ... }` exposes plugin-defined initialization at `/common/initial/<plugin_id>` for external calls; `close { ... }` exposes `/common/close/<plugin_id>` called gracefully before unload/reload/rollback retirement |
@@ -136,7 +136,7 @@ clevis-core
   ├─ RegistrySnapshot (ArcSwap)          lock-free hot path reads
   ├─ Lease.active_calls                  protects in-flight calls
   ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor validation + HostApi v9
+  └─ NativeLoader                        dlopen + descriptor validation + HostApi v11
         │
         ▼
 Plugin .so ── /demo/a · /demo/b · /common/storage · /common/clevis-gateway · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/nexusdb
@@ -257,9 +257,9 @@ export_plugin!(PluginA, "plugin-a", "0.1.0");
 | `event_publish / event_subscribe / event_poll / event_unsubscribe` | Host event bus with topic-pattern permissions |
 | `shm_create / shm_map / shm_unmap` | Host-owned mmap shared regions bound to generation lifetime |
 | `caller_id / caller_mount` | HostApi v7/v8 caller identity and effective mount path |
-| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v9 controlled-gateway callbacks: active interface catalog, real-caller-authorized unary forwarding and forced-actor audit |
+| `interfaces_list / gateway_invoke / gateway_audit` | HostApi v11 controlled-gateway callbacks (introduced on the v9 prefix): active interface catalog, real-caller-authorized unary forwarding and forced-actor audit |
 
-Protocol validation rejects requests whose version does not match `RPC_VERSION`; `RpcRequest`, control envelopes and descriptor fields carry explicit versions. `export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. HostApi v9 appends three gateway callbacks at the tail while `ABI_VERSION` stays 6; older plugins with `api_max = 8` are rejected by the loader and must be rebuilt with the new SDK (see `doc/clevis-gateway.md`). The current merged layout is HostApi **v11** (`ABI_VERSION` still 6, minimum supported 9): after the v9 prefix the tail is `vkernel_id`, `kernel_data_call`, `kernel_service_call` (multi-instance/v-kernel) then `bridge_call` (plugin-bridge/worker); the new SDK descriptor is `api_min=api_max=11`, while legacy `1..=9` plugins still negotiate effective 9 (see `doc/rpc-v1.md`).
+Protocol validation rejects requests whose version does not match `RPC_VERSION`; `RpcRequest`, control envelopes and descriptor fields carry explicit versions. `export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API range, id/version, interface hash, state schema and artifact digest before creating instances. The current and only supported HostApi standard is **v11** (`ABI_VERSION` stays 6, descriptor `api_min=api_max=11`): after the gateway callbacks the tail is `vkernel_id`, `kernel_data_call`, `kernel_service_call` (multi-instance/v-kernel) then `bridge_call` (plugin-bridge/worker). There is no v9/v10 compatibility or effective-version downgrade: every legacy range (`1..=9`, `9..=11`, `10..=11`, `10..=10`, …) is rejected with `AbiMismatch` by both the loader and clevis-worker; rebuild such plugins with the v11 SDK (see `doc/rpc-v1.md`).
 
 ---
 
@@ -599,7 +599,7 @@ clevis-host serve --config .clevis/clevis.conf
 - NexusDB system plugin + SQL v3 migrations (`trust_class`, `scope_policies`) / KV persistence / shard marker lock / audit / applied resources / snapshot history;
 - Signed artifacts (Ed25519 + SHA-256), permissive/strict trust policy, immutable installed package store, Cargo/npm/Git/Local BuildBackends;
 - SQL control plane with token-authenticated 0600 Unix socket, audit trail, snapshot list/show/diff/replay/restore, scope policy management, system admission, config hot reload and plugin config editing;
-- `/common/clevis-gateway` controlled gateway (discover/describe/invoke, real-caller grant/import/system boundary, real identity propagation, `gateway.*` audit, JSON↔bincode/schema) and HostApi v9;
+- `/common/clevis-gateway` controlled gateway (discover/describe/invoke, real-caller grant/import/system boundary, real identity propagation, `gateway.*` audit, JSON↔bincode/schema) and HostApi v11;
 - YAML apply with dry-run, prune, Delete, multi-namespace tracking and real mount/route enforcement;
 - Actionable TUI with command palette, confirmations, generation history/audit/config overlays;
 - Plugin state schema migration hook; capability token authority/policy for Native/Process/Wasm.

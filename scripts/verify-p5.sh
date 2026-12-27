@@ -59,7 +59,7 @@ install_plugin "common/storage-data" "plugins/common/storage-data/plugin.clevis"
 install_plugin "common/storage" "plugins/common/storage/plugin.clevis" "libclevis_common_storage.so"
 install_plugin "common/plugins-repo" "plugins/common/plugins-repo/plugin.clevis" "libclevis_common_plugins_repo.so"
 install_plugin "sys/cli-control" "plugins/sys/cli-control/plugin.clevis" "libclevis_cli_control.so"
-install_plugin "example/legacy-v9" "crates/runtime/clevis-plugin-legacy-v9-fixture/plugin.clevis" "libclevis_plugin_legacy_v9_fixture.so"
+install_plugin "example/vkernel-fixture" "crates/runtime/clevis-plugin-vkernel-fixture/plugin.clevis" "libclevis_plugin_vkernel_fixture.so"
 install_plugin "ui/ui-bridge" "plugins/ui/ui-bridge/plugin.clevis" "libclevis_ui_bridge.so"
 install_plugin "ui/ui-demo" "plugins/ui/ui-demo/plugin.clevis" "libclevis_ui_demo.so"
 install_plugin "ui/render/r-gpui" "plugins/ui/render/r-gpui/plugin.clevis" "libclevis_ui_renderer.so"
@@ -343,7 +343,7 @@ try:
     els, _ = elements("alpha")
     ids = [item["id"] for item in els]
     plugin_toggles = [item_id for item_id in ids if item_id.startswith("local:clevis.kernel.plugin.")]
-    assert "local:clevis.kernel.plugin.legacy-v9" in plugin_toggles, plugin_toggles
+    assert "local:clevis.kernel.plugin.vkernel-fixture" in plugin_toggles, plugin_toggles
     for forbidden in ("cli-control", "plugins-repo", "nexusdb", "storage-data"):
         assert not any(forbidden in item_id for item_id in plugin_toggles), (forbidden, plugin_toggles)
     assert "store_uid" not in json.dumps(els) and "/stores/" not in json.dumps(els)
@@ -351,16 +351,16 @@ try:
     # --- create beta from the Kernel page with a selected v-kernel plugin ---
     type_text("alpha", "local:clevis.kernel.create.id", "beta")
     type_text("alpha", "local:clevis.kernel.create.name", "Beta Work")
-    click("alpha", "local:clevis.kernel.plugin.legacy-v9")
+    click("alpha", "local:clevis.kernel.plugin.vkernel-fixture")
     wait_element(
         "alpha",
-        "local:clevis.kernel.plugin.legacy-v9",
+        "local:clevis.kernel.plugin.vkernel-fixture",
         predicate=lambda item: item["selected"] is True,
     )
     click("alpha", "local:clevis.kernel.create.submit")
     beta_info = wait_until("beta created", lambda: vk(["status", "beta"]))
     assert beta_info["display_name"] == "Beta Work", beta_info
-    assert beta_info["plugins"] == ["legacy-v9"], beta_info
+    assert beta_info["plugins"] == ["vkernel-fixture"], beta_info
     assert beta_info["enabled"] is True and beta_info["running"] is False, beta_info
     wait_element("alpha", "local:clevis.kernel.row.beta.start")
     wait_window_count(host_pid, 2)
@@ -461,7 +461,7 @@ try:
     persisted = vk(["list"])
     beta_row = next(item for item in persisted["vkernels"] if item["id"] == "beta")
     assert beta_row["display_name"] == "Beta Work", beta_row
-    assert beta_row["plugins"] == ["legacy-v9"], beta_row
+    assert beta_row["plugins"] == ["vkernel-fixture"], beta_row
     assert beta_row["enabled"] is True, beta_row
     assert persisted["current"] == "alpha", persisted
     vk(["start", "alpha"])

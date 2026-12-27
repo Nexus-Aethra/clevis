@@ -1,10 +1,10 @@
 [package]
-name = "clevis-plugin-legacy-v9-fixture"
+name = "clevis-plugin-vkernel-fixture"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "clevis_plugin_legacy_v9_fixture"
+name = "clevis_plugin_vkernel_fixture"
 crate-type = ["cdylib"]
 
 [dependencies]

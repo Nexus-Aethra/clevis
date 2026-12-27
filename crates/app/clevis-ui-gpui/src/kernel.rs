@@ -1069,7 +1069,7 @@ mod tests {
                     current: true,
                     kernel_base_revision: 1,
                     kernel_services: vec!["nexusdb".into()],
-                    plugins: vec!["storage".into(), "legacy-v9".into()],
+                    plugins: vec!["storage".into(), "vkernel-fixture".into()],
                     pins: Default::default(),
                     last_error: None,
                 },
@@ -1155,7 +1155,7 @@ mod tests {
                     available: true,
                 },
                 KernelPluginOption {
-                    id: "legacy-v9".into(),
+                    id: "vkernel-fixture".into(),
                     version: "0.1.0".into(),
                     description: "fixture".into(),
                     available: true,
@@ -1165,7 +1165,7 @@ mod tests {
         };
         state.plugins_error = None;
         let mut selected = BTreeSet::new();
-        selected.insert("legacy-v9".to_string());
+        selected.insert("vkernel-fixture".to_string());
         let view = view_with(&state, &selected, None, None);
         let surface = kernel_surface(&view);
         clevis_ui::validate_contribution(&surface.contribution).unwrap();
@@ -1176,7 +1176,7 @@ mod tests {
         assert!(serialized.contains("DATA_STORE_CORRUPT"));
         assert!(serialized.contains("clevis.kernel.row.alpha.start"));
         assert!(serialized.contains("clevis.kernel.row.beta.switch"));
-        assert!(serialized.contains("clevis.kernel.plugin.legacy-v9"));
+        assert!(serialized.contains("clevis.kernel.plugin.vkernel-fixture"));
         // Only the v-kernel layer catalog entries returned by kernel.plugins
         // are ever rendered as selectable buttons.
         let buttons: Vec<&UiNode> = nodes(&surface.contribution.root)

@@ -1054,14 +1054,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clevis-plugin-legacy-v9-fixture"
-version = "0.1.0"
-dependencies = [
- "clevis-plugin-sdk",
- "clevis-rpc",
-]
-
-[[package]]
 name = "clevis-plugin-p4-upgrade-fixture"
 version = "0.2.0"
 dependencies = [
@@ -1081,6 +1073,14 @@ dependencies = [
 
 [[package]]
 name = "clevis-plugin-storage-demo"
+version = "0.1.0"
+dependencies = [
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+]
+
+[[package]]
+name = "clevis-plugin-vkernel-fixture"
 version = "0.1.0"
 dependencies = [
  "clevis-plugin-sdk",

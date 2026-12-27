@@ -11,10 +11,10 @@
 //! [`HostContext::bridge_call`] to proxy HostApi operations for worker-hosted
 //! plugins.
 //!
-//! New plugins are built with `api_min = 11` (see [`SDK_API_MIN`]). The host
-//! still loads legacy v9 plugins as v-kernel plugins with effective HostApi 9;
-//! kernel-public plugins must be rebuilt against HostApi v11 with
-//! `CAP_KERNEL_SERVICE`.
+//! Every plugin is built against the single supported standard,
+//! `api_min = api_max = 11` (see [`SDK_API_MIN`]); the host rejects legacy
+//! v9/v10 descriptors with `AbiMismatch` and provides no compatibility
+//! fallback. Kernel-public plugins additionally require `CAP_KERNEL_SERVICE`.
 
 pub use clevis_abi;
 pub use clevis_kernel_api;
@@ -40,13 +40,10 @@ pub fn __clevis_encode_bincode<T: clevis_rpc::serde::Serialize>(value: &T) -> Ve
     bincode::serialize(value).unwrap_or_default()
 }
 
-/// Minimum HostApi version emitted by the current SDK descriptor macro.
-///
-/// New plugins require HostApi v11 (the merged v-kernel + plugin-bridge
-/// layout); hosts still negotiate legacy v9 plugins (`1..=9`) down to
-/// effective API 9 when loading v-kernel plugins. v10-only descriptors are
-/// rejected fail-closed because the two v10 branch layouts were incompatible
-/// (see `clevis_abi::negotiate_host_api`).
+/// Minimum (and only) HostApi version emitted by the current SDK descriptor
+/// macro. The descriptor advertises the exact `11..=11` range; the host
+/// implements only HostApi v11 and rejects every legacy v9/v10 range
+/// fail-closed (see `clevis_abi::negotiate_host_api`).
 pub const SDK_API_MIN: u32 = 11;
 
 pub trait Plugin {

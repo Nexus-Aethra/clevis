@@ -1,23 +1,23 @@
 use clevis_plugin_sdk::clevis_kernel_api::{
     DataErrorCode, KernelDataOp, KernelDataRequest, KernelDataResponse,
 };
-use clevis_plugin_sdk::{export_plugin_legacy_v9, HostContext, Plugin};
+use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 
-struct LegacyV9 {
+struct VkernelFixture {
     host: HostContext,
     next_request_id: u64,
 }
 
-impl LegacyV9 {
+impl VkernelFixture {
     fn data_call(&self, op: KernelDataOp) -> Result<KernelDataResponse, RpcError> {
         let request = KernelDataRequest::new(self.next_request_id, op);
         self.host.kernel_data_call(&request)
     }
 }
 
-impl Plugin for LegacyV9 {
-    const INTERFACE_HASH: u64 = 0x340351c87ecb5e5c;
+impl Plugin for VkernelFixture {
+    const INTERFACE_HASH: u64 = 0x86c82b8c253c01f8;
     const CAPABILITIES: u64 = clevis_plugin_sdk::clevis_abi::CAP_SYNC;
 
     fn new(host: HostContext, config: &[u8]) -> Result<Self, RpcError> {
@@ -33,7 +33,7 @@ impl Plugin for LegacyV9 {
     fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
         match request.method.as_str() {
             "ping" => Ok(format!(
-                "legacy-v9 pong: {}",
+                "vkernel-fixture pong: {}",
                 String::from_utf8_lossy(&request.payload)
             )
             .into_bytes()),
@@ -117,9 +117,9 @@ impl Plugin for LegacyV9 {
                     Err(RpcError::new(error.code.as_str(), error.message))
                 }
             }
-            _ => Err(RpcError::new("NOT_FOUND", "unknown legacy-v9 method")),
+            _ => Err(RpcError::new("NOT_FOUND", "unknown vkernel-fixture method")),
         }
     }
 }
 
-export_plugin_legacy_v9!(LegacyV9, "legacy-v9", "0.1.0");
+export_plugin!(VkernelFixture, "vkernel-fixture", "0.1.0");

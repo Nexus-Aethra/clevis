@@ -15,7 +15,7 @@ members = [
   "crates/runtime/clevis-core",
   "crates/runtime/clevis-store",
   "crates/runtime/clevis-plugin-sdk",
-  "crates/runtime/clevis-plugin-legacy-v9-fixture",
+  "crates/runtime/clevis-plugin-vkernel-fixture",
   "crates/runtime/clevis-plugin-p4-upgrade-fixture",
   "crates/app/clevis-host",
   "crates/app/clevis-cli",

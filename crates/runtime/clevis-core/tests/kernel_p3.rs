@@ -68,7 +68,7 @@ fn fixture_so() -> PathBuf {
                 .components()
                 .any(|component| component.as_os_str() == "release");
             let profile_dir = target_dir.join(if release { "release" } else { "debug" });
-            let candidate = profile_dir.join("libclevis_plugin_legacy_v9_fixture.so");
+            let candidate = profile_dir.join("libclevis_plugin_vkernel_fixture.so");
             if candidate.is_file() {
                 return candidate;
             }
@@ -78,14 +78,14 @@ fn fixture_so() -> PathBuf {
                 .current_dir(&workspace_root)
                 .arg("build")
                 .arg("-p")
-                .arg("clevis-plugin-legacy-v9-fixture")
+                .arg("clevis-plugin-vkernel-fixture")
                 .arg("--target-dir")
                 .arg(&target_dir);
             if release {
                 command.arg("--release");
             }
             let status = command.status().expect("build legacy v9 fixture");
-            assert!(status.success(), "building legacy v9 fixture failed");
+            assert!(status.success(), "building v-kernel fixture failed");
             assert!(
                 candidate.is_file(),
                 "fixture .so not found at {}",
@@ -98,14 +98,14 @@ fn fixture_so() -> PathBuf {
 
 fn fixture_plugin_dir(temp: &TempTree) -> PathBuf {
     let plugins = temp.0.join("plugin-source");
-    let dir = plugins.join("legacy-v9");
+    let dir = plugins.join("vkernel-fixture");
     fs::create_dir_all(&dir).unwrap();
     let manifest_source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../clevis-plugin-legacy-v9-fixture/plugin.clevis");
+        .join("../clevis-plugin-vkernel-fixture/plugin.clevis");
     fs::copy(&manifest_source, dir.join("plugin.clevis")).unwrap();
     fs::copy(
         fixture_so(),
-        dir.join("libclevis_plugin_legacy_v9_fixture.so"),
+        dir.join("libclevis_plugin_vkernel_fixture.so"),
     )
     .unwrap();
     plugins
@@ -589,7 +589,7 @@ fn forged_identity_strict_rejection_legacy_tolerance_and_audit() {
     let request = clevis_rpc::RpcRequest {
         version: clevis_rpc::RPC_VERSION,
         id: 1,
-        service: "/demo/legacy".into(),
+        service: "/demo/vkernel".into(),
         method: "ping".into(),
         payload: b"x".to_vec(),
     };
@@ -778,7 +778,7 @@ fn schema_validation_and_errors() {
 }
 
 #[test]
-fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
+fn vkernel_fixture_plugin_state_config_rpc_mount_and_permissions() {
     let temp = temp_tree("legacy-plugin");
     let config_root = temp.0.join("config-root");
     let data_dir = temp.0.join("user-data");
@@ -789,14 +789,14 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
         .create_vkernel(
             VKernelSpec::new("alpha")
                 .kernel_services(["nexusdb", "storage-data"])
-                .plugins(["legacy-v9"]),
+                .plugins(["vkernel-fixture"]),
         )
         .unwrap();
     let beta = h
         .create_vkernel(
             VKernelSpec::new("beta")
                 .kernel_services(["nexusdb", "storage-data"])
-                .plugins(["legacy-v9"]),
+                .plugins(["vkernel-fixture"]),
         )
         .unwrap();
     let ca = h.client(&alpha).unwrap();
@@ -808,8 +808,12 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
 
     let meta_before = h.meta_json_hashes(&alpha).unwrap();
     let meta_before_beta = h.meta_json_hashes(&beta).unwrap();
-    let config_value = br#"{"fixture":true}"#;
-    ca.config_set("legacy-v9", config_value).unwrap();
+    // Unique sentinel key: it must never be a substring of the plugin id,
+    // mount or staging path (the v-kernel fixture id is `vkernel-fixture`),
+    // otherwise the metadata leak check below would false-positive on the
+    // legitimate identity recorded in metadata.
+    let config_value = br#"{"cfg_sentinel":true}"#;
+    ca.config_set("vkernel-fixture", config_value).unwrap();
     assert_eq!(meta_before, h.meta_json_hashes(&alpha).unwrap());
     let store_uid = h
         .inspect_binding(&alpha, "kernel", "_config")
@@ -817,8 +821,8 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
         .store_uid;
     let store = read_store_file(&data_dir, &store_uid);
     assert!(store
-        .windows(br#""fixture":true"#.len())
-        .any(|w| w == br#""fixture":true"#));
+        .windows(br#""cfg_sentinel":true"#.len())
+        .any(|w| w == br#""cfg_sentinel":true"#));
 
     ca.start().unwrap();
     cb.start().unwrap();
@@ -826,52 +830,52 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
     assert!(ca.status().unwrap().running);
     assert!(cb.status().unwrap().running);
     assert_eq!(
-        ca.invoke("/demo/legacy", "ping", b"hi").unwrap(),
-        b"legacy-v9 pong: hi"
+        ca.invoke("/demo/vkernel", "ping", b"hi").unwrap(),
+        b"vkernel-fixture pong: hi"
     );
     assert_eq!(
-        cb.invoke("/demo/legacy", "ping", b"yo").unwrap(),
-        b"legacy-v9 pong: yo"
+        cb.invoke("/demo/vkernel", "ping", b"yo").unwrap(),
+        b"vkernel-fixture pong: yo"
     );
-    assert_eq!(ca.invoke("/demo/legacy", "whoami", b"").unwrap(), b"alpha");
-    assert_eq!(cb.invoke("/demo/legacy", "whoami", b"").unwrap(), b"beta");
+    assert_eq!(ca.invoke("/demo/vkernel", "whoami", b"").unwrap(), b"alpha");
+    assert_eq!(cb.invoke("/demo/vkernel", "whoami", b"").unwrap(), b"beta");
     assert_eq!(
-        ca.invoke("/demo/legacy", "boot_config", b"").unwrap(),
+        ca.invoke("/demo/vkernel", "boot_config", b"").unwrap(),
         config_value.to_vec()
     );
     assert_eq!(
-        cb.invoke("/demo/legacy", "boot_config", b"").unwrap(),
+        cb.invoke("/demo/vkernel", "boot_config", b"").unwrap(),
         b"{}"
     );
 
     assert_eq!(
-        ca.invoke("/demo/legacy", "remember", b"alpha-remember")
+        ca.invoke("/demo/vkernel", "remember", b"alpha-remember")
             .unwrap(),
         b"ok"
     );
     assert_eq!(
-        cb.invoke("/demo/legacy", "remember", b"beta-remember")
+        cb.invoke("/demo/vkernel", "remember", b"beta-remember")
             .unwrap(),
         b"ok"
     );
     assert_eq!(
-        ca.invoke("/demo/legacy", "recall", b"").unwrap(),
+        ca.invoke("/demo/vkernel", "recall", b"").unwrap(),
         b"alpha-remember"
     );
     assert_eq!(
-        cb.invoke("/demo/legacy", "recall", b"").unwrap(),
+        cb.invoke("/demo/vkernel", "recall", b"").unwrap(),
         b"beta-remember"
     );
     assert_eq!(meta_before, h.meta_json_hashes(&alpha).unwrap());
     assert_eq!(meta_before_beta, h.meta_json_hashes(&beta).unwrap());
 
     assert_eq!(
-        ca.invoke("/demo/legacy", "data_put", b"plugin-alpha-row")
+        ca.invoke("/demo/vkernel", "data_put", b"plugin-alpha-row")
             .unwrap(),
         b"ok"
     );
     assert_eq!(
-        cb.invoke("/demo/legacy", "data_put", b"plugin-beta-row")
+        cb.invoke("/demo/vkernel", "data_put", b"plugin-beta-row")
             .unwrap(),
         b"ok"
     );
@@ -886,32 +890,32 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
         Some(b"plugin-beta-row".to_vec())
     );
     assert_eq!(
-        ca.invoke("/demo/legacy", "data_get", b"").unwrap(),
+        ca.invoke("/demo/vkernel", "data_get", b"").unwrap(),
         b"plugin-alpha-row"
     );
     assert_eq!(
-        cb.invoke("/demo/legacy", "data_get", b"").unwrap(),
+        cb.invoke("/demo/vkernel", "data_get", b"").unwrap(),
         b"plugin-beta-row"
     );
 
     assert_eq!(
         ca.invoke(
-            "/demo/legacy",
+            "/demo/vkernel",
             "data_path_put",
-            b"/demo/legacy/inside|k|alpha-path-value"
+            b"/demo/vkernel/inside|k|alpha-path-value"
         )
         .unwrap(),
         b"ok"
     );
     let error = ca
-        .invoke("/demo/legacy", "data_path_put", b"/outside/path|k|v")
+        .invoke("/demo/vkernel", "data_path_put", b"/outside/path|k|v")
         .unwrap_err();
     assert_eq!(error.kernel_code(), Some("DATA_ACCESS_DENIED"));
     assert_eq!(
-        ca.data_path_get("/demo/legacy/inside", "k").unwrap(),
+        ca.data_path_get("/demo/vkernel/inside", "k").unwrap(),
         Some(b"alpha-path-value".to_vec())
     );
-    assert_eq!(cb.data_path_get("/demo/legacy/inside", "k").unwrap(), None);
+    assert_eq!(cb.data_path_get("/demo/vkernel/inside", "k").unwrap(), None);
     let meta_after_path = h.meta_json_hashes(&alpha).unwrap();
     assert_eq!(
         h.library_cache().open_count(),
@@ -921,48 +925,54 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
     assert_eq!(h.library_cache().live_entries(), 1);
 
     let error = ca
-        .invoke("/demo/legacy", "kernel_service_call", b"x")
+        .invoke("/demo/vkernel", "kernel_service_call", b"x")
         .unwrap_err();
     assert_eq!(error.kernel_code(), Some("UNAVAILABLE"));
 
-    assert_eq!(ca.invoke("/demo/legacy", "caller_id", b"").unwrap(), b"cli");
-    assert_eq!(ca.invoke("/demo/legacy", "caller_mount", b"").unwrap(), b"");
-    let error = cb
-        .invoke_as("other", "/demo/legacy", "ping", b"denied")
-        .unwrap_err();
-    assert!(
-        matches!(error, CoreError::PermissionDenied { .. }),
-        "{error:?}"
-    );
-    ca.grant("other", "/demo/legacy").unwrap();
     assert_eq!(
-        ca.invoke_as("other", "/demo/legacy", "ping", b"allowed")
-            .unwrap(),
-        b"legacy-v9 pong: allowed"
+        ca.invoke("/demo/vkernel", "caller_id", b"").unwrap(),
+        b"cli"
+    );
+    assert_eq!(
+        ca.invoke("/demo/vkernel", "caller_mount", b"").unwrap(),
+        b""
     );
     let error = cb
-        .invoke_as("other", "/demo/legacy", "ping", b"denied")
+        .invoke_as("other", "/demo/vkernel", "ping", b"denied")
         .unwrap_err();
     assert!(
         matches!(error, CoreError::PermissionDenied { .. }),
         "{error:?}"
     );
-    ca.revoke("other", "/demo/legacy").unwrap();
+    ca.grant("other", "/demo/vkernel").unwrap();
+    assert_eq!(
+        ca.invoke_as("other", "/demo/vkernel", "ping", b"allowed")
+            .unwrap(),
+        b"vkernel-fixture pong: allowed"
+    );
+    let error = cb
+        .invoke_as("other", "/demo/vkernel", "ping", b"denied")
+        .unwrap_err();
+    assert!(
+        matches!(error, CoreError::PermissionDenied { .. }),
+        "{error:?}"
+    );
+    ca.revoke("other", "/demo/vkernel").unwrap();
     let error = ca
-        .invoke_as("other", "/demo/legacy", "ping", b"denied")
+        .invoke_as("other", "/demo/vkernel", "ping", b"denied")
         .unwrap_err();
     assert!(
         matches!(error, CoreError::PermissionDenied { .. }),
         "{error:?}"
     );
-    ca.grant("legacy-v9", "/demo/legacy").unwrap();
+    ca.grant("vkernel-fixture", "/demo/vkernel").unwrap();
     assert_eq!(
-        ca.invoke_as("legacy-v9", "/demo/legacy", "caller_mount", b"")
+        ca.invoke_as("vkernel-fixture", "/demo/vkernel", "caller_mount", b"")
             .unwrap(),
-        b"/demo/legacy"
+        b"/demo/vkernel"
     );
     let error = cb
-        .invoke_as("legacy-v9", "/demo/legacy", "caller_mount", b"")
+        .invoke_as("vkernel-fixture", "/demo/vkernel", "caller_mount", b"")
         .unwrap_err();
     assert!(
         matches!(error, CoreError::PermissionDenied { .. }),
@@ -977,19 +987,20 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
     );
     assert_eq!(h.library_cache().live_entries(), 1);
     assert_eq!(
-        cb.invoke("/demo/legacy", "recall", b"").unwrap(),
+        cb.invoke("/demo/vkernel", "recall", b"").unwrap(),
         b"beta-remember"
     );
-    ca.config_set("legacy-v9", br#"{"fixture":false}"#).unwrap();
+    ca.config_set("vkernel-fixture", br#"{"cfg_sentinel":false}"#)
+        .unwrap();
     ca.start().unwrap();
     assert_eq!(h.library_cache().open_count(), 1);
     assert_eq!(h.library_cache().live_entries(), 1);
     assert_eq!(
-        ca.invoke("/demo/legacy", "boot_config", b"").unwrap(),
-        br#"{"fixture":false}"#.to_vec()
+        ca.invoke("/demo/vkernel", "boot_config", b"").unwrap(),
+        br#"{"cfg_sentinel":false}"#.to_vec()
     );
     assert_eq!(
-        ca.invoke("/demo/legacy", "recall", b"").unwrap(),
+        ca.invoke("/demo/vkernel", "recall", b"").unwrap(),
         b"alpha-remember"
     );
     assert_eq!(meta_after_path, h.meta_json_hashes(&alpha).unwrap());
@@ -1001,7 +1012,7 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
         "alpha-remember",
         "beta-remember",
         "alpha-path-value",
-        "fixture",
+        "cfg_sentinel",
         "plugin-alpha-row",
         "plugin-beta-row",
     ] {
@@ -1019,13 +1030,13 @@ fn legacy_v9_plugin_state_config_rpc_mount_and_permissions() {
     let audit = h.audit_entries().unwrap();
     assert!(audit.iter().any(|entry| entry.vkernel == "alpha"
         && entry.op == "state.set"
-        && entry.actor == "legacy-v9"));
+        && entry.actor == "vkernel-fixture"));
     assert!(audit
         .iter()
         .any(|entry| entry.vkernel == "alpha" && entry.op == "table.put" && entry.outcome == "ok"));
     assert!(audit.iter().any(|entry| entry.vkernel == "beta"
         && entry.op == "state.set"
-        && entry.actor == "legacy-v9"));
+        && entry.actor == "vkernel-fixture"));
     let _ = VKernelClient::clone(&ca);
     let _ = BTreeMap::<String, String>::new();
 }

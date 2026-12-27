@@ -72,7 +72,7 @@ const PLUGIN_BUILD_PACKAGES: &[&str] = &[
     "clevis-plugin-storage-demo",
     "clevis-plugin-a",
     "clevis-plugin-b",
-    "clevis-plugin-legacy-v9-fixture",
+    "clevis-plugin-vkernel-fixture",
     "clevis-cli-control",
     "clevis-common-plugins-repo",
     "clevis-plugin-p4-upgrade-fixture",
@@ -89,7 +89,7 @@ fn plugin_libs() -> PathBuf {
                 "libclevis_plugin_storage_demo.so",
                 "libclevis_plugin_a.so",
                 "libclevis_plugin_b.so",
-                "libclevis_plugin_legacy_v9_fixture.so",
+                "libclevis_plugin_vkernel_fixture.so",
                 "libclevis_cli_control.so",
                 "libclevis_common_plugins_repo.so",
                 "libclevis_plugin_p4_upgrade_fixture.so",
@@ -169,9 +169,9 @@ fn plugin_fixture(name: &str) -> (TempTree, PluginFixture) {
             "libclevis_plugin_b.so",
         ),
         (
-            "example/legacy-v9",
-            "crates/runtime/clevis-plugin-legacy-v9-fixture/plugin.clevis",
-            "libclevis_plugin_legacy_v9_fixture.so",
+            "example/vkernel-fixture",
+            "crates/runtime/clevis-plugin-vkernel-fixture/plugin.clevis",
+            "libclevis_plugin_vkernel_fixture.so",
         ),
     ];
     for (rel, manifest_rel, lib_name) in entries {
@@ -293,14 +293,14 @@ fn kernel_public_services_register_call_isolate_and_pin() {
         .create_vkernel(
             VKernelSpec::new("alpha")
                 .kernel_services(["nexusdb", "storage-data"])
-                .plugins(["storage", "storage-demo", "plugin-a", "legacy-v9"]),
+                .plugins(["storage", "storage-demo", "plugin-a", "vkernel-fixture"]),
         )
         .unwrap();
     let beta = h
         .create_vkernel(
             VKernelSpec::new("beta")
                 .kernel_services(["nexusdb", "storage-data"])
-                .plugins(["storage", "storage-demo", "plugin-a", "legacy-v9"]),
+                .plugins(["storage", "storage-demo", "plugin-a", "vkernel-fixture"]),
         )
         .unwrap();
     let ca = h.client(&alpha).unwrap();
@@ -498,9 +498,9 @@ fn kernel_public_services_register_call_isolate_and_pin() {
         error.kernel_code(),
         Some("KERNEL_SERVICE_METHOD_UNSUPPORTED")
     );
-    // legacy v9 plugin call routes to the real service now
+    // v-kernel fixture plugin call routes to the real service now
     let legacy = ca
-        .invoke("/demo/legacy", "kernel_service_call", b"hello")
+        .invoke("/demo/vkernel", "kernel_service_call", b"hello")
         .unwrap();
     assert!(String::from_utf8_lossy(&legacy).contains("\"service\":\"nexusdb\""));
     // service audit recorded caller + real vkernel
@@ -552,7 +552,7 @@ fn kernel_public_services_register_call_isolate_and_pin() {
     let info = reopened.vkernel_info(&alpha).unwrap();
     assert_eq!(
         info.plugins,
-        vec!["storage", "storage-demo", "plugin-a", "legacy-v9"]
+        vec!["storage", "storage-demo", "plugin-a", "vkernel-fixture"]
     );
     // The pinned nexusdb artifact remains the original in kernel.json
     let stored: Value =
@@ -893,11 +893,12 @@ fn dual_vkernel_disk_store_backup_restore_delete_and_data_gc() {
         .unwrap();
     cb.data_path_put("/demo/storage-demo", "path-key", b"beta-path")
         .unwrap();
-    ca.data_state_set("legacy-v9", b"s", b"alpha-state")
+    ca.data_state_set("vkernel-fixture", b"s", b"alpha-state")
         .unwrap();
-    cb.data_state_set("legacy-v9", b"s", b"beta-state").unwrap();
-    ca.config_set("legacy-v9", b"alpha-config").unwrap();
-    cb.config_set("legacy-v9", b"beta-config").unwrap();
+    cb.data_state_set("vkernel-fixture", b"s", b"beta-state")
+        .unwrap();
+    ca.config_set("vkernel-fixture", b"alpha-config").unwrap();
+    cb.config_set("vkernel-fixture", b"beta-config").unwrap();
     ca.data_call(KernelDataRequest::new(
         1,
         KernelDataOp::BlobPut {
@@ -981,11 +982,11 @@ fn dual_vkernel_disk_store_backup_restore_delete_and_data_gc() {
         Some(b"beta-row".to_vec())
     );
     assert_eq!(
-        ca.config_get("legacy-v9").unwrap(),
+        ca.config_get("vkernel-fixture").unwrap(),
         Some(b"alpha-config".to_vec())
     );
     assert_eq!(
-        ca.data_state_get("legacy-v9", b"s").unwrap(),
+        ca.data_state_get("vkernel-fixture", b"s").unwrap(),
         Some(b"alpha-state".to_vec())
     );
 
@@ -1000,8 +1001,9 @@ fn dual_vkernel_disk_store_backup_restore_delete_and_data_gc() {
     // mutate alpha after backup
     ca.data_table_put("default", "items", b"same-key", b"alpha-mutated")
         .unwrap();
-    ca.config_set("legacy-v9", b"alpha-config-mutated").unwrap();
-    ca.data_state_set("legacy-v9", b"s", b"alpha-state-mutated")
+    ca.config_set("vkernel-fixture", b"alpha-config-mutated")
+        .unwrap();
+    ca.data_state_set("vkernel-fixture", b"s", b"alpha-state-mutated")
         .unwrap();
     cb.data_table_put("default", "items", b"only-beta", b"beta-extra")
         .unwrap();
@@ -1033,11 +1035,11 @@ fn dual_vkernel_disk_store_backup_restore_delete_and_data_gc() {
         Some(b"alpha-row".to_vec())
     );
     assert_eq!(
-        ca.config_get("legacy-v9").unwrap(),
+        ca.config_get("vkernel-fixture").unwrap(),
         Some(b"alpha-config".to_vec())
     );
     assert_eq!(
-        ca.data_state_get("legacy-v9", b"s").unwrap(),
+        ca.data_state_get("vkernel-fixture", b"s").unwrap(),
         Some(b"alpha-state".to_vec())
     );
     let blob = ca

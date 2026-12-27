@@ -15,17 +15,15 @@ use std::path::Path;
 /// - layer classification and kernel requirements: `clevis-manifest`
 /// - optional bridge directives `api_min`, `api_max`, `capabilities`, `platform`
 ///
-/// Defaults keep current main plugins valid: layer v-kernel and
-/// kernel-internal use the legacy packaging baseline api 1..=9 / CAP_SYNC
-/// (v-kernel platform `any`, kernel-internal host platform); kernel-public
-/// defaults to api_min=api_max=11 / CAP_SYNC|CAP_KERNEL_SERVICE and host
-/// platform. The 1..=9 defaults are repository *packaging* fallbacks for
-/// manifests that omit explicit api directives; they do not force the binary
-/// ABI. The actually loaded HostApi range is the plugin descriptor emitted by
-/// the SDK (current SDK declares 11..=11), and the loader negotiates it:
-/// legacy 1..=9 descriptors still load as effective 9, while v10-only
-/// descriptors are rejected fail-closed. kernel-public additionally requires
-/// effective HostApi v11.
+/// All layers default to the single supported standard,
+/// `api_min=api_max=11` (HostApi v11): v-kernel and kernel-internal use
+/// CAP_SYNC (v-kernel platform `any`, kernel-internal host platform), while
+/// kernel-public additionally carries CAP_KERNEL_SERVICE and the host platform.
+/// Explicit `api_min`/`api_max` directives are validated by
+/// `validate_layer_rules`, which rejects any range that does not start at v11;
+/// there is no legacy `1..=9` packaging fallback. The actually loaded HostApi
+/// range is the plugin descriptor emitted by the SDK (always `11..=11`) and
+/// enforced by the loader/worker negotiation.
 #[derive(Debug, Clone)]
 pub struct RepoManifest {
     pub manifest: Manifest,
@@ -206,7 +204,7 @@ impl RepoManifest {
                 KERNEL_API_V11,
                 CAP_SYNC | CAP_KERNEL_SERVICE,
             ),
-            Layer::KernelInternal | Layer::VKernel => (1, 9, CAP_SYNC),
+            Layer::KernelInternal | Layer::VKernel => (KERNEL_API_V11, KERNEL_API_V11, CAP_SYNC),
         };
         let api_min = api_min.unwrap_or(default_min);
         let api_max = api_max.unwrap_or(default_max);
