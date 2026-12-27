@@ -1,0 +1,242 @@
+# `plugin.clevis` 与 `bundle.clevis` 声明语法参考
+
+> 基线：仓库 `e1819b9`；源码：`crates/foundation/clevis-manifest/src/{parse.rs,syntax.rs,validate.rs,bundle.rs,lib.rs,manifest.rs,path.rs}`。
+> 清单是**行式 DSL**（不是 YAML/TOML）。文件名固定 `plugin.clevis` / `bundle.clevis`。
+
+## 目录
+1. 词法与注释
+2. `plugin.clevis` 顶层语句总表
+3. 类型系统
+4. `struct` 与方法签名
+5. `import` / `provide` 规则与 interface hash
+6. `initial` / `close` 生命周期接口
+7. `state` / `priority` / `concurrency` / `backend` / `build` / `artifact` / `layer`
+8. `bundle.clevis`
+9. 完整合法示例
+10. 常见非法示例与报错
+
+## 1. 词法与注释
+
+- 每行一条顶层语句，或一个 block 头 `{ ... }`（`struct`/`import`/`provide`/`initial`/`close`/`plugins`）。
+- `#` 到行尾为注释（解析前直接剥离；**引号内的 `#` 也会被当注释**）。
+- 空行、行首/行尾空白忽略。
+- `description` 文本：裸文本、`"..."` 或 `'...'` 均可；成对引号必须包住 trim 后的整段；无转义解析（不要依赖 `\"`、`\n`）；内容不能为空、不能含控制字符。
+- `description` 允许出现在：顶层、`import { }`、`provide { }`（含 `initial`/`close` 块）；`struct` 块内**不允许**。
+- 除 `initial`/`close` 必须在 `plugin` 之后外，顶层语句顺序无硬性要求；但单值字段（`mount/state/priority/...`）不要重复写，重复多数会报 duplicate。
+
+## 2. `plugin.clevis` 顶层语句总表
+
+| 语句 | 语法 | 必填/默认 | 约束 |
+|---|---|---|---|
+| `plugin` | `plugin <id> <version>` | 必填 | id 非空，仅 ASCII 字母/数字/`.`/`_`/`-`；version 为非空字符串 |
+| `description` | `description <text>` | **必填** | 顶层插件描述，非空、无控制字符 |
+| `layer` | `layer <name>` | 可选，默认 `v-kernel` | `v-kernel` / `kernel-public` / `kernel-internal` |
+| `requires` | `requires kernel <service-id> <api-version>` | 可选 | 仅 `layer v-kernel` 允许；api-version 为 u32 ≥1；同一 service id 不可重复 |
+| `mount` | `mount <path>` | 普通插件必须有 | 规范化绝对路径；禁止 `/initial`、`/close` 子树 |
+| `state` | `state <u32>` | 可选，默认 `1` | 状态 schema 版本，必须 ≥1 |
+| `priority` | `priority <u32>` | 可选，默认 `0` | 同路径多 provider 时高者胜 |
+| `concurrency` | `concurrency <u32>` | 可选，默认 `1` | `1..=256` |
+| `backend` | `backend <name>` | 可选，默认 `native` | `native` / `process` / `wasm` |
+| `build` | `build <backend>` | 可选 | `cargo` / `npm` / `git` / `local`（构建元数据） |
+| `artifact` | `artifact <relative-path>` | 可选 | 相对路径，不得以 `/` 开头、不得含 `..` |
+| `struct` | `struct <Name> { name: Type ... }` | 可选，可多个 | 见 §4 |
+| `import` | `import <path> <u32-version> [optional] { ... }` | 可选，可多个 | 见 §5 |
+| `provide` | `provide <path> <u32-version> { ... }` | 可选，可多个 | 见 §5 |
+| `initial` | `initial { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/initial/<id>` |
+| `close` | `close { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/close/<id>` |
+
+说明：
+- 接口 version（`import`/`provide` 路径后的数字）是 **u32 且 ≥1**；插件 version（`plugin` 行）是字符串。
+- `mount` 命名空间规则（普通插件不能挂 `/system/**`、`/common/**`，业务 provide 必须在 mount 下）由运行时/apply 校验强制实施，manifest parser 只做基本检查（见 `mount-routing-permissions.md`）。
+- `backend process|wasm` 当前宿主只真正执行 `native`（其余为 Stage 3 能力占位）。
+
+## 3. 类型系统
+
+`TypeExpr::parse` 支持：
+
+| 类型 | 说明 |
+|---|---|
+| `bytes` | 二进制字节串 |
+| `string` | UTF-8 字符串 |
+| `bool` | 布尔 |
+| `i8` `i16` `i32` `i64` | 有符号整数 |
+| `u8` `u16` `u32` `u64` | 无符号整数 |
+| `f32` `f64` | 浮点 |
+| `<StructName>` | 必须在本清单中定义 |
+| `list<T>` | 列表，可嵌套（如 `list<string>`、`list<option<Demo>>`） |
+| `option<T>` | 可空值 |
+
+不存在：`stream<T>`（`stream` 是方法 kind 不是类型）、`unit`/`()`、`map<K,V>`、`tuple`、`enum`、`union`、`any`。`list`/`option` 是保留类型名，不能用作 struct 名。
+
+## 4. `struct` 与方法签名
+
+```clevis
+struct EchoRequest {
+  message: string
+  count: u32
+  tags: list<string>
+  maybe: option<EchoRequest>
+}
+```
+（循环引用会被拒绝，上例只是语法演示；实际不可自引用。）
+
+规则：
+- struct 名为 identifier（ASCII 字母/下划线开头，后接字母数字下划线）；不能是内置类型名或 `list`/`option`；全局唯一。
+- 字段语法 `name: Type`，行尾可选逗号；同一 struct 内字段名唯一。
+- 字段类型必须是合法 TypeExpr，引用的 struct 必须存在；struct 引用图禁止环。
+- struct 块内不允许 `description` 或其他语句。
+
+方法 kind 固定 5 种：`rpc`、`rpc_async`、`stream`、`subscribe`、`mmap`。
+
+| kind | 写法 | 说明 |
+|---|---|---|
+| `rpc` | `rpc name(InType) -> OutType` | 同步一元 |
+| `rpc_async` | `rpc_async name(InType) -> OutType` | 异步 task（签名形式同 `rpc`，不要写 `async rpc`） |
+| `stream` | `stream name(InType) -> OutType` 或 `-> stream OutType` | `stream ` 前缀会被剥掉，output 仍是 OutType；不要写裸 `-> stream` |
+| `subscribe` | `subscribe name(EventType)` | **没有 `->`**；parser 内部 input=`bytes`、output=EventType |
+| `mmap` | `mmap name(InType) -> OutType` | 普通 `input -> output` 形式，kind=`mmap` |
+
+- 方法名必须是 identifier，同一 `provide` 块内唯一（import 内也不可重复）。
+- 无返回值也要写具体输出类型（通常 `bytes`）。
+- `import` 块里的方法可以使用两种写法：
+  1. 完整签名（推荐，可生成类型化调用）：`rpc ping(EchoRequest) -> EchoResponse`；
+  2. **裸方法名**（仅 import 允许）：每行一个/空格分隔多个名字，每个等价生成 `rpc <name>(bytes) -> bytes`。`provide` **不允许**裸名。
+
+## 5. `import` / `provide` 规则与 interface hash
+
+```clevis
+import /demo/b 1 optional {
+  description Optional dependency on plugin-b
+  rpc ping(bytes) -> bytes
+}
+
+provide /demo/a 1 {
+  description Demo business service A exposed by plugin-a
+  rpc ping(bytes) -> bytes
+}
+```
+
+- `import <path> <u32-version> [optional] { ... }`：`optional` 在版本号之后、`{` 之前；同一 path 不能重复 import；`description` 必填且仅一次。
+- `provide <path> <u32-version> { ... }`：同一清单内 path 不可重复；`description` 必填；普通插件的 provide 路径必须位于 `mount` 下（`initial`/`close` 生成路径例外）。
+- **optional 语义**：非 optional import 找不到 provider 或版本不匹配时插件进入 `pending`，不被激活；optional 缺失只记录 `optional_missing`，不阻塞加载。依赖解析中，如果 import 是命名空间（如 `/ui`）且没有精确 path provider，会按前缀 union 匹配子树下的 providers。
+- **运行期 import 校验是路径级**：插件只能调用自己 provide 的服务，或位于某个 import 路径段边界子树内的服务；否则 `POLICY_DENIED`（第一层 grant 通过后才会走到这里）。不校验方法名或签名。
+- **interface hash**（FNV-1a 64，`Manifest::interface_hash()`）覆盖：plugin id；所有 struct（名、字段名、字段类型）；每个 provide（path、version、description、方法名/kind/input/output）；每个 import（path、version、optional、description、方法名/kind/input/output）。
+  **不覆盖**：插件 version、插件顶层 description、mount、state schema、priority、concurrency、backend/build/artifact、layer/requires。
+  loader 会把 descriptor 的 `interface_hash` 与清单计算值比对，不一致报 `ABI_MISMATCH`。
+
+## 6. `initial` / `close` 生命周期接口
+
+```clevis
+initial {
+  description Initialize plugin resources
+  rpc bootstrap(bytes) -> bytes
+}
+
+close {
+  description Release plugin resources
+  rpc close(bytes) -> bytes
+}
+```
+
+- 自动生成：`initial` → `/common/initial/<plugin_id>`（version 1）；`close` → `/common/close/<plugin_id>`（version 1）。**不要手写**对应 `provide /common/...`（会冲突/被校验拒绝）。
+- `initial`：至少一个方法；方法名不限定（示例常用 `bootstrap`）。它只是被外部/控制面调用的服务（`cli` bootstrap 有 `/common/initial` 授权），**加载时不会自动执行**。
+- `close`：必须**恰好一个**方法且精确为 `rpc close(bytes) -> bytes`，否则报 `close interface requires exactly rpc close(bytes) -> bytes`。
+- 运行时：reload/disable/unload/rollback 退役 generation 前，在活跃调用排空后宿主向 `/common/close/<plugin_id>::close` 发送关闭信号（payload 为 JSON `{plugin_id,reason,timeout_ms}`），受 `drain_timeout_ms` 限制，超时保留 `resident_retired`；`unload --force` 跳过。
+
+## 7. 各标量字段要点
+
+- `state N`：插件状态 schema 版本（≥1，默认 1）。清单不定义状态字段布局；用于 reload 时判断是否需要 `migrate_state` 迁移（schema 降级被拒）。
+- `priority`：多 provider 同服务路径时高值胜出；同 priority 冲突。不能用来绕过 mount 重叠冲突。
+- `concurrency`：generation 实例池大小 1..=256，同一 generation 内可并行处理多个调用。
+- `backend`：`native|process|wasm`；当前只有 native 可执行。
+- `build`/`artifact`：构建后端提示与产物相对路径元数据；发现阶段实际按"目录内恰好一个 `.so`"找库。
+- `layer`：默认 `v-kernel`；`kernel-public` 需 system trust + effective API 11 + `CAP_KERNEL_SERVICE`；`kernel-internal` 需 system trust。`requires kernel <service> <version>` 仅 `v-kernel` 层可写。
+
+## 8. `bundle.clevis`
+
+多插件仓库/插件包在根目录放 `bundle.clevis`，显式列出成员插件目录（只是索引，成员仍需各自 `plugin.clevis`）：
+
+```clevis
+# Multi-plugin repository bundle manifest
+bundle clevis-banana 0.1.0
+description Banana agent plugin bundle
+plugins {
+  plugins/agent/tools
+  plugins/agent/context
+}
+```
+
+- 语法：`bundle <id> <version>`（第一行）；可选 `description`；必填 `plugins { ... }`，每行一个**相对 bundle 根目录的目录路径**（无行内逗号，不是 YAML）。支持 `#` 注释、空行、引号描述。
+- 校验（`resolve_bundle`）：列出的目录存在且含 `plugin.clevis`；禁止绝对路径、`..`、反斜杠、空白、符号链接逃逸（canonicalize 后必须在 bundle 根内）；不能重复列出同一目录；跨插件重复 plugin id、重复 declared mount、重复 provide logical path（含生命周期路径）全部拒绝。错误带 `bundle.clevis` 路径与成员路径。
+- bundle **不检查**：mount 前缀重叠（运行时再拒）、mount override 后重复、priority 冲突、import 能否解析。
+- 发现规则：扫描时遇 `bundle.clevis` → 展开成员并按清单顺序加载，**停止向下递归**该目录；未列入 `plugins {}` 的目录不会被加载。含 `plugin.clevis` 的目录同样停止向下递归。点开头目录跳过。
+- `clevis rpc generate <bundle-dir>` / `check <bundle-dir>` 对 bundle 内每个插件依次生成/检查。
+
+## 9. 完整合法示例
+
+```clevis
+plugin demo 0.1.0
+description Demo plugin for skill examples
+mount /demo
+state 1
+priority 0
+concurrency 1
+backend native
+
+struct EchoRequest {
+  message: string
+  count: u32
+  tags: list<string>
+}
+
+struct EchoResponse {
+  message: string
+  doubled: u32
+}
+
+import /demo/upstream 1 optional {
+  description Optional upstream service
+  rpc ping(EchoRequest) -> EchoResponse
+  stream watch(bytes) -> bytes
+}
+
+provide /demo/echo 1 {
+  description Echo service
+  rpc ping(EchoRequest) -> EchoResponse
+  rpc_async slow(bytes) -> bytes
+  stream chunks(EchoRequest) -> bytes
+  subscribe events(EchoResponse)
+  mmap buffer(u64) -> bytes
+}
+
+initial {
+  description Initialize demo resources
+  rpc bootstrap(bytes) -> bytes
+}
+
+close {
+  description Release demo resources
+  rpc close(bytes) -> bytes
+}
+```
+
+真实参考：`plugins/example/plugin-a/plugin.clevis`、`plugin-b`、`storage-demo`（`/common/storage` import + `initial`/`close`）、`plugins/common/storage/plugin.clevis`、`plugins/sys/plugin-bridge/plugin.clevis`、`plugins/ui/ui-bridge/plugin.clevis`。
+
+## 10. 常见非法示例与报错
+
+| 错误写法 | 报错 / 原因 |
+|---|---|
+| 缺顶层 `description` | `plugin description is required` |
+| `provide` / `import` 块缺 `description` | 校验拒绝（描述必填） |
+| `close { description ... rpc shutdown(bytes) -> bytes }` | `close interface requires exactly rpc close(bytes) -> bytes` |
+| `rpc ping(bytes) -> stream bytes` | `stream` 是方法 kind 不是类型；应写 `stream ping(bytes) -> bytes` |
+| `-> unit` / `map<string, bytes>` / `tuple<...>` | 类型不存在 |
+| 普通插件 `mount /common/evil` 或 `provide /system/demo` | manifest 可能通过，运行时/apply 拒绝：outside mount / protected path |
+| 两个插件 `mount /demo` 与 `/demo/sub` | 运行时/apply：`mount ... overlaps ...` |
+| 两插件同路径同 priority | provider conflict；改 priority（但 mount 重叠仍需改 mount） |
+| 插件有 grant 但 manifest 无对应 `import` | 运行期 `POLICY_DENIED`（不是 `PERMISSION_DENIED`） |
+| bundle 里 `../outside`、重复目录/id/mount/provide | bundle 校验拒绝并指明文件与成员路径 |
+| 手写 `provide /common/initial/demo 1 {...}` | 与生成的生命周期路径冲突或校验失败；用 `initial { }` 块 |
+| 任意位置重复 `plugin` 声明 | `duplicate plugin declaration` |
+
+验证清单的最快离线方式：`clevis rpc generate <dir>`（或 `clevis idl export <dir>`）；报错与 host 加载一致且不需要启动宿主。

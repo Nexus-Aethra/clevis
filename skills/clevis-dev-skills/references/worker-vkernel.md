@@ -1,0 +1,90 @@
+# plugin-bridge worker 与 v-kernel / kernel-public 插件层
+
+> 基线：仓库 `e1819b9`。源码：`plugins/sys/plugin-bridge/src/lib.rs`、`crates/foundation/clevis-bridge-protocol/src/lib.rs`、`crates/app/clevis-worker/src/main.rs`、`crates/runtime/clevis-core/src/{bridge.rs,vkernel/*}`、`crates/runtime/clevis-worker-proxy/src/*`、`doc/clevis-bridge.md`、`scripts/verify-vkernel-bridge.sh`。
+
+## 1. 定位
+
+- `plugin-bridge` 是系统插件（mount `/system/plugin-bridge`，提供 `/system/plugin-bridge/control`；含 `ping/status/get_policy/set_policy/list_groups/restart_group/stop_group/shutdown`），每个宿主/v-kernel 各有一个实例。
+- 它按 **服务路径规则** 把插件 generation 派到 `clevis-worker` 进程组执行：`path_rules` 把某个服务路径前缀映射到 `group:<id>`，其余为 `local`（宿主进程内）。没有规则时所有插件行为与普通进程内插件一致。
+- 开发者代码（`Plugin` trait、`HostContext` API、清单）**无需修改**：同组插件共享同一 worker 进程；跨进程调用由 bridge 隧道转发回宿主做路由与授权。
+
+## 2. 控制面：`/system/plugin-bridge/control`
+
+方法均为 `rpc *(bytes) -> bytes`，请求/响应 UTF-8 JSON；只有 host/cli 内部身份有授权（`/system/**` 边界），普通插件即使被 grant 也无法调用。CLI 返回的外层信封 `payload` 是 JSON 字符串，需二次 `json.loads`。
+
+| 方法 | 请求 JSON | 响应 JSON |
+|---|---|---|
+| `ping` | `{}` | `{"ok":true,"protocol":1,"epoch":N}` |
+| `status` | `{}` | `{"protocol","epoch","policy":<policy_json>,"groups":[GroupInfo],"worker_path","socket_path","shutting_down"}` |
+| `get_policy` | `{}` | `{"epoch":N,"default_target":"local","path_rules":{"/demo/probe":"group:g1"}}` |
+| `set_policy` | `{"path":"/demo/probe","target":"group:g1"}`（增量加/改一条规则）或 `{"path_rules":{"/demo/probe":"group:g1",...},"default_target":"local"}`（**整组替换**全部规则） | 新的 policy JSON（epoch 自增） |
+| `list_groups` | `{}` | `{"groups":[GroupInfo]}` |
+| `restart_group` | `{"group_id":"g1"}`（别名 `group`） | `GroupInfo`；组不存在 `NOT_FOUND` |
+| `stop_group` | `{"group_id":"g1"}` | `GroupInfo` |
+| `shutdown` | `{}` | `{"ok":true}`（停止全部 worker 并退出 bridge；宿主关闭时也会自动调用） |
+
+`GroupInfo` 字段：`group_id`、`state`、`pid`、`worker_generation`、`restarts`、`plugins`、`requests`、`failures`、`last_error`、`started_at_ms`。
+
+### ExecutionPolicy 结构与语义
+
+```json
+{
+  "epoch": 3,
+  "default_target": "local",
+  "path_rules": {
+    "/demo/probe": "group:g1",
+    "/demo/b": "group:g1"
+  }
+}
+```
+
+- `default_target` 目前**只允许 `"local"`**（传 `group:*` 报 `BAD_REQUEST: default_target must be local`）。
+- 规则 key 是**服务路径**（规范化路径，不能是 `/` 根；不能成环/冲突），value 是 `"local"` 或 `"group:<id>"`；group id 1..=64 字符，仅 ASCII 字母数字与 `_ - .`。
+- 匹配：**最长段边界前缀胜出**（`/demo/a` 覆盖 `/demo/a/x`，不覆盖 `/demo/ab`）；同一插件所有服务路径必须解析到同一 target，否则策略冲突拒绝。
+- `set_policy` 增量形式在现有 policy 上 `with_rule(path,target)`；`path_rules` 形式替换整表（`default_target` 省略即 `local`）。
+- 应用后 plugin-bridge 对受影响插件 generation 的目标重新判定并下发 worker 加载/重启 worker 组（`clevis plugin reload` 也可触发）。
+- 官方验证脚本示例（vkernel alpha 内）：`vkernel call alpha /system/plugin-bridge/control set_policy --payload '{"path":"/demo/probe","target":"group:g1"}'` → `get_policy`/`status` 出现 `"/demo/probe":"group:g1"`，重启组后 probe 远程加载。
+
+## 3. worker 进程
+
+- 启动命令（源码）：`<bridge_worker> --socket <bridge_socket> --group <group_id> --token <随机 64 hex>`；stdio 为 null，stderr 不进宿主日志（排错看 worker 行为/GroupInfo.last_error）。
+- `bridge_socket`：host conf `bridge_socket`（默认 `<data_dir>/plugin-bridge.sock`）；v-kernel 为 `<data_dir or run_dir>/bridge-<vk-id>.sock`（run 目录 0700，socket 0600）。
+- `bridge_worker`：host conf `bridge_worker`，默认在 host 可执行文件同目录找 `clevis-worker`（找不到时报 spawn 错，GroupInfo.last_error 记录）。
+- worker 组首条请求到来时按需启动（lazy）；崩溃/失败后按 `restart_delay_ms`（配置）重启并累加 `restarts`/`failures`；`deactivate`/`shutdown` 时停止全部 worker。
+- 每个组一个独立 worker 进程；同组插件共享地址空间与事件循环。
+
+## 4. worker 内插件的能力边界（重要）
+
+经 `worker-proxy` 隧道可用的 HostContext 能力：
+- 可用：`invoke`（同步）、`reload`/`status`、`state_get/state_set/state_delete`、`event_*`、`invoke_async/task_*`、`invoke_stream/stream_*`、`caller_id/caller_mount`、`permissions`、`plugin_mounts`。
+- **不可用**：`shm_create/shm_map/shm_unmap`（`NOT_SUPPORTED`）；`interfaces_list`/`gateway_invoke`/`gateway_audit`（gateway 回调返回 `NOT_SUPPORTED`）；`kernel_data_call`/`kernel_service_call`（`NOT_SUPPORTED`）；`grant`/`revoke` 与 `bridge_call`（`PERMISSION_DENIED`）。
+- 因此：需要 SHM、gateway 回调、kernel data/service、`bridge_call` 的插件不要把其服务路径规则指向 `group:*`，保留 `local`。
+- 崩溃隔离：插件 panic/abort/segfault 只杀 worker 进程，宿主侧该组调用得到 `HOST_ERROR`/worker unavailable；bridge 重启组后恢复。宿主进程内（`local`）插件 panic 会被 SDK 捕获为 `PANIC` RPC 错误，但 abort/段错误会杀死宿主。
+- 探针示例：`plugins/example/plugin-bridge-probe` 提供 sync/async/stream/event/state/host_call/crash 方法，验证组内行为与崩溃恢复。
+- 延迟：跨进程每次调用/状态操作多一次 UDS + bincode 隧道往返；热路径高频小调用应留在 `local`。同组插件之间的调用是否直连以 `plugin-bridge` 实现为准（仍经 bridge 代理时同样计算一次组内转发）。
+
+## 5. v-kernel（headless）与 kernel-public 层
+
+- headless 宿主（`clevis-host serve --headless --config-root ... --plugin-dir ...`）把每个 v-kernel 实例化为独立 runtime：独立插件集、grants、data 目录、bridge socket 与 worker 组、kernel services。
+- 创建：`clevis vkernel create <id> --display-name ... --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,plugin-bridge-probe`。实例的 kernel services 与插件 pin 住 artifact/interface hash；`start` 后 `phase: running`；`stop` 停止插件并清理 bridge socket 与 worker。
+- **kernel-public 层插件**（清单 `layer kernel-public`）：
+  - 必须位于受管系统来源（`trust_class=system`，典型 `plugins/common/storage-data`）且声明 `CAP_KERNEL_SERVICE` 能力位；
+  - loader 要求 effective HostApi == 11 且 system trust，否则 `AbiMismatch`/权限拒绝；
+  - 作为 v-kernel 的 kernel service 由宿主在 `/system/...` 内核路径上承载，插件通过 `HostContext::kernel_service_call` / `kernel_data_call`（或 v-kernel 的 `vkernel data` 控制面）访问；`kernel_data_call` 请求不得携带物理 store/路径/SQL，身份来自宿主上下文。
+- 普通 `serve` 不创建 v-kernel 上下文：`vkernel_id()` 返回 `None`，`kernel_*` 返回 `NOT_SUPPORTED`。
+- vkernel CLI 完整子命令与实测示例见 `cli-workflows.md` §7；验证脚本 `scripts/verify-vkernel-bridge.sh` 覆盖 headless → create/start → `vkernel call` → `set_policy` 到 `group:g1` → probe 远程/崩溃/重启 → 作用域 worker 清理；`scripts/verify-storage.sh` 覆盖 `/common/storage` + `storage-demo` + `storage-data`。
+
+## 6. 何时使用 / 不使用 worker
+
+| 场景 | 建议 |
+|---|---|
+| 第三方/低信任插件、可能 panic 或内存泄漏 | 把其服务路径规则指到独立 `group:<id>`（故障隔离） |
+| 需要隔离依赖库版本或独立重启 | `group:<id>` |
+| 需要 `shm_*`、gateway 回调、kernel data/service、`bridge_call` | 保持 `local` |
+| 每 token 高频调用、延迟敏感（推理热路径） | 保持 `local`（避免每次调用隧道往返） |
+| 系统插件（`sys/**`、`common/**` 受管）、kernel-public | 不参与普通 worker 分组 |
+
+排错：
+- worker 组启动失败：检查 host conf `bridge_worker` 路径/可执行权限、`bridge_socket` 所在目录权限、`data_dir` 可写，并 `call /system/plugin-bridge/control status` 查看 `groups[].last_error`。
+- `vkernel stop` 后仍有 worker 残留：按 socket 前缀回收（`ps -eo pid=,args= | grep -F "clevis-worker --socket <bridge_socket>"` 且带 `--group <gid>` 精确过滤），不要全局 pkill。
+- 插件在 worker 内报 `NOT_SUPPORTED`：对照 §4，把对应服务路径规则移除（回 `local`）或改架构。
