@@ -1,6 +1,6 @@
 # Clevis RPC 与控制协议
 
-当前协议：ABI v6、`HOST_API_VERSION = 9`、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
+当前协议：ABI v6、`HOST_API_VERSION = 11`（最低兼容 `HOST_API_MIN_SUPPORTED = 9`，旧 `1..=9` 描述符协商为 effective 9）、`RPC_VERSION = 1`、`CONTROL_PROTOCOL_VERSION = 1`。宿主与插件之间只传递序列化字节和不透明句柄，不跨动态库边界传递 Rust 类型。
 
 ## 1. 插件自描述文件
 
@@ -79,7 +79,7 @@ clevis sdk check plugins/example/plugin-a --lang rust --mode both --out sdk/rust
 ```
 
 - Rust 绑定生成于插件 `src/generated/rpc/mod.rs`，包含 `INTERFACE_HASH`、`STATE_SCHEMA`、`PLUGIN_ID`、`PLUGIN_VERSION`、类型、常量、同步/异步/流式客户端。
-- `clevis-codegen` 提供稳定 IDL IR JSON 与 Rust / C / TypeScript / Python / Go 生成器，支持 `client / server / both / types / docs` 模式；输出含 `sdk.json` 文件 hash 与 interface hash。
+- `clevis-codegen` 提供稳定 IDL IR JSON 与 Rust / C / C++ / TypeScript / Python / Go 生成器，支持 `client / server / both / types / docs` 模式；输出含 `sdk.json` 文件 hash 与 interface hash。
 - `clevis sdk pack` 可打包 SDK 目录。
 
 ## 3. 请求与响应
@@ -132,6 +132,15 @@ state_schema_version: u32,
 
 `PluginApi` 提供 create/destroy/invoke/health/status/deactivate/stream/migrate_state；`HostApi` v9 提供宿主路由、async task、stream、reload/status、state、grant/revoke/permissions、plugin_mounts、事件总线、共享内存等回调。v7 新增 `caller_id`：返回当前同步/异步/流式调用的调用方身份（嵌套调用按栈恢复；插件构造期间回退为自身 ID），SDK 通过 `HostContext::caller_id()` 暴露。v8 新增 `caller_mount`：返回当前调用方作为挂载插件的生效 mount 路径，内部身份（`host`/`cli`/`cli-control`）返回 `NOT_FOUND`，SDK 通过 `HostContext::caller_mount() -> Result<Option<String>, RpcError>` 暴露；`/common/storage` 用 `caller_id + caller_mount` 校验请求 path 是否位于调用方 mount 内。v9 在 `HostApi` 末尾 append-only 追加 `interfaces_list`、`gateway_invoke`、`gateway_audit` 三个回调，只服务于宿主控制的受信任 provider `/common/clevis-gateway`（契约、权限与审计详见 `doc/clevis-gateway.md`）：`interfaces_list` 返回 bincode `Vec<InterfaceCatalogEntry>`；`gateway_invoke` 接收 bincode `GatewayInvokeRequest`、按真实调用方授权转发并返回 bincode `RpcResponse`；`gateway_audit` 接收 bincode `GatewayAuditRequest`，由宿主强制 actor 后写入审计。由于 `HostApi` 末尾追加了函数指针，`HOST_API_VERSION` 升为 9（`ABI_VERSION` 保持 6），旧 `api_max = 8` 的插件会被 loader 明确拒绝，需用新 SDK 重新编译。
 
+v10 曾由两条并行分支分别在 v9 前缀之后追加尾部回调，合并时两组字段同时保留并统一升到 **v11**（`ABI_VERSION` 仍为 6，append-only，字段顺序固定）：
+
+1. 多实例 / v-kernel 分支追加 `vkernel_id`（返回当前绑定逻辑 v-kernel id，内核作用域无活跃 v-kernel 时 `NOT_FOUND`）、`kernel_data_call`（bincode `KernelDataRequest`/`KernelDataResponse` 数据面）、`kernel_service_call`（调用 pinned kernel-public 服务方法）；
+2. plugin-bridge / worker 进程插件分支追加 `bridge_call`（仅宿主控制的 `/system/plugin-bridge` 系统插件可调用，代 worker 进程内插件回放 HostApi 操作，载荷为 `clevis-bridge-protocol` 的 `BridgeHostCall`）。
+
+因此 v11 的尾部顺序为 `vkernel_id` → `kernel_data_call` → `kernel_service_call` → `bridge_call`，`HostApi` 大小等于 `bridge_call` 偏移加一个函数指针大小。协商规则：v11 可接受区间为 `9..=11`，对 `api_max >= 11` 的范围 `effective = min(api_max, HOST_API_VERSION)`（即 11）；旧 SDK 的 `1..=9` 描述符仍协商为 effective 9 并可作为 v-kernel 插件加载，新 SDK 描述符为 `11..=11`。
+
+**v10 双布局 fail-closed**：v10 是两条分支互不兼容的中间布局——multi-instance 分支把 `vkernel_id` 放在 v9 前缀后的第一个 v10 槽位，plugin-bridge 分支把 `bridge_call` 放在同一槽位；`PluginDescriptor` 没有布局/版本区分字段，loader 对所有插件下发同一张合并后的 v11 函数表，v-kernel 层也不做 effective 门禁。若放行仅覆盖到 v10 的描述符（`api_max == 10`，含 `1..=10`、`9..=10`、`10..=10`），陈旧 v10 二进制会被静默加载，并把 `vkernel_id`/`bridge_call` 槽位误当对方函数指针调用，造成未定义行为。因此 `negotiate_host_api` 对任何 `api_max == 10` 的描述符一律返回 `None`，loader 以 `AbiMismatch`（“incompatible HostApi range: host supports 9..=11 ...”）拒绝；**请用合并后的 v11 SDK 重新编译所有 v10 时代插件**。`api_max >= 11` 的跨版本范围（如 `10..=11`）按 v11 协商，不受影响。`layer kernel-public` 插件在 loader 中还要求 effective API 等于当前 `HOST_API_VERSION`（v11）且带 `CAP_KERNEL_SERVICE`；`clevis-repo` 的 kernel-public 清单默认 `api_min=api_max=11`（v-kernel/kernel-internal 清单缺省的 `1..=9` 只是打包基线，实际以插件描述符为准）。clevis-worker 进程内的 `HostApi` 同样为 v11 布局，但三个 v-kernel 回调返回 `STATUS_NOT_SUPPORTED`，`bridge_call` 返回 `STATUS_PERMISSION_DENIED`；worker 自身的描述符校验要求宿主 v11 落在插件声明区间内，同样会拒绝 `api_max=10` 的插件。
+
 `clevis-rpc` 同步新增 `InterfaceCatalogEntry / InterfaceMethodSpec / InterfaceTypeDef / InterfaceTypeField`、`GatewayInvokeRequest`、`GatewayAuditRequest` 与 `GATEWAY_PLUGIN_ID / GATEWAY_SERVICE_PATH / GATEWAY_INTERFACE_VERSION` 常量，并提供 `interface_catalog(manifest, mount_override)` 按 `effective_services` 生成接口目录（含 logical/effective 路径、provider、描述、方法与类型定义）。`ReloadRequest` 末尾新增可选字段 `#[serde(default)] interfaces: Vec<InterfaceCatalogEntry>`：旧控制面 JSON 缺少该字段时缺省为空并沿用旧 generation 的接口目录；`PluginSpec` 同步增加 `interfaces`，reload/remount 时按 logical→effective 映射重新生成并更新接口目录。
 
 ## 5. 调用流程
@@ -171,3 +180,15 @@ state_schema_version: u32,
 - `invoke_stream` 建立流，`stream_next` 分块读取至结束，`stream_cancel` 释放租约。
 - 事件总线按 topic 模式（段匹配）授权：`event_publish / event_subscribe / event_poll / event_unsubscribe`，每订阅有界队列，at-most-once，peek 后 pop 避免 buffer 重试丢事件。
 - 共享 region 由宿主以匿名 `mmap(MAP_SHARED|MAP_ANONYMOUS)` 创建，`shm_create / shm_map / shm_unmap` 绑定 generation 生命周期；跨进程 fd passing 留待后续。
+
+## 8. v-kernel × plugin-bridge worker 进程插件共存
+
+同一个 `clevis-host serve --headless` 进程可以同时承载多个 v-kernel 与 worker-host 进程插件，隔离边界如下：
+
+- **私有 bridge 实例**：每个运行中的 v-kernel 在其 `data_dir/run/` 下拥有独立 Unix socket `bridge-<vk_id>.sock`（文件权限 `0600`，`run/` 目录 `0700`）、独立的 32 字节随机 token（`/dev/urandom` 经 hex 编码）与独立 worker 路径；不同 v-kernel 的 socket、token、worker 子进程与策略组互不共享。socket 路径长度在 bind 前按 `sun_path` 上限（路径 ≤107 字节）预检，超长返回 `BRIDGE_INIT`。
+- **worker 路径解析**：优先取环境变量 `CLEVIS_WORKER`（非空 trim 后覆盖），否则使用与当前 `clevis-host` 可执行文件同目录的 `clevis-worker`（要求是普通文件），再回退到 `PATH` 中的 `clevis-worker`。worker 由 plugin-bridge 以 `clevis-worker --socket <sock> --group <g> --token <token>` 直接拉起，PPID 为 `clevis-host`。
+- **自动预加载与显式去重**：v-kernel runtime 构建时，只要目录中存在系统插件 `plugin-bridge`（`/system/plugin-bridge`），就先于其它插件加载并安装该 runtime 私有的 `BridgeClient`，随后的 mounts/grants 循环自动授予其控制服务；目录中没有该构件时行为与纯 v-kernel 一致。若 `vk create --plugins ...,plugin-bridge` 显式列出它，bootstrap 优先复用该 v-kernel 已 pin 的构件，加载循环对 `plugin-bridge` 去重跳过，保证 `entries/loaded/mounts/grants` 与实际 `load_plugin` 都只有一份，不会触发 already loaded。
+- **策略与状态持久化**：bridge 的执行策略（`ExecutionPolicy`，含 `path -> group:gN` 规则）与 worker epoch 通过该 v-kernel 的 `KernelMappedStateStore` 落到内核数据面（`state\0plugin-bridge\0<policy/epoch>`），按 v-kernel id 与调用方插件身份隔离；`vk stop/start` 重建 runtime 后策略与 epoch 保留，而每个 v-kernel 仍是独立存储命名空间。
+- **路由与回退**：策略把某条服务路径（如 `/demo/probe`）指向 `group:gN` 后，该插件 generation 以 `Remote` 形态存在，调用经本 v-kernel 私有 socket 进入对应 `clevis-worker`，worker 内的 `HostApi` 回调再经同一 bridge 回放宿主能力（state/host_call/stream/event 等）；未配置策略时保持本地 `Local` 执行。其它 v-kernel 不继承该策略，也不会 spawn 对应 worker。
+- **生命周期清理**：`/system/plugin-bridge/control shutdown` 会关闭该 v-kernel 的全部 worker 并删除 socket；`vk stop` 在 runtime shutdown 前先 `BridgeClient::shutdown()` 并删除 socket；宿主退出时清理所有 bridge worker。worker 崩溃由 bridge 按 epoch 自动重启，旧 generation 的幂等响应缓存按 `generation_id` 精确淘汰，不清空其它远程代缓存。
+- **验证**：`scripts/verify-vkernel-bridge.sh` 在同一 host 内创建 alpha/beta 两个 v-kernel：alpha 经策略把 `/demo/probe` 路由到真实 `clevis-worker` 子进程并验证 ping/state/host_call/stream，beta 显式 `--plugins plugin-a,plugin-b,plugin-bridge` 仍保持本地、无 beta worker、对 `/demo/probe` 的调用被拒绝（宿主授权门先于路由，实测为 `PERMISSION_DENIED`；若授权放行则路由缺失会返回 `NOT_FOUND`，脚本对两者按同一路由关键字断言）；同时校验数据面隔离、控制面 stop/start、socket/目录权限、伪造 HostHello 被拒以及退出后无残留进程。

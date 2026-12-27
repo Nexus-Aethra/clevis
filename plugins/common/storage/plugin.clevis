@@ -1,6 +1,8 @@
 plugin storage 0.1.0
-description Shared path-mapped storage service that hides NexusDB record namespaces from calling plugins
+description Per-v-kernel /common/storage facade over kernel-mapped logical data
 mount /common/storage
+layer v-kernel
+requires kernel storage-data 1
 state 1
 concurrency 4
 

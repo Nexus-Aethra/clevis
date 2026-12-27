@@ -1,5 +1,6 @@
 plugin cli-control 0.1.0
 description Built-in system control-plane plugin for legacy CLI control endpoints
+layer kernel-internal
 mount /system/cli-control
 
 provide /system/cli/grant 1 {

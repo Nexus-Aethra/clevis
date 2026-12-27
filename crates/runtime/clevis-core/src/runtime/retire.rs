@@ -54,6 +54,7 @@ impl Runtime {
             priority: previous.priority,
             concurrency: 1,
             system: previous.system,
+            layer: previous.layer,
             backend: previous.backend.as_str().to_string(),
             reloadable,
             persist_config,

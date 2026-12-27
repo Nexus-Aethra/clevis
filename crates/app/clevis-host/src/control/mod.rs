@@ -23,7 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb"];
+const RESERVED_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb", "plugin-bridge"];
 
 pub(crate) use admit::*;
 pub(crate) use config::*;

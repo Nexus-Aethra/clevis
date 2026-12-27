@@ -156,6 +156,35 @@ impl TaskManager {
         self.notify.notify_all();
     }
 
+    /// Cancels every non-terminal task owned by a disconnected remote worker.
+    pub fn cancel_owner(&self, owner_id: &str) -> usize {
+        let mut cancelled = 0usize;
+        let mut notify = false;
+        {
+            let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            for record in table.records.values_mut() {
+                if record.caller_id != owner_id || record.state.is_terminal() {
+                    continue;
+                }
+                record.cancel.store(true, Ordering::Release);
+                if record.state == TaskState::Pending {
+                    record.state = TaskState::Cancelled;
+                    record.response = Some(error_response(
+                        record.id,
+                        "CANCELLED",
+                        "worker stopped before task started",
+                    ));
+                }
+                cancelled += 1;
+                notify = true;
+            }
+        }
+        if notify {
+            self.notify.notify_all();
+        }
+        cancelled
+    }
+
     pub fn state(&self, id: u64) -> Option<TaskState> {
         let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
         table.records.get(&id).map(|record| record.state)

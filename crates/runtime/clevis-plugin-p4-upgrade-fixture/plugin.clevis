@@ -1,0 +1,33 @@
+plugin plugin-a 0.2.0
+description P4 upgrade fixture providing a second pinned generation of plugin-a
+mount /demo/a
+state 1
+concurrency 4
+backend native
+build cargo
+artifact libclevis_plugin_p4_upgrade_fixture.so
+
+struct RememberRequest {
+  key: string
+  value: string
+}
+
+struct RememberResponse {
+  key: string
+  value: string
+}
+
+import /demo/b 1 {
+  description Ping dependency provided by plugin-b
+  ping
+}
+
+provide /demo/a 1 {
+  description Demo business service A exposed by plugin-a
+  rpc ping(bytes) -> bytes
+  rpc call_b(bytes) -> bytes
+  rpc slow_ping(bytes) -> bytes
+  rpc remember(RememberRequest) -> RememberResponse
+  rpc recall(RememberRequest) -> RememberResponse
+  stream chunks(bytes) -> stream bytes
+}

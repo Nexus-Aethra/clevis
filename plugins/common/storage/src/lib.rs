@@ -25,6 +25,22 @@ impl Plugin for StoragePlugin {
     }
 
     fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
+        if request.service == common_storage::PATH {
+            // P4: delegate to the kernel-public storage-data service. The
+            // kernel data broker validates the caller mount and maps
+            // (v-kernel, path) to the caller's own physical store table.
+            match self
+                .host
+                .kernel_service_call("storage-data", &request.method, &request.payload)
+            {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) if error.code == "NOT_SUPPORTED" => {
+                    // Legacy HostSystem mode (kernel data plane not attached):
+                    // fall through to the old record-backed implementation.
+                }
+                Err(error) => return Err(error),
+            }
+        }
         match (request.service.as_str(), request.method.as_str()) {
             (common_storage::PATH, common_storage::PUT) => {
                 let request: StoragePutRequest = decode_typed(&request.payload)?;

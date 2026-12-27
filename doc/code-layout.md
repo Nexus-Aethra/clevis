@@ -8,7 +8,7 @@ crates/
     clevis-abi/           # C ABI v6、PluginDescriptor、HostApi/PluginApi、错误码
     clevis-rpc/           # RPC 帧、控制信封、控制面请求/响应、快照与权限类型、InterfaceCatalogEntry/Gateway* 类型与 interface_catalog
     clevis-manifest/      # .clevis DSL（plugin.clevis / bundle.clevis）解析、结构校验、bundle 解析校验、effective 路由计算、interface hash
-    clevis-codegen/       # IDL IR JSON、Rust/C/TypeScript/Python/Go 生成器与 SDK 校验
+    clevis-codegen/       # IDL IR JSON、Rust/C/C++/TypeScript/Python/Go 生成器与 SDK 校验
     clevis-trust/         # SHA-256、Ed25519 密钥/签名、permissive/strict 信任策略
     clevis-ui/            # 声明式 UI 协议 v1：文档/节点类型（含 settings surface 可选 category、list_item.depth/icon、graph 依赖图、向后兼容的 text_input 单行文本输入与 find_text_input/validate_text_input_value、image/svg/overlay/scroll 节点与 chrome 字段）、校验、快照排序、桥 API 消息；tokens.rs（语义设计 token：间距 4/8/12/16/24/32、圆角 6/10/14/18、字阶 11/12/13/14/16/20、三级 elevation、动效时长与边框/焦点宽度）、成套组件节点（icon 内置矢量图标集、icon_button、avatar、section_header、list_row、toolbar、tabs、card、code_block、tool_call_card、empty_state、spinner、composer）；media.rs（严格 base64、PNG 签名/分块/CRC32/IHDR/IDAT/IEND 校验、SVG 安全筛查、仅内联 data URI 编解码）
   runtime/                # 运行时实现、插件 SDK 与构建后端

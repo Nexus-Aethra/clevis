@@ -1,0 +1,11 @@
+[package]
+name = "clevis-bridge-protocol"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clevis-abi = { path = "../clevis-abi" }
+clevis-rpc = { path = "../clevis-rpc" }
+clevis-manifest = { path = "../clevis-manifest" }
+serde = { version = "1", features = ["derive"] }
+bincode = "1.3"
