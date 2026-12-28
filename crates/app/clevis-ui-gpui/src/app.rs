@@ -100,6 +100,7 @@ pub struct ClevisUi {
     settings_close_task: Option<Task<()>>,
     kernel_ui: KernelUiState,
     kernel_selected_plugins: BTreeSet<String>,
+    kernel_view_instance: Option<String>,
     window_scope: Option<String>,
     window_title: String,
     multi_window: bool,
@@ -316,6 +317,7 @@ impl ClevisUi {
             settings_close_task: None,
             kernel_ui: KernelUiState::default(),
             kernel_selected_plugins: BTreeSet::new(),
+            kernel_view_instance: None,
             window_scope,
             window_title,
             multi_window,
@@ -609,6 +611,7 @@ impl ClevisUi {
             system_dark: self.system_dark,
             kernel_state: &self.kernel_ui,
             kernel_selected_plugins: &self.kernel_selected_plugins,
+            kernel_view_instance: self.kernel_view_instance.as_deref(),
             window_scope: self.window_scope.as_deref(),
         }
     }
@@ -969,6 +972,17 @@ impl ClevisUi {
                             .iter()
                             .any(|plugin| plugin.available && &plugin.id == plugin_id)
                     });
+                    if let Some(view_id) = &self.kernel_view_instance {
+                        let exists = self
+                            .kernel_ui
+                            .list
+                            .as_ref()
+                            .map(|list| list.vkernels.iter().any(|info| &info.id == view_id))
+                            .unwrap_or(false);
+                        if !exists {
+                            self.kernel_view_instance = None;
+                        }
+                    }
                 }
                 WorkerEvent::PackageResult {
                     id,
@@ -1488,6 +1502,19 @@ impl ClevisUi {
                     if !self.kernel_selected_plugins.remove(plugin_id) {
                         self.kernel_selected_plugins.insert(plugin_id.to_string());
                     }
+                }
+            }
+            "kernel.view_instance" => {
+                if let Some(id) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+                {
+                    self.kernel_view_instance = Some(id.clone());
+                    let _ = self.cmd_tx.send(WorkerCommand::SelectKernelView { id });
                 }
             }
             "kernel.create" => {

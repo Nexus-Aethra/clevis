@@ -437,6 +437,14 @@ pub fn handle_control(
             serde_json::to_vec(&info)
                 .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }
+        "vkernel.plugins" | "vkernel.plugin_tree" => {
+            let value = parse_value(payload)?;
+            let id_field = object_field_string(&value, &["id", "vkernel"])?;
+            let id = resolve_target(id_field.as_deref(), None, target_hint, kernel)?;
+            let tree = kernel.plugin_tree(&id)?;
+            serde_json::to_vec(&tree)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
         "vkernel.start" => {
             let value = parse_value(payload)?;
             let id_field = object_field_string(&value, &["id", "vkernel"])?;

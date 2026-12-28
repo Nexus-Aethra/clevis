@@ -8,9 +8,11 @@
 //! rolls back the record if the new runtime fails to start.
 
 use clevis_kernel_api::VKernelId;
-use clevis_manifest::{Layer, Manifest};
+use clevis_manifest::{normalize_path, Layer, Manifest};
 use clevis_repo::{Repo, RepoError};
-use clevis_rpc::VKernelInfo;
+use clevis_rpc::{
+    VKernelInfo, VKernelPluginNode, VKernelPluginTreeResponse, KERNEL_CONTROL_FORMAT_VERSION,
+};
 
 use super::catalog::CatalogEntry;
 use super::meta::{write_json_file, VKernelRecord, VKERNEL_RECORD_FORMAT_VERSION};
@@ -276,5 +278,89 @@ impl Kernel {
             }
         }
         Ok(())
+    }
+
+    /// Returns the plugin tree of one v-kernel instance for the kernel control
+    /// plane / UI. Running instances report the plugins actually loaded by
+    /// their runtime (including kernel-bootstrapped plugins such as
+    /// plugin-bridge); stopped instances report the selected record plugins and
+    /// their pinned identities with mounts resolved from the kernel catalog
+    /// where available.
+    pub fn plugin_tree(&self, vk_id: &VKernelId) -> Result<VKernelPluginTreeResponse, CoreError> {
+        let info = self.vkernel_info(vk_id)?;
+        let record = self.core.vk_record(vk_id).ok_or_else(|| {
+            CoreError::kernel(
+                "VKERNEL_NOT_FOUND",
+                format!("v-kernel {vk_id} does not exist"),
+            )
+        })?;
+        let runtime = self.runtime_for(vk_id);
+        let mut plugins = Vec::new();
+        if let Some(runtime) = runtime {
+            for plugin_id in &runtime.plugins {
+                let (layer, trust_class, pinned) = match record.pins.get(plugin_id) {
+                    Some(pin) => (pin.layer.clone(), pin.trust_class.clone(), true),
+                    None => {
+                        let entry = self.core.catalog_entry(plugin_id);
+                        let layer = entry
+                            .as_ref()
+                            .map(|entry| entry.layer.as_str().to_string())
+                            .unwrap_or_else(|| Layer::VKernel.as_str().to_string());
+                        let trust_class = entry
+                            .as_ref()
+                            .map(|entry| entry.trust_class.clone())
+                            .unwrap_or_else(|| "system".to_string());
+                        (layer, trust_class, false)
+                    }
+                };
+                plugins.push(VKernelPluginNode {
+                    id: plugin_id.clone(),
+                    mount: runtime.mounts.get(plugin_id).cloned().unwrap_or_default(),
+                    layer,
+                    trust_class,
+                    state: "loaded".into(),
+                    pinned,
+                });
+            }
+        } else {
+            for plugin_id in &record.plugins {
+                let (layer, trust_class, pinned) = match record.pins.get(plugin_id) {
+                    Some(pin) => (pin.layer.clone(), pin.trust_class.clone(), true),
+                    None => (
+                        Layer::VKernel.as_str().to_string(),
+                        "ordinary".to_string(),
+                        false,
+                    ),
+                };
+                let mount = self
+                    .core
+                    .catalog_entry(plugin_id)
+                    .and_then(|entry| entry.manifest.plugin.mount.clone())
+                    .and_then(|mount| normalize_path(&mount))
+                    .unwrap_or_default();
+                plugins.push(VKernelPluginNode {
+                    id: plugin_id.clone(),
+                    mount,
+                    layer,
+                    trust_class,
+                    state: "selected".into(),
+                    pinned,
+                });
+            }
+        }
+        plugins.sort_by(|left, right| {
+            left.mount
+                .cmp(&right.mount)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(VKernelPluginTreeResponse {
+            format_version: KERNEL_CONTROL_FORMAT_VERSION,
+            id: info.id,
+            display_name: info.display_name,
+            enabled: info.enabled,
+            running: info.running,
+            phase: info.phase,
+            plugins,
+        })
     }
 }

@@ -160,8 +160,24 @@ fn kernel_global_repo_load_and_instance_install_flow() {
         pin["artifact_sha256"]
     );
 
+    // The kernel-global plugin tree resolves mounts for the selected instance
+    // and reports the stopped record selection.
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"vkernel": "alpha"})).unwrap();
+    assert_eq!(tree["id"], "alpha", "{tree}");
+    assert_eq!(tree["running"], false, "{tree}");
+    assert_eq!(tree["phase"], "stopped", "{tree}");
+    let tree_plugins = tree["plugins"].as_array().unwrap();
+    assert_eq!(tree_plugins.len(), 1, "{tree}");
+    assert_eq!(tree_plugins[0]["id"], "demo-vk");
+    assert_eq!(tree_plugins[0]["mount"], "/demo/demo-vk");
+    assert_eq!(tree_plugins[0]["layer"], "v-kernel");
+    assert_eq!(tree_plugins[0]["state"], "selected");
+    assert_eq!(tree_plugins[0]["pinned"], true);
+
     // Switching current lets target-less instance operations resolve it.
     call_raw(&kernel, "vkernel.switch", &json!({"id": "alpha"})).unwrap();
+    let via_current_tree = call_raw(&kernel, "vkernel.plugins", &json!({})).unwrap();
+    assert_eq!(via_current_tree["id"], "alpha", "{via_current_tree}");
     let via_current =
         call_raw(&kernel, "vkernel.install", &json!({"plugin_id": "demo-vk"})).unwrap();
     assert_eq!(via_current["ok"], true, "{via_current}");
@@ -232,4 +248,9 @@ fn running_instance_install_failure_rolls_back_runtime_and_record() {
     let record: Value =
         serde_json::from_slice(&fs::read(kernel.profile().vkernel_file("live")).unwrap()).unwrap();
     assert_eq!(record["plugins"], json!([]));
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
+    assert_eq!(tree["id"], "live", "{tree}");
+    assert_eq!(tree["running"], true, "{tree}");
+    assert_eq!(tree["phase"], "running", "{tree}");
+    assert_eq!(tree["plugins"], json!([]), "{tree}");
 }

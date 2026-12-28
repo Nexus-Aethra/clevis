@@ -21,6 +21,10 @@ pub enum WorkerCommand {
         method: String,
         payload: Value,
     },
+    /// Changes which v-kernel instance's plugin tree the Core page inspects.
+    SelectKernelView {
+        id: String,
+    },
     PackageLaunch {
         id: String,
         format: String,
@@ -428,6 +432,7 @@ fn run_worker(
     let mut next_kernel_poll = Instant::now();
     let mut last_kernel = KernelUiState::default();
     let mut kernel_sent = false;
+    let mut kernel_view_instance: Option<String> = None;
     let mut surface_seqs = SurfaceSeqTracker::default();
 
     loop {
@@ -438,6 +443,10 @@ fn run_worker(
             match command {
                 WorkerCommand::RefreshAdmin => {
                     next_admin_poll = Instant::now();
+                    next_kernel_poll = Instant::now();
+                }
+                WorkerCommand::SelectKernelView { id } => {
+                    kernel_view_instance = Some(id);
                     next_kernel_poll = Instant::now();
                 }
                 WorkerCommand::AdminAction {
@@ -758,7 +767,11 @@ fn run_worker(
         }
 
         if Instant::now() >= next_kernel_poll {
-            let state = fetch_kernel_state(&client, last_kernel.clone());
+            let state = fetch_kernel_state(
+                &client,
+                last_kernel.clone(),
+                kernel_view_instance.as_deref(),
+            );
             if state != last_kernel || !kernel_sent {
                 last_kernel = state.clone();
                 kernel_sent = true;
@@ -786,7 +799,35 @@ fn decode_kernel<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> 
     serde_json::from_value(value).map_err(|error| format!("decode {method}: {error}"))
 }
 
-fn fetch_kernel_state(client: &ControlClient, previous: KernelUiState) -> KernelUiState {
+fn choose_kernel_view_target(
+    list: &clevis_rpc::VKernelListResponse,
+    selected_view: Option<&str>,
+) -> Option<String> {
+    let exists = |id: &str| list.vkernels.iter().any(|info| info.id == id);
+    if let Some(id) = selected_view.filter(|id| exists(id)) {
+        return Some(id.to_string());
+    }
+    if let Some(info) = list
+        .vkernels
+        .iter()
+        .find(|info| info.current && info.running)
+    {
+        return Some(info.id.clone());
+    }
+    if let Some(info) = list.vkernels.iter().find(|info| info.running) {
+        return Some(info.id.clone());
+    }
+    if let Some(info) = list.vkernels.iter().find(|info| info.current) {
+        return Some(info.id.clone());
+    }
+    list.vkernels.first().map(|info| info.id.clone())
+}
+
+fn fetch_kernel_state(
+    client: &ControlClient,
+    previous: KernelUiState,
+    selected_view: Option<&str>,
+) -> KernelUiState {
     let mut state = previous;
     match kernel_call(client, "vkernel.list", &json!({})) {
         Ok(value) => {
@@ -833,6 +874,45 @@ fn fetch_kernel_state(client: &ControlClient, previous: KernelUiState) -> Kernel
             Err(error) => state.data_dir_error = Some(shorten(error, 300)),
         },
         Err(error) => state.data_dir_error = Some(shorten(error, 300)),
+    }
+    let target = state
+        .list
+        .as_ref()
+        .and_then(|list| choose_kernel_view_target(list, selected_view));
+    if let Some(target) = target {
+        if state
+            .plugin_tree
+            .as_ref()
+            .map(|tree| tree.id != target)
+            .unwrap_or(false)
+        {
+            state.plugin_tree = None;
+        }
+        match kernel_call(client, "vkernel.plugins", &json!({"id": target})) {
+            Ok(value) => match decode_kernel::<clevis_rpc::VKernelPluginTreeResponse>(
+                "vkernel.plugins",
+                value,
+            ) {
+                Ok(tree) if tree.id == target => {
+                    state.plugin_tree = Some(tree);
+                    state.plugin_tree_error = None;
+                }
+                Ok(tree) => {
+                    state.plugin_tree_error = Some(shorten(
+                        format!(
+                            "vkernel.plugins returned plugin tree for unexpected instance {}",
+                            tree.id
+                        ),
+                        300,
+                    ));
+                }
+                Err(error) => state.plugin_tree_error = Some(shorten(error, 300)),
+            },
+            Err(error) => state.plugin_tree_error = Some(shorten(error, 300)),
+        }
+    } else {
+        state.plugin_tree = None;
+        state.plugin_tree_error = None;
     }
     state
 }
