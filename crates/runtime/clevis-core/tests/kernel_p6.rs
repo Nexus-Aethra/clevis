@@ -128,29 +128,40 @@ fn install_bridge_into_plugin_dir(plugin_dir: &Path) {
     let dir = plugin_dir.join("sys/plugin-bridge");
     fs::create_dir_all(&dir).unwrap();
     let source_manifest = workspace_root().join("plugins/sys/plugin-bridge/plugin.clevis");
-    fs::copy(source_manifest, dir.join("plugin.clevis")).unwrap();
-    fs::copy(
-        bridge_library(),
-        dir.join(lib_file_name("clevis_bridge_plugin")),
-    )
-    .unwrap();
+    let artifact_name = lib_file_name("clevis_bridge_plugin");
+    let mut manifest = fs::read_to_string(source_manifest).unwrap();
+    if !manifest
+        .lines()
+        .any(|line| line.trim_start().starts_with("artifact "))
+    {
+        if let Some(index) = manifest.find('\n') {
+            manifest.insert_str(index + 1, &format!("artifact {artifact_name}\n"));
+        }
+    }
+    fs::write(dir.join("plugin.clevis"), manifest).unwrap();
+    fs::copy(bridge_library(), dir.join(artifact_name)).unwrap();
 }
 
 fn fixture_bytes() -> Vec<u8> {
     fs::read(fixture_library()).expect("read fixture library")
 }
 
+fn write_fixture_package_dir(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    let artifact_name = lib_file_name("clevis_plugin_vkernel_fixture");
+    let manifest_path =
+        workspace_root().join("crates/runtime/clevis-plugin-vkernel-fixture/plugin.clevis");
+    let manifest = fs::read_to_string(manifest_path).unwrap().replace(
+        "artifact libclevis_plugin_vkernel_fixture.so",
+        &format!("artifact {artifact_name}"),
+    );
+    fs::write(dir.join("plugin.clevis"), manifest).unwrap();
+    fs::copy(fixture_library(), dir.join(artifact_name)).unwrap();
+}
+
 fn write_package(parent: &Path, name: &str, _id: &str, _version: &str) -> PathBuf {
     let dir = parent.join(name);
-    fs::create_dir_all(&dir).unwrap();
-    let manifest =
-        workspace_root().join("crates/runtime/clevis-plugin-vkernel-fixture/plugin.clevis");
-    fs::copy(manifest, dir.join("plugin.clevis")).unwrap();
-    fs::copy(
-        fixture_library(),
-        dir.join(lib_file_name("clevis_plugin_vkernel_fixture")),
-    )
-    .unwrap();
+    write_fixture_package_dir(&dir);
     dir
 }
 
@@ -613,17 +624,7 @@ fn install_falls_back_to_catalog_when_repo_is_not_initialized() {
     fs::create_dir_all(&plugin_dir).unwrap();
     let profile = profile::init_profile(Some(&config_root), None, &data_dir).unwrap();
     let pkg_dir = plugin_dir.join("catalog-demo");
-    fs::create_dir_all(&pkg_dir).unwrap();
-    fs::copy(
-        fixture_library(),
-        pkg_dir.join("libclevis_plugin_vkernel_fixture.so"),
-    )
-    .unwrap();
-    fs::copy(
-        workspace_root().join("crates/runtime/clevis-plugin-vkernel-fixture/plugin.clevis"),
-        pkg_dir.join("plugin.clevis"),
-    )
-    .unwrap();
+    write_fixture_package_dir(&pkg_dir);
     let kernel = Kernel::open(profile, KernelOptions::new().with_plugin_dir(plugin_dir)).unwrap();
     call_raw(
         &kernel,
