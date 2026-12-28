@@ -6,10 +6,6 @@ edition = "2021"
 [lib]
 path = "src/lib.rs"
 
-[[bin]]
-name = "clevis-worker"
-path = "src/main.rs"
-
 [dependencies]
 clevis-abi = { path = "../../foundation/clevis-abi" }
 clevis-rpc = { path = "../../foundation/clevis-rpc" }

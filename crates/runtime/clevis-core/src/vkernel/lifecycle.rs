@@ -8,7 +8,6 @@ use clevis_rpc::{
 use clevis_trust::verify_library;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -299,8 +298,9 @@ impl Kernel {
             return Ok(());
         };
         // Tear down this v-kernel's private worker groups before unloading the
-        // bridge plugin: the control shutdown kills clevis-worker children and
-        // removes the per-v-kernel socket. Best-effort; unload still proceeds.
+        // bridge plugin: the control shutdown stops plugin-owned worker child
+        // processes and removes the per-v-kernel socket. Best-effort; unload
+        // still proceeds.
         if let Some(client) = runtime.runtime.bridge_client() {
             let socket_path = client.socket_path().to_path_buf();
             let _ = client.shutdown();
@@ -823,7 +823,7 @@ impl Kernel {
     ///
     /// Each v-kernel gets its own Unix socket under the opaque runtime `run/`
     /// directory, its own random host token and its own worker path, so bridge
-    /// policy, worker groups and `clevis-worker` processes never cross
+    /// policy and plugin-owned worker processes never cross
     /// v-kernel boundaries. Returns `None` when no `plugin-bridge` artifact is
     /// cataloged (the common headless/unit-test setup).
     fn bootstrap_vkernel_bridge(
@@ -881,13 +881,11 @@ impl Kernel {
                 format!("create bridge run dir {}: {error}", run_dir.display()),
             )
         })?;
-        let worker_path = resolve_bridge_worker_path();
         let token = generate_bridge_token().map_err(|error| {
             CoreError::kernel("BRIDGE_INIT", format!("generate bridge token: {error}"))
         })?;
         let config = serde_json::json!({
             "socket": socket_path.to_string_lossy().as_ref(),
-            "worker": worker_path.to_string_lossy().as_ref(),
             "token": token,
         });
         let spec = build_plugin_spec(&entry, system);
@@ -1240,32 +1238,6 @@ impl Kernel {
 
 struct VKernelBridgeBootstrap {
     entry: CatalogEntry,
-}
-
-/// Resolves the `clevis-worker` executable for a v-kernel bridge.
-///
-/// `CLEVIS_WORKER` overrides the path (used by tests and packaged layouts);
-/// otherwise the worker is expected next to the running `clevis-host`
-/// executable, matching the legacy single-host bootstrap.
-fn resolve_bridge_worker_path() -> PathBuf {
-    if let Ok(value) = std::env::var("CLEVIS_WORKER") {
-        let value = value.trim();
-        if !value.is_empty() {
-            return PathBuf::from(value);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let worker_name = clevis_platform::paths::executable_file_name("clevis-worker");
-            let candidate = dir.join(&worker_name);
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    PathBuf::from(clevis_platform::paths::executable_file_name(
-        "clevis-worker",
-    ))
 }
 
 fn generate_bridge_token() -> Result<String, String> {

@@ -831,6 +831,7 @@ dependencies = [
  "clevis-platform",
  "clevis-plugin-sdk",
  "clevis-rpc",
+ "clevis-worker",
  "serde",
  "serde_json",
 ]
@@ -980,6 +981,7 @@ dependencies = [
 name = "clevis-host"
 version = "0.1.0"
 dependencies = [
+ "clevis-abi",
  "clevis-bridge-protocol",
  "clevis-core",
  "clevis-kernel-api",
@@ -991,6 +993,7 @@ dependencies = [
  "clevis-rpc",
  "clevis-trust",
  "libc",
+ "libloading",
  "serde",
  "serde_json",
  "serde_yaml",

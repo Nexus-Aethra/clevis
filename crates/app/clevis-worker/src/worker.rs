@@ -262,7 +262,7 @@ pub fn run(socket_path: &str, group_id: &str, worker_id: &str, token: &str) -> R
             Ok(Some(ServerMessage::HostResponse { .. })) => {}
             Ok(None) => break,
             Err(error) => {
-                eprintln!("clevis-worker: bridge read failed: {error}");
+                eprintln!("plugin-bridge worker: bridge read failed: {error}");
                 break;
             }
         }

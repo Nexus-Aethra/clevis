@@ -1,6 +1,6 @@
 //! Local byte-stream transport for out-of-process plugin workers.
 //!
-//! This is the transport behind `plugin-bridge`, `clevis-worker` and the
+//! This is the transport behind `plugin-bridge`, its embedded worker runtime and the
 //! host-side `BridgeClient`. The high-level contract is identical on both
 //! platforms:
 //!

@@ -27,6 +27,7 @@ fn run() -> Result<(), String> {
         println!("  clevis-host reload-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");
         println!("  clevis-host retire-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");
         println!("  clevis-host bench --a LIB_A --b LIB_B");
+        println!("  clevis-host plugin-process <plugin-library> [args...]");
         return Ok(());
     }
     match args[0].as_str() {
@@ -35,6 +36,7 @@ fn run() -> Result<(), String> {
         "retire-demo" => commands::retire_demo(&args[1..]),
         "state-demo" => commands::state_demo(&args[1..]),
         "bench" => commands::bench(&args[1..]),
+        "plugin-process" => commands::plugin_process(&args[1..]),
         "serve" => commands::serve(&args[1..]),
         #[cfg(unix)]
         "headless" => commands::headless_serve(&args[1..]),
