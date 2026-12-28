@@ -92,6 +92,10 @@ impl KernelCore {
     }
 
     pub(crate) fn reload_kernel_catalog(&self) -> Result<(), CoreError> {
+        let _catalog_update = self
+            .catalog_update_lock
+            .lock()
+            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "catalog update lock poisoned"))?;
         let plugin_dirs = self
             .plugin_dirs
             .lock()
@@ -127,7 +131,18 @@ impl Kernel {
         let outcome = repo
             .publish_external(source, message.clone())
             .map_err(|error| CoreError::kernel(repo_error_code(&error), error.to_string()))?;
-        self.core.reload_kernel_catalog()?;
+        if let Err(error) = self.core.reload_kernel_catalog() {
+            // The repository revision is already committed at this point; make
+            // the partial outcome explicit so callers know a retry/reload is
+            // required rather than treating the publish as rolled back.
+            return Err(CoreError::kernel(
+                "KERNEL_CATALOG_REFRESH_FAILED",
+                format!(
+                    "repository published revision {} but kernel catalog refresh failed: {error}",
+                    outcome.revision
+                ),
+            ));
+        }
         let report = report_from_outcome(&outcome);
         let _ = self.core.audit_event(
             "kernel",

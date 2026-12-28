@@ -399,3 +399,30 @@ fn choose_instance_id_prefers_valid_request_then_tree_then_running() {
         None
     );
 }
+
+#[test]
+fn core_instances_surface_caps_large_plugin_trees_within_node_budget() {
+    let mut state = KernelUiState {
+        list: Some(sample_list()),
+        ..Default::default()
+    };
+    let plugins: Vec<VKernelPluginNode> = (0..120)
+        .map(|index| VKernelPluginNode {
+            id: format!("plugin-{index}"),
+            mount: format!("/group-{index}/nested/plugin-{index}"),
+            layer: "v-kernel".into(),
+            trust_class: "ordinary".into(),
+            state: "loaded".into(),
+            pinned: true,
+        })
+        .collect();
+    state.plugin_tree = Some(sample_tree("alpha", true, plugins));
+    let selected = BTreeSet::new();
+    let view = view_with(&state, &selected, None, None);
+    let surface = core_instances_surface(&view);
+    clevis_ui::validate_contribution(&surface.contribution).unwrap();
+    let serialized = serde_json::to_string(&surface.contribution).unwrap();
+    assert!(serialized.contains("clevis.core.instances.tree.truncated"));
+    assert!(serialized.contains("Showing "));
+    assert!(serialized.contains("of 120 plugins"));
+}

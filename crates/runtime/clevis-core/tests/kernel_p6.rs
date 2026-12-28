@@ -198,6 +198,21 @@ fn write_bad_package(parent: &Path, name: &str, id: &str, version: &str) -> Path
     )
 }
 
+fn find_file_recursive(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.file_name().and_then(|value| value.to_str()) == Some(name) {
+            return Some(path);
+        }
+        if path.is_dir() {
+            if let Some(found) = find_file_recursive(&path, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 fn call_raw(kernel: &Arc<Kernel>, method: &str, payload: &Value) -> Result<Value, CoreError> {
     let bytes = serde_json::to_vec(payload).unwrap();
     let response = handle_control(kernel, None, "cli", method, &bytes)?;
@@ -297,6 +312,7 @@ fn kernel_global_repo_load_and_instance_install_flow() {
         record["pins"]["vkernel-fixture"]["artifact_sha256"],
         pin["artifact_sha256"]
     );
+    assert_eq!(record["repo_revision"], 1, "{record}");
 
     // The kernel-global plugin tree resolves mounts for the selected instance
     // and reports the stopped record selection.
@@ -343,6 +359,9 @@ fn kernel_global_repo_load_and_instance_install_flow() {
     assert_eq!(removed["ok"], true, "{removed}");
     assert_eq!(removed["info"]["plugins"], json!([]));
     assert!(removed["info"]["pins"].get("vkernel-fixture").is_none());
+    let record: Value =
+        serde_json::from_slice(&fs::read(kernel.profile().vkernel_file("alpha")).unwrap()).unwrap();
+    assert!(record.get("repo_revision").is_none(), "{record}");
 
     let missing_uninstall = call_raw(
         &kernel,
@@ -561,29 +580,6 @@ fn repository_and_install_errors_preserve_specific_codes() {
     .unwrap_err();
     assert_eq!(error_code(conflict), "VERSION_CONFLICT");
 
-    let layer_dir = temp.0.join("kernel-layer-dir/nexusdb");
-    fs::create_dir_all(&layer_dir).unwrap();
-    fs::copy(
-        workspace_root().join("plugins/sys/nexusdb/plugin.clevis"),
-        layer_dir.join("plugin.clevis"),
-    )
-    .unwrap();
-    fs::copy(
-        fixture_library(),
-        layer_dir.join("libclevis_system_nexusdb.so"),
-    )
-    .unwrap();
-    kernel
-        .register_plugin_dir(temp.0.join("kernel-layer-dir"))
-        .unwrap();
-    let layer_err = call_raw(
-        &kernel,
-        "vkernel.install",
-        &json!({"vkernel": "alpha", "plugin_id": "nexusdb"}),
-    )
-    .unwrap_err();
-    assert_eq!(error_code(layer_err), "LAYER_MISMATCH");
-
     let need_service = write_package_with(
         &temp.0,
         "pkg-needs-service",
@@ -602,8 +598,25 @@ fn repository_and_install_errors_preserve_specific_codes() {
     .unwrap_err();
     assert_eq!(error_code(service_err), "KERNEL_SERVICE_UNAVAILABLE");
 
-    // Corrupting the repository head surfaces KERNEL_REPO_CORRUPT and the
-    // loader still falls back to the kernel catalog for direct plugin dirs.
+    // An initialized repository is authoritative: a plugin present only in
+    // the direct plugin-dir catalog must not be installable.
+    let catalog_only = call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "alpha", "plugin_id": "plugin-bridge"}),
+    )
+    .unwrap_err();
+    assert_eq!(error_code(catalog_only), "PLUGIN_NOT_FOUND");
+    let missing_vk_bridge = call_raw(
+        &kernel,
+        "vkernel.uninstall",
+        &json!({"vkernel": "missing", "plugin_id": "plugin-bridge"}),
+    )
+    .unwrap_err();
+    assert_eq!(error_code(missing_vk_bridge), "VKERNEL_NOT_FOUND");
+
+    // Corrupting the repository head surfaces KERNEL_REPO_CORRUPT (fail-closed,
+    // no silent fallback to the direct catalog).
     let head_path = kernel.profile().repo_root().join(".clevis-repo/head.json");
     fs::write(&head_path, b"{not valid json").unwrap();
     let corrupt = call_raw(
@@ -640,7 +653,82 @@ fn install_falls_back_to_catalog_when_repo_is_not_initialized() {
     .unwrap();
     assert_eq!(installed["ok"], true, "{installed}");
     assert_eq!(installed["info"]["plugins"], json!(["vkernel-fixture"]));
+    // A kernel-layer plugin in the fallback catalog is rejected on install.
+    let layer_dir = temp.0.join("kernel-layer-dir/nexusdb");
+    fs::create_dir_all(&layer_dir).unwrap();
+    fs::copy(
+        workspace_root().join("plugins/sys/nexusdb/plugin.clevis"),
+        layer_dir.join("plugin.clevis"),
+    )
+    .unwrap();
+    fs::copy(
+        fixture_library(),
+        layer_dir.join("libclevis_system_nexusdb.so"),
+    )
+    .unwrap();
+    kernel
+        .register_plugin_dir(temp.0.join("kernel-layer-dir"))
+        .unwrap();
+    let layer_err = call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "alpha", "plugin_id": "nexusdb"}),
+    )
+    .unwrap_err();
+    assert_eq!(error_code(layer_err), "LAYER_MISMATCH");
+
     let status = call_raw(&kernel, "kernel.repo_status", &json!({})).unwrap();
     assert_eq!(status["initialized"], false, "{status}");
     assert_eq!(status["ok"], true, "{status}");
+}
+
+#[test]
+fn removing_corrupted_plugin_clears_failed_state_for_stopped_instance() {
+    let temp = temp_tree("failed-state-clear");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let pkg = write_package(&temp.0, "pkg-demo", "vkernel-fixture", "0.1.0");
+    call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": pkg.to_string_lossy()}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "alpha", "kernel_services": []}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "alpha", "plugin_id": "vkernel-fixture"}),
+    )
+    .unwrap();
+    // Corrupt the pinned package artifact on disk, then fail a start attempt.
+    let packages = kernel
+        .profile()
+        .repo_root()
+        .join(".clevis-packages/vkernel-fixture");
+    let artifact = find_file_recursive(&packages, &lib_file_name("clevis_plugin_vkernel_fixture"))
+        .expect("pinned artifact present");
+    fs::write(&artifact, b"corrupted-artifact").unwrap();
+    let _ = call_raw(&kernel, "vkernel.start", &json!({"id": "alpha"}))
+        .expect_err("start must fail on corrupted pinned artifact");
+    let failed = call_raw(&kernel, "vkernel.status", &json!({"id": "alpha"})).unwrap();
+    assert_eq!(failed["running"], false, "{failed}");
+    assert_eq!(failed["phase"], "failed", "{failed}");
+
+    // Uninstalling the bad plugin passes stopped preflight (the updated
+    // selection no longer contains it) and clears the stale failed state.
+    let removed = call_raw(
+        &kernel,
+        "vkernel.uninstall",
+        &json!({"vkernel": "alpha", "plugin_id": "vkernel-fixture"}),
+    )
+    .unwrap();
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert_eq!(removed["info"]["plugins"], json!([]), "{removed}");
+    assert_eq!(removed["info"]["phase"], "stopped", "{removed}");
+    assert_eq!(removed["info"]["running"], false, "{removed}");
 }
