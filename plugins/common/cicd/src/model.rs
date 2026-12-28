@@ -303,6 +303,12 @@ pub fn validate_relative_path(label: &str, value: &str) -> Result<(), RpcError> 
             format!("{label} must not be empty"),
         ));
     }
+    if value.contains(['\\', ':', '\0']) {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            format!("{label} contains unsafe path characters: {value}"),
+        ));
+    }
     let path = std::path::Path::new(value);
     if path.is_absolute() {
         return Err(RpcError::new(

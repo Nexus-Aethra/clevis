@@ -8,7 +8,7 @@
         {
           "name": "clevis-core",
           "kind": "plugin_bundle",
-          "description": "Clevis core plugin bundle for repository import",
+          "description": "Clevis core plugin bundle for release packaging",
           "plugins": [
             "nexusdb",
             "plugin-bridge",

@@ -234,11 +234,7 @@ impl CicdPlugin {
             RpcError::new("IO", format!("create {}: {error}", out_dir.display()))
         })?;
         let staging = create_staging_dir(&out_dir)?;
-        let result = self.stage_and_commit(&resolved, &staging);
-        if result.is_err() {
-            let _ = fs::remove_dir_all(&staging);
-        }
-        let mut response = result?;
+        let mut response = self.stage_and_commit(&resolved, &staging)?;
         if let Some(object) = response.as_object_mut() {
             object.insert("ok".into(), json!(true));
         }
@@ -251,6 +247,102 @@ impl CicdPlugin {
         staging: &Path,
     ) -> Result<Value, RpcError> {
         let repo_root = PathBuf::from(&resolved.inventory.repo_root);
+        let staged = match self.stage_artifacts(resolved, &repo_root, staging) {
+            Ok(staged) => staged,
+            Err(error) => {
+                cleanup_staging(staging);
+                return Err(error);
+            }
+        };
+        let backup_dir = staging.join("backup");
+        if let Err(error) = fs::create_dir_all(&backup_dir) {
+            cleanup_staging(staging);
+            return Err(RpcError::new(
+                "IO",
+                format!("create {}: {error}", backup_dir.display()),
+            ));
+        }
+        let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        for (index, item) in staged.iter().enumerate() {
+            let backup = if item.final_path.exists() {
+                if !resolved.plan.overwrite {
+                    let rollback_errors = rollback_committed(&committed);
+                    return Err(commit_error(
+                        "CONFLICT",
+                        format!(
+                            "artifact output already exists: {} (pass overwrite=true)",
+                            item.final_path.display()
+                        ),
+                        rollback_errors,
+                        staging,
+                    ));
+                }
+                let backup_path = backup_dir.join(format!("{index:02}-backup"));
+                if let Err(error) = fs::rename(&item.final_path, &backup_path) {
+                    let rollback_errors = rollback_committed(&committed);
+                    return Err(commit_error(
+                        "IO",
+                        format!(
+                            "backup existing artifact {}: {error}",
+                            item.final_path.display()
+                        ),
+                        rollback_errors,
+                        staging,
+                    ));
+                }
+                Some(backup_path)
+            } else {
+                None
+            };
+            if let Err(error) = fs::rename(&item.staged_path, &item.final_path) {
+                let mut rollback_errors = Vec::new();
+                if let Some(backup_path) = &backup {
+                    if let Err(restore_error) = fs::rename(backup_path, &item.final_path) {
+                        rollback_errors.push(format!(
+                            "restore current artifact {}: {restore_error}",
+                            item.final_path.display()
+                        ));
+                    }
+                }
+                rollback_errors.extend(rollback_committed(&committed));
+                return Err(commit_error(
+                    "IO",
+                    format!("commit artifact {}: {error}", item.final_path.display()),
+                    rollback_errors,
+                    staging,
+                ));
+            }
+            committed.push((item.final_path.clone(), backup));
+        }
+
+        cleanup_staging(staging);
+
+        let mut artifact_values = Vec::new();
+        for (artifact, item) in resolved.plan.artifacts.iter().zip(staged.iter()) {
+            let mut value = serde_json::to_value(artifact).map_err(encode_error)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert("size_bytes".into(), json!(item.size_bytes));
+                object.insert("sha256".into(), json!(item.sha256));
+            }
+            artifact_values.push(value);
+        }
+        Ok(json!({
+            "ok": true,
+            "workspace": resolved.workspace.display().to_string(),
+            "out_dir": resolved.plan.out_dir,
+            "config_path": resolved.config_path.as_ref().map(|p| p.display().to_string()),
+            "profile": resolved.plan.profile,
+            "overwrite": resolved.plan.overwrite,
+            "artifacts": artifact_values,
+        }))
+    }
+
+    fn stage_artifacts(
+        &self,
+        resolved: &ResolvedRequest,
+        repo_root: &Path,
+        staging: &Path,
+    ) -> Result<Vec<StagedArtifact>, RpcError> {
         let mut staged = Vec::new();
         for (index, artifact) in resolved.plan.artifacts.iter().enumerate() {
             let final_path = PathBuf::from(&artifact.out);
@@ -313,72 +405,7 @@ impl CicdPlugin {
                 size_bytes,
             });
         }
-
-        let backup_dir = staging.join("backup");
-        fs::create_dir_all(&backup_dir).map_err(|error| {
-            RpcError::new("IO", format!("create {}: {error}", backup_dir.display()))
-        })?;
-        let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-        for (index, item) in staged.iter().enumerate() {
-            let backup = if item.final_path.exists() {
-                if !resolved.plan.overwrite {
-                    rollback(&committed);
-                    return Err(RpcError::new(
-                        "CONFLICT",
-                        format!(
-                            "artifact output already exists: {} (pass overwrite=true)",
-                            item.final_path.display()
-                        ),
-                    ));
-                }
-                let backup_path = backup_dir.join(format!("{index:02}-backup"));
-                if let Err(error) = fs::rename(&item.final_path, &backup_path) {
-                    rollback(&committed);
-                    return Err(RpcError::new(
-                        "IO",
-                        format!(
-                            "backup existing artifact {}: {error}",
-                            item.final_path.display()
-                        ),
-                    ));
-                }
-                Some(backup_path)
-            } else {
-                None
-            };
-            if let Err(error) = fs::rename(&item.staged_path, &item.final_path) {
-                if let Some(backup_path) = &backup {
-                    let _ = fs::rename(backup_path, &item.final_path);
-                }
-                rollback(&committed);
-                return Err(RpcError::new(
-                    "IO",
-                    format!("commit artifact {}: {error}", item.final_path.display()),
-                ));
-            }
-            committed.push((item.final_path.clone(), backup));
-        }
-
-        let _ = fs::remove_dir_all(staging);
-
-        let mut artifact_values = Vec::new();
-        for (artifact, item) in resolved.plan.artifacts.iter().zip(staged.iter()) {
-            let mut value = serde_json::to_value(artifact).map_err(encode_error)?;
-            if let Some(object) = value.as_object_mut() {
-                object.insert("size_bytes".into(), json!(item.size_bytes));
-                object.insert("sha256".into(), json!(item.sha256));
-            }
-            artifact_values.push(value);
-        }
-        Ok(json!({
-            "ok": true,
-            "workspace": resolved.workspace.display().to_string(),
-            "out_dir": resolved.plan.out_dir,
-            "config_path": resolved.config_path.as_ref().map(|p| p.display().to_string()),
-            "profile": resolved.plan.profile,
-            "overwrite": resolved.plan.overwrite,
-            "artifacts": artifact_values,
-        }))
+        Ok(staged)
     }
 }
 
@@ -389,12 +416,49 @@ struct StagedArtifact {
     size_bytes: u64,
 }
 
-fn rollback(committed: &[(PathBuf, Option<PathBuf>)]) {
+fn cleanup_staging(staging: &Path) {
+    let _ = fs::remove_dir_all(staging);
+}
+
+fn rollback_committed(committed: &[(PathBuf, Option<PathBuf>)]) -> Vec<String> {
+    let mut errors = Vec::new();
     for (final_path, backup) in committed.iter().rev() {
-        let _ = fs::remove_file(final_path);
-        if let Some(backup_path) = backup {
-            let _ = fs::rename(backup_path, final_path);
+        if let Err(error) = fs::remove_file(final_path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("remove {}: {error}", final_path.display()));
+            }
         }
+        if let Some(backup_path) = backup {
+            if let Err(error) = fs::rename(backup_path, final_path) {
+                errors.push(format!(
+                    "restore {} -> {}: {error}",
+                    backup_path.display(),
+                    final_path.display()
+                ));
+            }
+        }
+    }
+    errors
+}
+
+fn commit_error(
+    code: &str,
+    message: String,
+    rollback_errors: Vec<String>,
+    staging: &Path,
+) -> RpcError {
+    if rollback_errors.is_empty() {
+        cleanup_staging(staging);
+        RpcError::new(code, message)
+    } else {
+        RpcError::new(
+            "ROLLBACK_FAILED",
+            format!(
+                "{message}; rollback failed: {}; backups preserved in {}",
+                rollback_errors.join("; "),
+                staging.display()
+            ),
+        )
     }
 }
 

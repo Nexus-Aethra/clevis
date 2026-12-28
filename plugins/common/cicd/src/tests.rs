@@ -1,5 +1,6 @@
 use super::*;
 use flate2::read::GzDecoder;
+use std::collections::HashSet;
 use std::io::Read;
 
 struct TempRoot(PathBuf);
@@ -303,4 +304,116 @@ fn example_config_parses_and_lists_expected_profile() {
     assert_eq!(core.artifacts[0].kind, ArtifactKind::PluginBundle);
     assert_eq!(core.artifacts[1].platform, Some(Platform::Linux));
     assert_eq!(core.artifacts[2].platform, Some(Platform::Windows));
+}
+
+#[test]
+fn relative_path_rejects_portable_unsafe_characters() {
+    for bad in ["common\\plugin-a", "common/plugin:a", "common/plugin\0a"] {
+        let mut inventory = RepoInventory {
+            repo_root: "/repo".into(),
+            repo_root_error: None,
+            plugins: vec![plugin_entry()],
+        };
+        inventory.plugins[0].rel_path = bad.into();
+        let input = BuildInput {
+            workspace: Some("/ws".into()),
+            artifacts: Some(ArtifactSelector::Specs(vec![ArtifactSpec {
+                name: "core".into(),
+                kind: ArtifactKind::PluginBundle,
+                description: String::new(),
+                plugins: Some(vec!["plugin-a".into()]),
+                include_all: None,
+                exclude_plugins: None,
+                bundle_id: None,
+                version: None,
+                platform: None,
+                format: None,
+                bin_dir: None,
+                binaries: None,
+                install_scripts: None,
+            }])),
+            ..BuildInput::default()
+        };
+        let err = resolve::resolve_plan(&input, &inventory, None).unwrap_err();
+        assert_eq!(err.code, "BAD_REQUEST", "{bad}");
+        assert!(err.message.contains("unsafe"), "{bad}: {}", err.message);
+    }
+}
+
+#[test]
+fn rollback_restores_committed_outputs_and_commit_error_preserves_backups() {
+    let temp = TempRoot::new("rollback");
+    let final_path = temp.path().join("artifact.zip");
+    let backup_path = temp.path().join("backup");
+    fs::write(&final_path, b"new").unwrap();
+    fs::write(&backup_path, b"old").unwrap();
+    let errors = rollback_committed(&[(final_path.clone(), Some(backup_path.clone()))]);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(fs::read(&final_path).unwrap(), b"old");
+    assert!(!backup_path.exists());
+
+    let staging = temp.path().join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("backup"), b"old").unwrap();
+    let err = commit_error(
+        "IO",
+        "commit failed".into(),
+        vec!["restore failed".into()],
+        &staging,
+    );
+    assert_eq!(err.code, "ROLLBACK_FAILED");
+    assert!(err.message.contains("backups preserved"));
+    assert!(staging.join("backup").is_file());
+
+    let staging_clean = temp.path().join("staging-clean");
+    fs::create_dir_all(&staging_clean).unwrap();
+    let err = commit_error("IO", "commit failed".into(), Vec::new(), &staging_clean);
+    assert_eq!(err.code, "IO");
+    assert!(!staging_clean.exists());
+}
+
+#[test]
+fn example_config_references_existing_workspace_plugins() {
+    let config: CicdConfig =
+        serde_json::from_str(include_str!("../../../../cicd.example.json")).unwrap();
+    let core = config.profiles.get("core").unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
+    let mut known = HashSet::new();
+    for entry in walk_plugin_manifests(&root) {
+        let text = fs::read_to_string(&entry).unwrap();
+        let first = text.lines().next().unwrap_or_default();
+        if let Some(id) = first
+            .strip_prefix("plugin ")
+            .and_then(|rest| rest.split_whitespace().next())
+        {
+            known.insert(id.to_string());
+        }
+    }
+    for artifact in &core.artifacts {
+        for id in artifact.plugins.iter().flatten() {
+            assert!(
+                known.contains(id),
+                "cicd.example.json references missing plugin {id}"
+            );
+        }
+    }
+}
+
+fn walk_plugin_manifests(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(read) = fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some("plugin.clevis") {
+                out.push(path);
+            }
+        }
+    }
+    out
 }

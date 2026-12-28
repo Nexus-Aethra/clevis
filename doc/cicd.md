@@ -8,29 +8,48 @@ control plane only loads `kernel-public` services and `v-kernel` plugins and
 does not expose `/common/cicd`).
 
 A GitHub Actions job can copy `cicd.example.json` to `cicd.json` at the
-workspace root (or pass an explicit config path), start a headless
-`clevis-host serve` with a config whose `plugin_dir` contains the built
-plugins, grant the plugin permissions, and invoke it:
+workspace root (or pass an explicit config path), stage a **package repository**
+tree containing every plugin manifest and built library, start a headless
+`clevis-host serve`, grant the plugin permissions, and invoke it.
+
+The package repository root is scanned by `/common/plugins-repo` to resolve
+selected plugin ids, versions, mount points, and archive paths. It must mirror
+the canonical repository layout, for example
+`package-repo/sys/nexusdb/{plugin.clevis,libclevis_system_nexusdb.so}` and
+`package-repo/common/storage-data/{plugin.clevis,libclevis_common_storage_data.so}`.
+In a GitHub Actions build, copy each `plugin.clevis` and its compiled shared
+library into `package-repo/<category>/<plugin>/` after building the workspace.
+
+The `clevis.conf` `plugin_dir` is the runtime plugin directory loaded by the
+legacy host. Keep only host-loadable control plugins there (`sys/nexusdb`,
+`sys/cli-control`, `common/storage`, `common/plugins-repo`, `common/cicd` for a
+minimal build) and point `CLEVIS_PLUGIN_DIR` at the full package repository so
+`/common/plugins-repo` can see every selectable plugin (including
+`common/storage-data`, which legacy host discovery does not load from
+`plugin_dir`).
 
 ```bash
-# clevis.conf: plugin_dir /path/to/plugins, data_dir /path/to/data,
+# clevis.conf: plugin_dir /path/to/runtime-plugins, data_dir /path/to/data,
 #              control_socket /path/to/control.sock, trust_policy permissive
+export CLEVIS_PLUGIN_DIR=/abs/path/to/package-repo
 clevis-host serve --config clevis.conf &
 # wait for control.sock / control.sock.token to appear, then:
-clevis grant cli        /common/cicd          --socket control.sock
-clevis grant cli        /common/plugins-repo  --socket control.sock
-clevis grant cicd       /common/plugins-repo  --socket control.sock
-clevis grant plugins-repo /common/storage     --socket control.sock
+clevis grant cli          /common/cicd         --socket control.sock
+clevis grant cli          /common/plugins-repo --socket control.sock
+clevis grant cicd         /common/plugins-repo --socket control.sock
+clevis grant plugins-repo /common/storage      --socket control.sock
 
 clevis call /common/cicd profiles --socket control.sock --payload '{"workspace":"."}'
 clevis call /common/cicd plan     --socket control.sock --payload '{"workspace":".","profile":"core"}'
 clevis call /common/cicd build    --socket control.sock --payload '{"workspace":".","profile":"core"}'
 ```
 
-`plugin_dir` must include the system/runtime plugins required by the host and
-the selected artifacts (`sys/nexusdb`, `sys/cli-control`, `common/storage`,
-`common/plugins-repo`, `common/cicd` at minimum). Grants are not persisted by
-the manifest `import` declarations; grant them after each fresh host start.
+`cicd.example.json` selects the core plugin ids from the canonical repository
+(`nexusdb`, `plugin-bridge`, `cli-control`, `storage`, `storage-data`,
+`plugins-repo`, `clevis-gateway`, `registry`, `cicd`, `ui-bridge`,
+`ui-renderer`), so all of them must be present in the staged package repository.
+Grants are not persisted by manifest `import` declarations; grant them after
+each fresh host start.
 
 The plugin imports `/common/plugins-repo` (`list` and `export_bundle`). It does
 not write plugin files itself for bundles; `plugins-repo` remains the single
@@ -40,7 +59,7 @@ owner of the portable plugin/bundle archive format and transaction rules.
 
 | kind | output | notes |
 |---|---|---|
-| `plugin_bundle` | `<name>-<version>.zip` | Calls `plugins-repo.export_bundle` with the resolved plugin ids. The archive is directly importable with `plugins-repo.import_archive` (ZIP layout `clevis-package.json`, `bundle.clevis`, `plugins/<plugin_id>/...`). |
+| `plugin_bundle` | `<name>-<version>.zip` | Calls `plugins-repo.export_bundle` with the resolved plugin ids (ZIP layout `clevis-package.json`, `bundle.clevis`, `plugins/<plugin_id>/...`). Bundles of ordinary external plugins are directly importable with `plugins-repo.import_archive`; bundles containing `/system` or `/common` plugins are release-packaging payloads for the installer/system-managed directories because external import rejects system mounts. |
 | `installer` | `<name>-<version>-<platform>.zip` or `.tar.gz` | Self-contained framework installer staging directory: framework binaries, selected plugin repository trees, `VERSION`, `clevis-installer.json`, and `install.sh` (Linux) or `install.ps1` (Windows). |
 
 Bundles and installers are versioned independently from the framework version
@@ -151,7 +170,9 @@ Request fields (`BuildInput`):
 `.cicd-staging-*` directory inside `out_dir`, then commits them by renaming
 into place. Existing outputs with `overwrite: true` are moved into staging as
 backups first; any build or rename failure restores backups and removes staged
-files. Staging directories are removed on completion. Installer packaging
+files. If restoring a backup itself fails, the build returns `ROLLBACK_FAILED`
+and preserves the `.cicd-staging-*` backup directory instead of deleting it.
+Installer packaging
 rejects symlinks, non-regular files, unsafe paths, empty plugin directories and
 path escapes; archive entries are sorted deterministically and written with
 reproducible timestamps (tar mtime 0).
