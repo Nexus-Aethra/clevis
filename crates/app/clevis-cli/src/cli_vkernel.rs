@@ -16,6 +16,8 @@ commands:\n\
   switch <id> | current               switch/read current default v-kernel\n\
   config get|set|delete <id> <plugin_id> [--value TEXT|--file FILE|--hex HEX]\n\
   grant|revoke <id> <plugin_id> <service>\n\
+  install <id> <plugin_id>             install a kernel-repo plugin into this instance\n\
+  uninstall <id> <plugin_id>           remove a plugin selection from this instance\n\
   backup <id> | restore <id> <BACKUP_PATH>\n\
   upgrade <id> [--revision N] [--plugins a,b] | rollback <id>\n\
   services                            kernel-public service registry status\n\
@@ -365,6 +367,23 @@ pub(crate) fn vkernel_command(args: &[String], legacy_alias: bool) -> Result<(),
                 Some(id),
                 &format!("vkernel.{command}"),
                 &json!({"vkernel": id, "plugin_id": plugin_id, "service": service}),
+            )
+        }
+        "install" | "uninstall" => {
+            if operands.len() != 2 {
+                return Err(format!("usage: clevis vkernel {command} <id> <plugin_id>"));
+            }
+            let (id, plugin_id) = (&operands[0], &operands[1]);
+            let method = if command == "install" {
+                "vkernel.install"
+            } else {
+                "vkernel.uninstall"
+            };
+            print_v2(
+                &common,
+                Some(id),
+                method,
+                &json!({"id": id, "plugin_id": plugin_id}),
             )
         }
         "config" => vkernel_config(&common, &operands),

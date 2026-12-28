@@ -337,6 +337,31 @@ pub fn handle_control(
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }
+        "kernel.plugin_load" => {
+            let value = parse_value(payload)?;
+            let source = object_field_string(&value, &["source"])?.ok_or_else(|| {
+                CoreError::kernel("BAD_REQUEST", "kernel.plugin_load requires source")
+            })?;
+            let message = object_field_string(&value, &["message"])?;
+            let report = kernel.load_plugin_package(std::path::Path::new(&source), message)?;
+            let mut response = serde_json::to_value(&report)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))?;
+            if let Some(object) = response.as_object_mut() {
+                object.insert("ok".into(), json!(true));
+            }
+            serde_json::to_vec(&response)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.repo_status" => {
+            let status = kernel.plugin_repository_status()?;
+            let mut response = serde_json::to_value(&status)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))?;
+            if let Some(object) = response.as_object_mut() {
+                object.insert("ok".into(), json!(true));
+            }
+            serde_json::to_vec(&response)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
         "data_dir.show" | "data_dir.status" => {
             let profile = &kernel.core.profile;
             let format = clevis_repo::profile::read_layout_format(&profile.data_dir)
@@ -623,6 +648,54 @@ pub fn handle_control(
             serde_json::to_vec(&json!({
                 "ok": true,
                 "vkernel": id.as_str(),
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.install" | "vkernel.plugin_install" => {
+            let value = parse_value(payload)?;
+            let id_field = object_field_string(&value, &["id", "vkernel"])?;
+            let id = resolve_target(id_field.as_deref(), None, target_hint, kernel)?;
+            let plugin_id =
+                object_field_string(&value, &["plugin_id", "plugin"])?.ok_or_else(|| {
+                    CoreError::kernel("BAD_REQUEST", "vkernel.install requires plugin_id")
+                })?;
+            let plugin_id = plugin_id.trim().to_string();
+            if plugin_id.is_empty() {
+                return Err(CoreError::kernel(
+                    "BAD_REQUEST",
+                    "vkernel.install requires a non-empty plugin_id",
+                ));
+            }
+            let info = kernel.install_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "info": info,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.uninstall" | "vkernel.plugin_uninstall" => {
+            let value = parse_value(payload)?;
+            let id_field = object_field_string(&value, &["id", "vkernel"])?;
+            let id = resolve_target(id_field.as_deref(), None, target_hint, kernel)?;
+            let plugin_id =
+                object_field_string(&value, &["plugin_id", "plugin"])?.ok_or_else(|| {
+                    CoreError::kernel("BAD_REQUEST", "vkernel.uninstall requires plugin_id")
+                })?;
+            let plugin_id = plugin_id.trim().to_string();
+            if plugin_id.is_empty() {
+                return Err(CoreError::kernel(
+                    "BAD_REQUEST",
+                    "vkernel.uninstall requires a non-empty plugin_id",
+                ));
+            }
+            let info = kernel.uninstall_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "info": info,
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }

@@ -224,7 +224,7 @@ impl Kernel {
         self.start_vkernel_locked(vk_id)
     }
 
-    fn start_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
+    pub(crate) fn start_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
                 "VKERNEL_NOT_FOUND",
@@ -282,7 +282,7 @@ impl Kernel {
         self.stop_vkernel_locked(vk_id)
     }
 
-    fn stop_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
+    pub(crate) fn stop_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
                 "VKERNEL_NOT_FOUND",
@@ -1253,7 +1253,7 @@ fn cleanup_loaded(runtime: &Arc<Runtime>, loaded: &[String]) {
     }
 }
 
-fn validate_requirements(
+pub(crate) fn validate_requirements(
     entry: &CatalogEntry,
     selected_services: &[String],
     enabled_services: &[String],

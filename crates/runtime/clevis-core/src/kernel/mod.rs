@@ -8,6 +8,7 @@
 
 pub(crate) mod admin;
 pub(crate) mod audit;
+pub(crate) mod bootstrap;
 pub(crate) mod catalog;
 pub mod context;
 pub mod control;
@@ -15,6 +16,7 @@ mod data;
 pub(crate) mod fsutil;
 pub(crate) mod mapping;
 pub(crate) mod meta;
+pub(crate) mod repository;
 pub(crate) mod schema;
 pub(crate) mod services;
 pub(crate) mod store;
@@ -35,6 +37,7 @@ use crate::CoreError;
 pub use admin::{BackupBlobFile, DataGcPlan, DataGcSummary, VKernelBackup};
 pub use audit::{read_audit_entries, AuditEntry};
 pub use context::{CallOrigin, KernelCallContext};
+pub use repository::{KernelLibraryCacheStatus, KernelPluginLoadReport, KernelRepositoryStatus};
 pub use services::KernelServiceStatus;
 pub use store::StoreStat as KernelStoreStats;
 
@@ -162,6 +165,7 @@ pub struct VKernelHandle {
 /// audit, metadata, catalog, trust and the process-wide LibraryCache.
 pub struct KernelCore {
     pub(crate) profile: clevis_repo::profile::Profile,
+    pub(crate) plugin_dirs: Vec<PathBuf>,
     pub(crate) library_cache: Arc<LibraryCache>,
     pub(crate) mapping: Mutex<mapping::MappingRegistry>,
     pub(crate) stores: store::StoreManager,
@@ -460,6 +464,7 @@ impl Kernel {
         let data_dir = profile.data_dir.clone();
         let core = Arc::new(KernelCore {
             profile,
+            plugin_dirs: options.plugin_dirs.clone(),
             library_cache: Arc::new(LibraryCache::new()),
             mapping: Mutex::new(mapping),
             stores: store::StoreManager::new(&data_dir),
