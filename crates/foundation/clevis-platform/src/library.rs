@@ -216,8 +216,18 @@ mod imp {
                 continue;
             }
             let destination = copy_dir.join(entry.file_name());
-            std::fs::copy(&entry_path, &destination)?;
-            let _ = crate::fs::restrict_file(&destination);
+            std::fs::copy(&entry_path, &destination).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("copy sibling library {}: {error}", entry_path.display()),
+                )
+            })?;
+            if let Err(error) = crate::fs::restrict_file(&destination) {
+                eprintln!(
+                    "clevis-platform: failed to restrict private library copy {}: {error}",
+                    destination.display()
+                );
+            }
         }
         Ok(())
     }
@@ -281,30 +291,37 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[cfg(windows)]
+    fn private_copy_entries() -> Vec<String> {
+        let root = std::env::temp_dir().join("clevis-worker-libs");
+        let mut names: Vec<String> = std::fs::read_dir(&root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
     #[test]
     fn invalid_library_cleans_up_private_copy() {
         let path = temp_path("invalid");
         std::fs::write(&path, b"not a real library").unwrap();
+        #[cfg(windows)]
+        let before = private_copy_entries();
         let error = NativeLibrary::load_verified(&path, "")
             .err()
             .expect("invalid library must fail");
         assert!(matches!(error, LibraryError::Load(_)));
         let _ = std::fs::remove_file(&path);
         #[cfg(windows)]
-        {
-            let root = std::env::temp_dir().join("clevis-worker-libs");
-            if let Ok(entries) = std::fs::read_dir(&root) {
-                let leaked = entries
-                    .flatten()
-                    .filter(|entry| {
-                        entry
-                            .file_name()
-                            .to_string_lossy()
-                            .starts_with(&format!("{}-", std::process::id()))
-                    })
-                    .count();
-                assert_eq!(leaked, 0, "failed load must remove its private copy");
-            }
-        }
+        assert_eq!(
+            private_copy_entries(),
+            before,
+            "failed load must not leave a private copy behind"
+        );
     }
 }

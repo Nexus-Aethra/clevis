@@ -1391,20 +1391,20 @@ impl PluginState {
         // Stop the accept loop and join it before returning: on Windows the
         // named pipe name must be released while the DLL is still loaded, and
         // no thread may keep executing code in this library after it unloads.
-        if let Some(listener) = self
+        let listener = self
             .listener
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+            .take();
+        if let Some(listener) = listener {
             listener.close();
         }
-        if let Some(handle) = self
+        let accept_thread = self
             .accept_thread
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+            .take();
+        if let Some(handle) = accept_thread {
             let _ = handle.join();
         }
         let groups: Vec<Arc<Group>> = self

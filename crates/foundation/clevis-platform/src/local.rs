@@ -39,6 +39,66 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
+    #[cfg(target_os = "linux")]
+    type WakeFd = i32;
+    #[cfg(not(target_os = "linux"))]
+    type WakeFd = ();
+
+    #[cfg(target_os = "linux")]
+    fn create_wakeup() -> io::Result<WakeFd> {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(fd)
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn create_wakeup() -> io::Result<WakeFd> {
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn signal_wakeup(fd: WakeFd) {
+        let value: u64 = 1;
+        unsafe {
+            libc::write(
+                fd,
+                (&value as *const u64).cast(),
+                std::mem::size_of::<u64>(),
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn signal_wakeup(_fd: WakeFd) {}
+
+    #[cfg(target_os = "linux")]
+    fn drain_wakeup(fd: WakeFd) {
+        let mut value: u64 = 0;
+        unsafe {
+            libc::read(
+                fd,
+                (&mut value as *mut u64).cast(),
+                std::mem::size_of::<u64>(),
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn drain_wakeup(_fd: WakeFd) {}
+
+    #[cfg(target_os = "linux")]
+    fn close_wakeup(fd: WakeFd) {
+        unsafe {
+            libc::close(fd);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn close_wakeup(_fd: WakeFd) {}
+
     pub struct LocalListener {
         inner: Arc<ListenerInner>,
     }
@@ -47,11 +107,13 @@ mod imp {
         listener: UnixListener,
         path: PathBuf,
         closed: AtomicBool,
+        wake: WakeFd,
     }
 
     impl Drop for ListenerInner {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
+            close_wakeup(self.wake);
         }
     }
 
@@ -72,11 +134,13 @@ mod imp {
             let listener = UnixListener::bind(path)?;
             restrict_file(path)?;
             listener.set_nonblocking(true)?;
+            let wake = create_wakeup()?;
             Ok(Self {
                 inner: Arc::new(ListenerInner {
                     listener,
                     path: path.to_path_buf(),
                     closed: AtomicBool::new(false),
+                    wake,
                 }),
             })
         }
@@ -86,18 +150,37 @@ mod imp {
                 if self.inner.closed.load(Ordering::Acquire) {
                     return Err(listener_closed());
                 }
-                let mut poll_fd = libc::pollfd {
+                let mut poll_fds = vec![libc::pollfd {
                     fd: self.inner.listener.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
+                }];
+                #[cfg(target_os = "linux")]
+                poll_fds.push(libc::pollfd {
+                    fd: self.inner.wake,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                // Linux blocks until a connection or the wake eventfd fires;
+                // other Unix targets fall back to a short poll timeout.
+                let timeout = if cfg!(target_os = "linux") { -1 } else { 50 };
+                let ready = unsafe {
+                    libc::poll(
+                        poll_fds.as_mut_ptr(),
+                        poll_fds.len() as libc::nfds_t,
+                        timeout,
+                    )
                 };
-                let ready = unsafe { libc::poll(&mut poll_fd, 1, 50) };
                 if ready < 0 {
                     let error = io::Error::last_os_error();
                     if error.kind() == io::ErrorKind::Interrupted {
                         continue;
                     }
                     return Err(error);
+                }
+                #[cfg(target_os = "linux")]
+                if poll_fds.get(1).is_some_and(|fd| fd.revents != 0) {
+                    drain_wakeup(self.inner.wake);
                 }
                 if self.inner.closed.load(Ordering::Acquire) {
                     return Err(listener_closed());
@@ -123,6 +206,7 @@ mod imp {
         /// Idempotent and safe to call from another thread.
         pub fn close(&self) {
             self.inner.closed.store(true, Ordering::Release);
+            signal_wakeup(self.inner.wake);
         }
     }
 
@@ -291,7 +375,13 @@ mod imp {
                     None => create_pipe_instance(&inner.name, false)?,
                 }
             };
-            let event = create_event()?;
+            let event = match create_event() {
+                Ok(event) => event,
+                Err(error) => {
+                    unsafe { CloseHandle(handle.0) };
+                    return Err(error);
+                }
+            };
             let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
             overlapped.hEvent = event;
             let immediate = unsafe { ConnectNamedPipe(handle.0, &mut overlapped) };
@@ -315,8 +405,20 @@ mod imp {
         }
 
         /// Wake a blocked `accept` and cause it to return `Interrupted`.
-        /// Idempotent and safe to call from another thread.
+        /// Also closes the idle listening pipe instance when no accept is in
+        /// progress, so the pipe name is released as soon as all references
+        /// to this listener are gone. Idempotent and safe to call from
+        /// another thread.
         pub fn close(&self) {
+            let pending = self
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(handle) = pending {
+                unsafe { CloseHandle(handle.0) };
+            }
             unsafe {
                 SetEvent(self.inner.stop.0);
             }
@@ -555,7 +657,9 @@ mod imp {
         }
         if wait == WAIT_OBJECT_0 + 1 {
             unsafe { CancelIoEx(handle, overlapped) };
-            let _ = unsafe { WaitForSingleObject(event, 5000) };
+            // CancelIoEx completes the pending IRP and signals the event; wait
+            // for that completion before closing/overwriting the OVERLAPPED.
+            let _ = unsafe { WaitForSingleObject(event, INFINITE) };
             let mut transferred = 0u32;
             let _ = unsafe { GetOverlappedResult(handle, overlapped, &mut transferred, 0) };
             unsafe { CloseHandle(event) };
