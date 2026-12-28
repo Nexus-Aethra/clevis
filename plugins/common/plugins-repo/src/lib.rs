@@ -1472,7 +1472,14 @@ fn is_within(base: &Path, candidate: &Path) -> bool {
 
 fn relative_path(base: &Path, path: &Path) -> String {
     path.strip_prefix(base)
-        .map(|relative| relative.to_string_lossy().into_owned())
+        .map(|relative| {
+            relative
+                .components()
+                .filter(|component| !matches!(component, std::path::Component::CurDir))
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
         .unwrap_or_else(|_| path.display().to_string())
 }
 
@@ -1737,7 +1744,7 @@ mod tests {
     fn relative_path_uses_forward_slashes_for_repo_layout() {
         let root = Path::new("/repo");
         assert_eq!(
-            relative_path(root, Path::new("/repo/external/demo")),
+            relative_path(root, &root.join("external").join("demo")),
             "external/demo"
         );
         assert_eq!(relative_path(root, Path::new("/other/demo")), "/other/demo");
