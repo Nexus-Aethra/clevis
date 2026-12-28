@@ -210,17 +210,29 @@ fn plan_requires_existing_selected_plugins_and_valid_config() {
     )
     .unwrap();
     let input = BuildInput {
-        workspace: Some("/ws".into()),
+        workspace: Some(
+            std::env::temp_dir()
+                .join("clevis-cicd-test-ws")
+                .display()
+                .to_string(),
+        ),
         profile: Some("release".into()),
         ..BuildInput::default()
     };
-    let plan = resolve::resolve_plan(
-        &input,
-        &inventory,
-        Some((Path::new("/ws/cicd.json"), &config)),
-    )
-    .unwrap();
-    assert_eq!(plan.artifacts[0].out, "/ws/dist/core-0.1.0.zip");
+    let config_path = std::env::temp_dir()
+        .join("clevis-cicd-test-ws")
+        .join("cicd.json");
+    let plan =
+        resolve::resolve_plan(&input, &inventory, Some((config_path.as_path(), &config))).unwrap();
+    assert_eq!(
+        plan.artifacts[0].out,
+        std::env::temp_dir()
+            .join("clevis-cicd-test-ws")
+            .join("dist")
+            .join("core-0.1.0.zip")
+            .display()
+            .to_string()
+    );
 
     let err = resolve::parse_config(r#"{"format_version":2,"profiles":{}}"#, "test").unwrap_err();
     assert_eq!(err.code, "UNSUPPORTED");
@@ -316,7 +328,12 @@ fn relative_path_rejects_portable_unsafe_characters() {
         };
         inventory.plugins[0].rel_path = bad.into();
         let input = BuildInput {
-            workspace: Some("/ws".into()),
+            workspace: Some(
+                std::env::temp_dir()
+                    .join("clevis-cicd-test-ws")
+                    .display()
+                    .to_string(),
+            ),
             artifacts: Some(ArtifactSelector::Specs(vec![ArtifactSpec {
                 name: "core".into(),
                 kind: ArtifactKind::PluginBundle,

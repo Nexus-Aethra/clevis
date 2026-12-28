@@ -1,6 +1,6 @@
 use crate::model::*;
 use crate::resolve::*;
-use std::path::Path;
+use std::path::PathBuf;
 
 use serde_json::json;
 
@@ -34,9 +34,21 @@ fn inventory() -> RepoInventory {
     }
 }
 
+fn workspace() -> PathBuf {
+    std::env::temp_dir().join("clevis-cicd-resolve-ws")
+}
+
+fn ws_path(parts: &[&str]) -> String {
+    let mut path = workspace();
+    for part in parts {
+        path.push(part);
+    }
+    path.display().to_string()
+}
+
 fn input_with_specs(specs: Vec<ArtifactSpec>) -> BuildInput {
     BuildInput {
-        workspace: Some("/ws".into()),
+        workspace: Some(workspace().display().to_string()),
         artifacts: Some(ArtifactSelector::Specs(specs)),
         ..BuildInput::default()
     }
@@ -64,11 +76,11 @@ fn bundle_spec() -> ArtifactSpec {
 fn bundle_selection_preserves_explicit_order_and_plans_output() {
     let input = input_with_specs(vec![bundle_spec()]);
     let plan = resolve_plan(&input, &inventory(), None).unwrap();
-    assert_eq!(plan.out_dir, "/ws/dist");
+    assert_eq!(plan.out_dir, ws_path(&["dist"]));
     assert_eq!(plan.artifacts.len(), 1);
     let artifact = &plan.artifacts[0];
     assert_eq!(artifact.kind, "plugin_bundle");
-    assert_eq!(artifact.out, "/ws/dist/core-1.2.3.zip");
+    assert_eq!(artifact.out, ws_path(&["dist", "core-1.2.3.zip"]));
     assert_eq!(
         artifact
             .plugins
@@ -109,7 +121,10 @@ fn include_all_and_exclusions_are_supported() {
             .collect::<Vec<_>>(),
         vec!["alpha", "gamma"]
     );
-    assert_eq!(plan.artifacts[0].out, "/ws/dist/everything-0.1.0.zip");
+    assert_eq!(
+        plan.artifacts[0].out,
+        ws_path(&["dist", "everything-0.1.0.zip"])
+    );
 }
 
 #[test]
@@ -132,13 +147,19 @@ fn installer_plan_resolves_binaries_and_defaults() {
     let input = input_with_specs(vec![spec]);
     let plan = resolve_plan(&input, &inventory(), None).unwrap();
     let artifact = &plan.artifacts[0];
-    assert_eq!(artifact.out, "/ws/dist/clevis-linux-2.0.0-linux.tar.gz");
+    assert_eq!(
+        artifact.out,
+        ws_path(&["dist", "clevis-linux-2.0.0-linux.tar.gz"])
+    );
     let installer = artifact.installer.as_ref().unwrap();
     assert_eq!(installer.platform, Platform::Linux);
     assert_eq!(installer.format, InstallerFormat::TarGz);
     assert_eq!(installer.root_dir, "clevis-linux-2.0.0-linux");
-    assert_eq!(installer.clevis_binary, "/ws/out/bin/clevis");
-    assert_eq!(installer.clevis_host_binary, "/ws/out/bin/clevis-host");
+    assert_eq!(installer.clevis_binary, ws_path(&["out", "bin", "clevis"]));
+    assert_eq!(
+        installer.clevis_host_binary,
+        ws_path(&["out", "bin", "clevis-host"])
+    );
     assert!(installer.install_scripts);
 }
 
@@ -162,13 +183,19 @@ fn windows_installer_defaults_to_zip_and_exe_names() {
     let input = input_with_specs(vec![spec]);
     let plan = resolve_plan(&input, &inventory(), None).unwrap();
     let artifact = &plan.artifacts[0];
-    assert_eq!(artifact.out, "/ws/dist/clevis-win-0.1.0-windows.zip");
+    assert_eq!(
+        artifact.out,
+        ws_path(&["dist", "clevis-win-0.1.0-windows.zip"])
+    );
     let installer = artifact.installer.as_ref().unwrap();
     assert_eq!(installer.format, InstallerFormat::Zip);
-    assert_eq!(installer.clevis_binary, "/ws/target/release/clevis.exe");
+    assert_eq!(
+        installer.clevis_binary,
+        ws_path(&["target", "release", "clevis.exe"])
+    );
     assert_eq!(
         installer.clevis_host_binary,
-        "/ws/target/release/clevis-host.exe"
+        ws_path(&["target", "release", "clevis-host.exe"])
     );
 }
 
@@ -218,17 +245,20 @@ fn profile_selection_and_name_filter_work_from_json() {
         "test",
     )
     .unwrap();
-    let path = Path::new("/ws/cicd.json");
+    let path = workspace().join("cicd.json");
     let input = BuildInput {
-        workspace: Some("/ws".into()),
+        workspace: Some(workspace().display().to_string()),
         profile: Some("release".into()),
         artifacts: Some(ArtifactSelector::Names(vec!["win".into()])),
         ..BuildInput::default()
     };
-    let plan = resolve_plan(&input, &inventory(), Some((path, &config))).unwrap();
-    assert_eq!(plan.config_path.as_deref(), Some("/ws/cicd.json"));
+    let plan = resolve_plan(&input, &inventory(), Some((path.as_path(), &config))).unwrap();
+    assert_eq!(
+        plan.config_path.as_deref(),
+        Some(path.display().to_string().as_str())
+    );
     assert_eq!(plan.profile.as_deref(), Some("release"));
-    assert_eq!(plan.out_dir, "/ws/release");
+    assert_eq!(plan.out_dir, ws_path(&["release"]));
     assert_eq!(plan.artifacts.len(), 1);
     assert_eq!(plan.artifacts[0].name, "win");
 }
