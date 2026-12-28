@@ -485,6 +485,12 @@ impl super::KernelCore {
             if !manifest_path.is_file() || !artifact_path.is_file() {
                 continue;
             }
+            if artifact_path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                continue;
+            }
             let Ok(manifest) = Manifest::load(&manifest_path) else {
                 continue;
             };

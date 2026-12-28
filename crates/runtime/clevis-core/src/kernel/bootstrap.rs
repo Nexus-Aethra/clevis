@@ -156,6 +156,8 @@ impl Kernel {
         if record.plugins.iter().any(|id| id == plugin_id)
             && record.pins.get(plugin_id) == Some(&pin)
         {
+            // Same pin is idempotent; keep the record's existing repo_revision
+            // because the pinned artifact provenance did not change.
             return self.vkernel_info(vk_id);
         }
         let mut plugins = record.plugins.clone();

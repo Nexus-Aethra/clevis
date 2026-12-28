@@ -312,6 +312,7 @@ fn kernel_global_repo_load_and_instance_install_flow() {
         record["pins"]["vkernel-fixture"]["artifact_sha256"],
         pin["artifact_sha256"]
     );
+    assert_eq!(record["repo_revision"], 1, "{record}");
 
     // The kernel-global plugin tree resolves mounts for the selected instance
     // and reports the stopped record selection.
@@ -358,6 +359,9 @@ fn kernel_global_repo_load_and_instance_install_flow() {
     assert_eq!(removed["ok"], true, "{removed}");
     assert_eq!(removed["info"]["plugins"], json!([]));
     assert!(removed["info"]["pins"].get("vkernel-fixture").is_none());
+    let record: Value =
+        serde_json::from_slice(&fs::read(kernel.profile().vkernel_file("alpha")).unwrap()).unwrap();
+    assert!(record.get("repo_revision").is_none(), "{record}");
 
     let missing_uninstall = call_raw(
         &kernel,

@@ -382,7 +382,7 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                             if budget.truncated || total_plugins > budget.plugins_rendered {
                                 let notice = if budget.plugins_rendered < total_plugins {
                                     format!(
-                                        "Showing first {} of {} plugins",
+                                        "Showing {} of {} plugins",
                                         budget.plugins_rendered, total_plugins
                                     )
                                 } else {
