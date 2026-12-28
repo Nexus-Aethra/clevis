@@ -30,13 +30,19 @@ fn run() -> Result<(), String> {
         println!("  clevis-host plugin-process <plugin-library> [args...]");
         return Ok(());
     }
+    if args[0] == "plugin-process" {
+        return match commands::plugin_process(&args[1..]) {
+            Ok(0) => Ok(()),
+            Ok(code) => std::process::exit(code),
+            Err(error) => Err(error),
+        };
+    }
     match args[0].as_str() {
         "demo" => commands::demo(&args[1..]),
         "reload-demo" => commands::reload_demo(&args[1..]),
         "retire-demo" => commands::retire_demo(&args[1..]),
         "state-demo" => commands::state_demo(&args[1..]),
         "bench" => commands::bench(&args[1..]),
-        "plugin-process" => commands::plugin_process(&args[1..]),
         "serve" => commands::serve(&args[1..]),
         #[cfg(unix)]
         "headless" => commands::headless_serve(&args[1..]),

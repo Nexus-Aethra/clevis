@@ -248,7 +248,7 @@ pub fn run(socket_path: &str, group_id: &str, worker_id: &str, token: &str) -> R
                 let transport = transport.clone();
                 let registry = registry.clone();
                 thread::Builder::new()
-                    .name(format!("clevis-worker-cmd-{id}"))
+                    .name(format!("plugin-bridge-worker-cmd-{id}"))
                     .spawn(move || {
                         let result = execute_command(&transport, &registry, command);
                         let _ = transport.send(ClientMessage::WorkerReply { id, result });

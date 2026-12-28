@@ -323,6 +323,15 @@ mod tests {
     }
 
     #[test]
+    fn current_module_path_resolves_the_current_test_binary() {
+        fn anchor() {}
+        let path = current_module_path(anchor as *const ())
+            .expect("current module path should resolve for the test binary");
+        assert!(path.exists(), "resolved module path should exist: {path:?}");
+        assert!(path.file_name().is_some());
+    }
+
+    #[test]
     fn missing_library_is_an_io_error() {
         let path = temp_path("missing");
         let error = NativeLibrary::load_verified(&path, "")
