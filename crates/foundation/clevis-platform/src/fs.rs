@@ -42,7 +42,7 @@ pub fn is_dynamic_library(path: &Path) -> bool {
 
 /// Fill `buf` with cryptographically secure random bytes from the OS CSPRNG.
 pub fn fill_random(buf: &mut [u8]) -> io::Result<()> {
-    getrandom::getrandom(buf).map_err(|error| io::Error::other(format!("CSPRNG failed: {error}")))
+    crate::random::fill(buf)
 }
 
 /// Load a plugin shared library with the platform's secure loading flags.
@@ -287,22 +287,16 @@ pub fn portable_path_string(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// String SID (`S-1-5-...`) of the user running the current process.
 #[cfg(windows)]
-fn apply_private_dacl(path: &Path, inherit_to_children: bool) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
+pub(crate) fn current_user_sid_string() -> io::Result<String> {
     use windows_sys::core::PWSTR;
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
-    };
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    let sid = unsafe {
+    unsafe {
         let mut token = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
             return Err(io::Error::last_os_error());
@@ -343,8 +337,24 @@ fn apply_private_dacl(path: &Path, inherit_to_children: bool) -> io::Result<()> 
         let sid = String::from_utf16_lossy(std::slice::from_raw_parts(sid_text, length));
         LocalFree(sid_text.cast());
         CloseHandle(token);
-        sid
+        Ok(sid)
+    }
+}
+
+#[cfg(windows)]
+fn apply_private_dacl(path: &Path, inherit_to_children: bool) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
     };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let sid = current_user_sid_string()?;
 
     // Directory ACEs must be inheritable (OI/CI); otherwise changing the
     // directory DACL strips inherited access from existing children and new

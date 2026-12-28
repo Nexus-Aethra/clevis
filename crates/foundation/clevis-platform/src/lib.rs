@@ -7,6 +7,11 @@
 pub mod console;
 pub mod fs;
 pub mod ipc;
+pub mod library;
+pub mod local;
 pub mod locale;
+pub mod lock;
 pub mod memory;
 pub mod paths;
+pub mod process;
+pub mod random;

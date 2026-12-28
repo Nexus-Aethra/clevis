@@ -810,14 +810,9 @@ pub fn try_lock_data_dir(data_dir: &Path) -> Result<Option<DataDirLock>, Profile
                 format!("open kernel lock {}: {error}", path.display()),
             )
         })?;
-    match crate::compat::try_lock_exclusive_nb(&file) {
+    match clevis_platform::lock::try_lock_exclusive(&file) {
         Ok(()) => Ok(Some(DataDirLock { file, path })),
-        Err(error)
-            if error.kind() == std::io::ErrorKind::WouldBlock
-                || error.raw_os_error() == Some(libc::EWOULDBLOCK) =>
-        {
-            Ok(None)
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
         Err(error) => Err(ProfileError::new(
             "DATA_DIR_CORRUPT",
             format!("flock kernel lock {}: {error}", path.display()),
@@ -1828,9 +1823,6 @@ mod tests {
         );
     }
 
-    // The busy-target rejection relies on advisory `flock` exclusion, which the
-    // Windows compatibility build does not enforce (see crate::compat).
-    #[cfg(unix)]
     #[test]
     fn migrate_rejects_busy_target_when_kernel_lock_held() {
         let temp = temp_tree("migrate-busy");

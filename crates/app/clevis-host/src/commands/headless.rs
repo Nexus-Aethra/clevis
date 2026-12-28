@@ -10,7 +10,6 @@ use clevis_rpc::{
     decode_control_frame, encode_response, ControlFrame, RpcError, RpcRequest, RpcResponse,
     CONTROL_PROTOCOL_VERSION, CONTROL_PROTOCOL_VERSION_V2, RPC_VERSION,
 };
-use clevis_trust::hex_encode;
 
 const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -353,12 +352,7 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 }
 
 fn generate_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|e| format!("open /dev/urandom for control token: {e}"))?;
-    file.read_exact(&mut bytes)
-        .map_err(|e| format!("read control token entropy: {e}"))?;
-    Ok(hex_encode(&bytes))
+    clevis_platform::random::token_hex(32).map_err(|e| format!("generate control token: {e}"))
 }
 
 fn token_path(socket: &Path) -> PathBuf {

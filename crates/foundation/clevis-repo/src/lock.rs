@@ -2,14 +2,12 @@ use crate::error::{display_path, RepoError};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-/// Exclusive advisory writer lock backed by `flock` on `.clevis-repo/write.lock`.
+/// Exclusive advisory writer lock backed by `clevis_platform::lock`
+/// (`flock` on Unix, `LockFileEx` on Windows) on `.clevis-repo/write.lock`.
 ///
 /// The lock is process-wide and released when the guard is dropped (or the
 /// process exits). Every mutating repository operation takes this lock first,
 /// so package writes, revision files and the head switch are serialized.
-///
-/// On Windows the compatibility build keeps the lock file and guard shape but
-/// relies on in-process serialization; cross-process `flock` is Unix-only.
 pub struct RepoLock {
     file: File,
     path: PathBuf,
@@ -23,7 +21,7 @@ impl RepoLock {
             .write(true)
             .open(lock_path)
             .map_err(|error| RepoError::io(lock_path, error))?;
-        crate::compat::lock_exclusive(&file).map_err(|error| RepoError::io(lock_path, error))?;
+        clevis_platform::lock::lock_exclusive(&file).map_err(|error| RepoError::io(lock_path, error))?;
         Ok(Self {
             file,
             path: lock_path.to_path_buf(),
@@ -37,17 +35,12 @@ impl RepoLock {
             .write(true)
             .open(lock_path)
             .map_err(|error| RepoError::io(lock_path, error))?;
-        match crate::compat::try_lock_exclusive_nb(&file) {
+        match clevis_platform::lock::try_lock_exclusive(&file) {
             Ok(()) => Ok(Some(Self {
                 file,
                 path: lock_path.to_path_buf(),
             })),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.raw_os_error() == Some(libc::EWOULDBLOCK) =>
-            {
-                Ok(None)
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
             Err(error) => Err(RepoError::io(lock_path, error)),
         }
     }
@@ -63,11 +56,11 @@ impl RepoLock {
 
 impl Drop for RepoLock {
     fn drop(&mut self) {
-        let _ = crate::compat::unlock(&self.file);
+        let _ = clevis_platform::lock::unlock(&self.file);
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
