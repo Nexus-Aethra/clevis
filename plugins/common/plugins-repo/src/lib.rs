@@ -1,6 +1,7 @@
 #[rustfmt::skip]
 #[path = "generated/rpc/mod.rs"]
 mod rpc;
+mod package;
 
 use clevis_manifest::{Manifest, BUNDLE_MANIFEST_FILE, PLUGIN_MANIFEST_FILE};
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
@@ -66,6 +67,9 @@ impl Plugin for PluginsRepoPlugin {
             common_plugins_repo::SET_ENABLED => self.set_enabled(&input),
             common_plugins_repo::INSPECT => self.inspect(&input),
             common_plugins_repo::IMPORT_PATH => self.import_path(&input),
+            common_plugins_repo::IMPORT_ARCHIVE => self.import_archive(&input),
+            common_plugins_repo::EXPORT_PLUGIN => self.export_plugin(&input),
+            common_plugins_repo::EXPORT_BUNDLE => self.export_bundle(&input),
             common_plugins_repo::SOURCES_LIST => self.sources_list(),
             common_plugins_repo::SOURCE_ADD => self.source_add(&input),
             common_plugins_repo::SOURCE_REMOVE => self.source_remove(&input),
@@ -526,38 +530,114 @@ impl PluginsRepoPlugin {
         if kind == "bundle" {
             let resolved = clevis_manifest::resolve_bundle(&dir.join(BUNDLE_MANIFEST_FILE))
                 .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
-            let plugins: Vec<Value> = resolved
-                .plugins
-                .iter()
-                .map(|item| {
-                    json!({
-                        "plugin_id": item.manifest.plugin.id,
-                        "version": item.manifest.plugin.version,
-                        "mount": item.manifest.plugin.mount.clone().unwrap_or_default(),
-                        "backend": item.manifest.plugin.backend,
-                        "artifact": item.manifest.plugin.artifact.clone().unwrap_or_default(),
-                        "artifact_sha256": "",
-                        "interface_hash": format!("{:016x}", item.manifest.interface_hash()),
-                        "rel_path": item.path,
-                        "label": item.manifest.plugin.description,
-                    })
-                })
-                .collect();
+            let mut conflicts: Vec<Value> = Vec::new();
+            let mut seen_ids = std::collections::HashSet::new();
+            let mut seen_mounts = std::collections::HashSet::new();
+            let mut plugins: Vec<Value> = Vec::new();
+            for item in &resolved.plugins {
+                let plugin_id = item.manifest.plugin.id.clone();
+                let mount = item.manifest.plugin.mount.clone().unwrap_or_default();
+                let library = find_single_library(&item.dir).ok();
+                let artifact_sha256 = library
+                    .as_ref()
+                    .and_then(|library| artifact_hash_hex(library).ok())
+                    .unwrap_or_default();
+                if !seen_ids.insert(plugin_id.clone()) {
+                    conflicts.push(json!({
+                        "kind": "duplicate_plugin_id",
+                        "plugin_id": plugin_id,
+                        "message": format!("bundle lists plugin {plugin_id} more than once")
+                    }));
+                }
+                if !mount.is_empty() && !seen_mounts.insert(mount.clone()) {
+                    conflicts.push(json!({
+                        "kind": "mount_conflict",
+                        "plugin_id": plugin_id,
+                        "message": format!("bundle mount {mount} is declared more than once")
+                    }));
+                }
+                if RESERVED_IDS.contains(&plugin_id.as_str()) {
+                    conflicts.push(json!({
+                        "kind": "reserved_id",
+                        "plugin_id": plugin_id,
+                        "message": "reserved internal identity cannot be imported"
+                    }));
+                }
+                if is_system_mount(&mount) {
+                    conflicts.push(json!({
+                        "kind": "system_plugin",
+                        "plugin_id": plugin_id,
+                        "message": "plugins with /system or /common mounts need explicit admission and cannot be imported"
+                    }));
+                }
+                if library.is_none() {
+                    conflicts.push(json!({
+                        "kind": "missing_artifact",
+                        "plugin_id": plugin_id,
+                        "message": "no single native library found in the plugin directory"
+                    }));
+                }
+                if let Some(existing) = inventory.iter().find(|entry| entry.plugin_id == plugin_id)
+                {
+                    let conflict_kind = if existing.version == item.manifest.plugin.version {
+                        "duplicate_same_version"
+                    } else {
+                        "upgrade_available"
+                    };
+                    conflicts.push(json!({
+                        "kind": conflict_kind,
+                        "plugin_id": plugin_id,
+                        "message": format!(
+                            "repository already has {} {} at {} (incoming {})",
+                            existing.plugin_id, existing.version, existing.rel_path, item.manifest.plugin.version
+                        )
+                    }));
+                }
+                if !mount.is_empty() {
+                    if let Some(owner) = inventory.iter().find(|entry| {
+                        entry.plugin_id != plugin_id
+                            && !entry.mount.is_empty()
+                            && entry.mount == mount
+                    }) {
+                        conflicts.push(json!({
+                            "kind": "mount_conflict",
+                            "plugin_id": owner.plugin_id,
+                            "message": format!("mount {mount} is already owned by {}", owner.plugin_id)
+                        }));
+                    }
+                }
+                plugins.push(json!({
+                    "plugin_id": plugin_id,
+                    "version": item.manifest.plugin.version,
+                    "mount": mount,
+                    "backend": item.manifest.plugin.backend,
+                    "artifact": library
+                        .as_ref()
+                        .and_then(|library| library.file_name().map(|name| name.to_string_lossy().into_owned()))
+                        .unwrap_or_else(|| item.manifest.plugin.artifact.clone().unwrap_or_default()),
+                    "artifact_sha256": artifact_sha256,
+                    "interface_hash": format!("{:016x}", item.manifest.interface_hash()),
+                    "rel_path": item.path,
+                    "label": item.manifest.plugin.description,
+                }));
+            }
+            let importable = conflicts.iter().all(|conflict| {
+                matches!(
+                    conflict.get("kind").and_then(Value::as_str),
+                    Some("upgrade_available") | Some("duplicate_same_version")
+                )
+            });
             return encode(json!({
                 "path": dir.display().to_string(),
                 "found": true,
                 "kind": "bundle",
-                "importable": false,
+                "importable": importable,
                 "bundle": resolved.manifest.bundle.id,
+                "bundle_version": resolved.manifest.bundle.version,
                 "plugins": plugins,
-                "conflicts": [{
-                    "kind": "bundle_import_unsupported",
-                    "plugin_id": "",
-                    "message": "bundle import is not supported yet; inspect only, import each plugin directory individually"
-                }],
+                "conflicts": conflicts,
             }));
         }
-
         let manifest_path = dir.join(PLUGIN_MANIFEST_FILE);
         let manifest = Manifest::load(&manifest_path).map_err(|error| {
             RpcError::new(
@@ -651,161 +731,189 @@ impl PluginsRepoPlugin {
     }
 
     fn import_path(&self, input: &Value) -> Result<Vec<u8>, RpcError> {
+        let replace = import_replace_policy(input)?;
         let raw_path = required_str(input, "path")?;
+        let source = PathBuf::from(raw_path.trim());
+        if source.is_file() {
+            return self.import_archive_path(&source, replace);
+        }
+        if !source.is_dir() {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                format!(
+                    "import requires a plugin directory or package archive: {}",
+                    source.display()
+                ),
+            ));
+        }
+        self.import_directory_source(&source, replace, None)
+    }
+
+    fn import_archive(&self, input: &Value) -> Result<Vec<u8>, RpcError> {
+        let replace = import_replace_policy(input)?;
+        let raw_path = required_str(input, "path")?;
+        let source = PathBuf::from(raw_path.trim());
+        self.import_archive_path(&source, replace)
+    }
+
+    fn import_archive_path(&self, source: &Path, replace: bool) -> Result<Vec<u8>, RpcError> {
+        if !source.is_file() {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                format!(
+                    "import_archive requires a package archive file: {}",
+                    source.display()
+                ),
+            ));
+        }
+        let archive = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        let extracted = package::extract_and_verify_archive(&archive)?;
+        let expected_kind = extracted.kind_name();
+        let bytes = self.import_directory_source(extracted.path(), replace, Some(&archive))?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
+        if value.get("kind").and_then(Value::as_str) != Some(expected_kind) {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                "extracted package kind does not match its directory contents",
+            ));
+        }
+        encode(value)
+    }
+
+    fn import_directory_source(
+        &self,
+        source: &Path,
+        replace: bool,
+        archive: Option<&Path>,
+    ) -> Result<Vec<u8>, RpcError> {
+        let root = self.root()?;
+        let inventory = self.inventory().unwrap_or_default();
+        let report = package::import_directory(source, &root, replace, &inventory)?;
+        let origin = archive
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| {
+                fs::canonicalize(source)
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|_| source.display().to_string())
+            });
+        for plugin in &report.plugins {
+            if plugin.unchanged {
+                continue;
+            }
+            let meta = EntryMeta {
+                format_version: FORMAT_VERSION,
+                plugin_id: plugin.plugin_id.clone(),
+                version: plugin.version.clone(),
+                source: "external".into(),
+                origin: origin.clone(),
+                imported_at_ms: now_ms(),
+                desired_enabled: Some(true),
+                note: if plugin.replaced {
+                    "replaced".into()
+                } else {
+                    String::new()
+                },
+            };
+            let key = format!("{ENTRY_PREFIX}{}", hex_encode(plugin.plugin_id.as_bytes()));
+            let bytes = serde_json::to_vec(&meta)
+                .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
+            self.storage_put(&key, bytes)?;
+        }
+        encode(import_report_json(&report, archive))
+    }
+
+    fn export_plugin(&self, input: &Value) -> Result<Vec<u8>, RpcError> {
+        let plugin_id = required_str(input, "plugin_id")?;
+        let out_raw = required_str(input, "out")?;
         let overwrite = input
             .get("overwrite")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let source = PathBuf::from(raw_path.trim());
-        if !source.is_dir() {
-            return Err(RpcError::new(
-                "BAD_REQUEST",
-                format!("import requires a plugin directory: {}", source.display()),
-            ));
-        }
-        if source.join(BUNDLE_MANIFEST_FILE).is_file()
-            && !source.join(PLUGIN_MANIFEST_FILE).is_file()
-        {
-            return Err(RpcError::new(
-                "UNSUPPORTED",
-                "bundle import is not supported yet; import each plugin directory instead",
-            ));
-        }
-        let manifest = Manifest::load(source.join(PLUGIN_MANIFEST_FILE))
-            .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
-        let plugin_id = manifest.plugin.id.clone();
-        let mount = manifest.plugin.mount.clone().unwrap_or_default();
-        if !is_safe_component(&plugin_id) {
-            return Err(RpcError::new(
-                "BAD_REQUEST",
-                format!("plugin id {plugin_id} is not a safe directory name"),
-            ));
-        }
-        if RESERVED_IDS.contains(&plugin_id.as_str()) {
-            return Err(RpcError::new(
-                "FORBIDDEN",
-                format!("plugin id {plugin_id} is reserved"),
-            ));
-        }
-        if is_system_mount(&mount) {
-            return Err(RpcError::new(
-                "FORBIDDEN",
-                format!(
-                    "plugin {plugin_id} declares mount {mount}; /system and /common plugins cannot be imported"
-                ),
-            ));
-        }
-        let library =
-            find_single_library(&source).map_err(|error| RpcError::new("BAD_REQUEST", error))?;
-        let library_name = library
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .ok_or_else(|| RpcError::new("BAD_REQUEST", "library has no file name"))?;
-        let artifact_sha256 = artifact_hash_hex(&library)
-            .map_err(|error| RpcError::new("IO", format!("hash {}: {error}", library.display())))?;
-
         let root = self.root()?;
-        let inventory = self.inventory().unwrap_or_default();
-        if let Some(existing) = inventory.iter().find(|entry| entry.plugin_id == plugin_id) {
-            if !overwrite {
-                return Err(RpcError::new(
-                    "CONFLICT",
-                    format!(
-                        "plugin {plugin_id} already exists in the repository at {} ({}); pass overwrite=true to replace it",
-                        existing.rel_path, existing.version
-                    ),
-                ));
-            }
-        }
-        if !mount.is_empty() {
-            if let Some(owner) = inventory.iter().find(|entry| {
-                entry.plugin_id != plugin_id && !entry.mount.is_empty() && entry.mount == mount
-            }) {
-                return Err(RpcError::new(
-                    "CONFLICT",
-                    format!("mount {mount} is already owned by {}", owner.plugin_id),
-                ));
-            }
-        }
-
-        let dest = root.join("external").join(&plugin_id);
-        if dest.exists() {
-            if !overwrite {
-                return Err(RpcError::new(
-                    "CONFLICT",
-                    format!("destination {} already exists", dest.display()),
-                ));
-            }
-            fs::remove_dir_all(&dest).map_err(|error| {
-                RpcError::new("IO", format!("remove {}: {error}", dest.display()))
-            })?;
-        }
-        fs::create_dir_all(&dest)
-            .map_err(|error| RpcError::new("IO", format!("create {}: {error}", dest.display())))?;
-        let copy = (|| -> Result<(), String> {
-            fs::copy(
-                source.join(PLUGIN_MANIFEST_FILE),
-                dest.join(PLUGIN_MANIFEST_FILE),
-            )
-            .map_err(|error| format!("copy manifest: {error}"))?;
-            fs::copy(&library, dest.join(&library_name))
-                .map_err(|error| format!("copy library: {error}"))?;
-            let signature = PathBuf::from(format!("{}.sig", library.display()));
-            if signature.is_file() {
-                fs::copy(&signature, dest.join(format!("{library_name}.sig")))
-                    .map_err(|error| format!("copy signature: {error}"))?;
-            }
-            if source.join("artifact.json").is_file() {
-                fs::copy(source.join("artifact.json"), dest.join("artifact.json"))
-                    .map_err(|error| format!("copy artifact.json: {error}"))?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = copy {
-            let _ = fs::remove_dir_all(&dest);
-            return Err(RpcError::new("IO", error));
-        }
-        let copied_hash = artifact_hash_hex(&dest.join(&library_name)).map_err(|error| {
-            let _ = fs::remove_dir_all(&dest);
-            RpcError::new("IO", format!("hash imported artifact: {error}"))
-        })?;
-        if copied_hash != artifact_sha256 {
-            let _ = fs::remove_dir_all(&dest);
+        let inventory = self.inventory()?;
+        let Some(entry) = inventory.iter().find(|entry| entry.plugin_id == plugin_id) else {
             return Err(RpcError::new(
-                "HASH_MISMATCH",
-                format!(
-                    "imported artifact hash {copied_hash} does not match source {artifact_sha256}"
-                ),
+                "NOT_FOUND",
+                format!("plugin {plugin_id} is not present in the repository"),
+            ));
+        };
+        let source = resolve_repository_entry(&root, entry)?;
+        let out = resolve_output_path(&root, out_raw);
+        encode(package::export_plugin_archive(&source, &out, overwrite)?)
+    }
+
+    fn export_bundle(&self, input: &Value) -> Result<Vec<u8>, RpcError> {
+        let raw_ids = input
+            .get("plugin_ids")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                RpcError::new(
+                    "BAD_REQUEST",
+                    "export_bundle requires plugin_ids array of strings",
+                )
+            })?;
+        let mut plugin_ids = Vec::new();
+        for value in raw_ids {
+            let Some(id) = value.as_str().map(str::trim).filter(|id| !id.is_empty()) else {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    "export_bundle plugin_ids must contain non-empty strings",
+                ));
+            };
+            plugin_ids.push(id.to_string());
+        }
+        if plugin_ids.is_empty() {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                "export_bundle requires at least one plugin_id",
             ));
         }
-
-        let meta = EntryMeta {
-            format_version: FORMAT_VERSION,
-            plugin_id: plugin_id.clone(),
-            version: manifest.plugin.version.clone(),
-            source: "external".into(),
-            origin: fs::canonicalize(&source)
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|_| source.display().to_string()),
-            imported_at_ms: now_ms(),
-            desired_enabled: Some(true),
-            note: String::new(),
-        };
-        let key = format!("{ENTRY_PREFIX}{}", hex_encode(plugin_id.as_bytes()));
-        let bytes = serde_json::to_vec(&meta)
-            .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
-        self.storage_put(&key, bytes)?;
-        encode(json!({
-            "plugin_id": plugin_id,
-            "version": manifest.plugin.version,
-            "mount": mount,
-            "dest_rel": relative_path(&root, &dest),
-            "dest": dest.display().to_string(),
-            "artifact_sha256": artifact_sha256,
-            "source": "external",
-            "overwritten": inventory.iter().any(|entry| entry.plugin_id == plugin_id),
-            "loaded_on_next_start": true
-        }))
+        let out_raw = required_str(input, "out")?;
+        let bundle_id = input
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("clevis-bundle");
+        let bundle_version = input
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("1.0.0");
+        let description = input
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Clevis plugin bundle");
+        let overwrite = input
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let root = self.root()?;
+        let inventory = self.inventory()?;
+        let mut sources = Vec::new();
+        for plugin_id in &plugin_ids {
+            let Some(entry) = inventory.iter().find(|entry| entry.plugin_id == *plugin_id) else {
+                return Err(RpcError::new(
+                    "NOT_FOUND",
+                    format!("plugin {plugin_id} is not present in the repository"),
+                ));
+            };
+            let source = resolve_repository_entry(&root, entry)?;
+            sources.push((plugin_id.clone(), source));
+        }
+        let out = resolve_output_path(&root, out_raw);
+        encode(package::export_bundle_archive(
+            &sources,
+            &out,
+            bundle_id,
+            bundle_version,
+            description,
+            overwrite,
+        )?)
     }
 
     fn sources_list(&self) -> Result<Vec<u8>, RpcError> {
@@ -1125,6 +1233,114 @@ impl PluginsRepoPlugin {
             "loaded_on_next_start": true
         }))
     }
+}
+
+fn import_replace_policy(input: &Value) -> Result<bool, RpcError> {
+    if let Some(policy) = input.get("policy") {
+        let Some(policy) = policy.as_str() else {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                "import policy must be a string: reject or replace",
+            ));
+        };
+        return match policy.trim().to_ascii_lowercase().as_str() {
+            "reject" | "none" | "fail" => Ok(false),
+            "replace" | "overwrite" => Ok(true),
+            other => Err(RpcError::new(
+                "BAD_REQUEST",
+                format!("unsupported import policy {other:?}; expected reject or replace"),
+            )),
+        };
+    }
+    Ok(input
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
+}
+
+fn resolve_repository_entry(root: &Path, entry: &RepoEntry) -> Result<PathBuf, RpcError> {
+    if !entry.error.is_empty() {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            format!(
+                "plugin {} is invalid in repository: {}",
+                entry.plugin_id, entry.error
+            ),
+        ));
+    }
+    if entry.rel_path.is_empty() {
+        return Err(RpcError::new(
+            "STATE_CORRUPT",
+            format!("plugin {} has an empty repository path", entry.plugin_id),
+        ));
+    }
+    let source = root.join(&entry.rel_path);
+    if !is_within(root, &source) || !source.is_dir() {
+        return Err(RpcError::new(
+            "STATE_CORRUPT",
+            format!(
+                "plugin {} path is missing or escapes repository root: {}",
+                entry.plugin_id, entry.rel_path
+            ),
+        ));
+    }
+    Ok(source)
+}
+
+fn resolve_output_path(root: &Path, raw: &str) -> PathBuf {
+    let path = PathBuf::from(raw.trim());
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
+}
+
+fn import_report_json(report: &package::ImportReport, archive: Option<&Path>) -> Value {
+    let plugins: Vec<Value> = report
+        .plugins
+        .iter()
+        .map(|plugin| {
+            json!({
+                "plugin_id": plugin.plugin_id,
+                "version": plugin.version,
+                "mount": plugin.mount,
+                "dest_rel": plugin.dest_rel,
+                "dest": plugin.dest,
+                "artifact_sha256": plugin.artifact_sha256,
+                "trust_class": plugin.trust_class,
+                "source": "external",
+                "overwritten": plugin.overwritten,
+                "replaced": plugin.replaced,
+                "unchanged": plugin.unchanged,
+                "loaded_on_next_start": !plugin.unchanged,
+            })
+        })
+        .collect();
+    let mut value = if report.kind == "plugin" && plugins.len() == 1 {
+        let mut single = plugins[0].clone();
+        if let Some(object) = single.as_object_mut() {
+            object.insert("ok".into(), json!(true));
+            object.insert("kind".into(), json!("plugin"));
+        }
+        single
+    } else {
+        json!({
+            "ok": true,
+            "kind": report.kind,
+            "bundle_id": report.bundle_id,
+            "bundle_version": report.bundle_version,
+            "plugins": plugins,
+            "imported_count": report.plugins.iter().filter(|plugin| !plugin.unchanged).count(),
+            "unchanged_count": report.plugins.iter().filter(|plugin| plugin.unchanged).count(),
+        })
+    };
+    if let Some(archive) = archive {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("archive".into(), json!(archive.display().to_string()));
+        }
+    }
+    value
 }
 
 fn required_str<'a>(input: &'a Value, key: &str) -> Result<&'a str, RpcError> {
@@ -1499,5 +1715,34 @@ mod tests {
     fn index_path_requires_absolute_locations() {
         assert!(resolve_index_path("relative/index.json").is_err());
         assert!(resolve_index_path("https://example.com/index.json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn import_policy_defaults_to_reject_and_accepts_replace_aliases() {
+        assert!(!import_replace_policy(&json!({})).unwrap());
+        assert!(!import_replace_policy(&json!({"overwrite": false})).unwrap());
+        assert!(import_replace_policy(&json!({"overwrite": true})).unwrap());
+        assert!(!import_replace_policy(&json!({"policy": "reject"})).unwrap());
+        assert!(!import_replace_policy(&json!({"policy": "none"})).unwrap());
+        assert!(import_replace_policy(&json!({"policy": "replace"})).unwrap());
+        assert!(import_replace_policy(&json!({"policy": "overwrite"})).unwrap());
+        assert!(import_replace_policy(&json!({"policy": "REPLACE", "overwrite": false})).unwrap());
+        assert_eq!(
+            import_replace_policy(&json!({"policy": "unknown"}))
+                .unwrap_err()
+                .code,
+            "BAD_REQUEST"
+        );
+        assert_eq!(
+            import_replace_policy(&json!({"policy": 1}))
+                .unwrap_err()
+                .code,
+            "BAD_REQUEST"
+        );
     }
 }

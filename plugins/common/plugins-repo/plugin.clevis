@@ -47,12 +47,15 @@ import /common/storage 1 {
 }
 
 provide /common/plugins-repo 1 {
-  description Plugin repository manager with JSON payloads: inventory, enable intent, external inspection/import and file remote sources
+  description Plugin repository manager with JSON payloads: inventory, enable intent, portable package export/import, and file remote sources
   rpc status(bytes) -> bytes
   rpc list(bytes) -> bytes
   rpc set_enabled(bytes) -> bytes
   rpc inspect(bytes) -> bytes
   rpc import_path(bytes) -> bytes
+  rpc import_archive(bytes) -> bytes
+  rpc export_plugin(bytes) -> bytes
+  rpc export_bundle(bytes) -> bytes
   rpc sources_list(bytes) -> bytes
   rpc source_add(bytes) -> bytes
   rpc source_remove(bytes) -> bytes
