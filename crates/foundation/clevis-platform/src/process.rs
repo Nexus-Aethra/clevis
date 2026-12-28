@@ -19,7 +19,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 pub struct ManagedChild {
     child: Child,
     #[cfg(windows)]
-    job: Option<isize>,
+    job: isize,
 }
 
 /// Spawn `program` with `args`, detached from inherited stdio and without
@@ -45,8 +45,18 @@ pub fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<ManagedCh
     let child = command.spawn()?;
     #[cfg(windows)]
     {
-        let job = assign_job(&child).ok();
-        Ok(ManagedChild { child, job })
+        match assign_job(&child) {
+            Ok(job) => Ok(ManagedChild { child, job }),
+            Err(error) => {
+                // Fail closed: without a Job Object the worker tree could not
+                // be terminated reliably (and descendants would survive the
+                // host), so reap the just-spawned child and report the error.
+                let mut child = child;
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -79,11 +89,11 @@ impl ManagedChild {
         }
         #[cfg(windows)]
         {
-            if let Some(job) = self.job {
-                let ok = unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job as _, 1) };
-                if ok != 0 {
-                    return Ok(());
-                }
+            let ok = unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job as _, 1)
+            };
+            if ok != 0 {
+                return Ok(());
             }
         }
         self.child.kill()
@@ -93,10 +103,8 @@ impl ManagedChild {
 #[cfg(windows)]
 impl Drop for ManagedChild {
     fn drop(&mut self) {
-        if let Some(job) = self.job.take() {
-            unsafe {
-                windows_sys::Win32::Foundation::CloseHandle(job as _);
-            }
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.job as _);
         }
     }
 }
@@ -108,8 +116,8 @@ fn assign_job(child: &Child) -> io::Result<isize> {
     use std::ptr;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
-        JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     unsafe {
@@ -153,5 +161,23 @@ mod tests {
         assert!(child.id() > 0);
         let status = child.wait().unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn kill_terminates_and_reaps_a_running_child() {
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd",
+            vec![
+                OsString::from("/C"),
+                OsString::from("ping -n 30 127.0.0.1 >nul"),
+            ],
+        );
+        #[cfg(unix)]
+        let (program, args) = ("sh", vec![OsString::from("-c"), OsString::from("sleep 30")]);
+        let mut child = spawn_detached(Path::new(program), &args).unwrap();
+        child.kill().unwrap();
+        let status = child.wait().unwrap();
+        assert!(!status.success());
     }
 }

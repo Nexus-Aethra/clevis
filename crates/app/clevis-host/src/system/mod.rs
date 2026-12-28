@@ -470,7 +470,8 @@ use startup::{bootstrap_permissions, compute_paths, dependency_order, load_trust
 pub(crate) use startup::{build_plugin_spec, is_system_manifest};
 
 fn generate_bridge_token() -> Result<String, String> {
-    clevis_platform::random::token_hex(32).map_err(|error| format!("generate bridge token: {error}"))
+    clevis_platform::random::token_hex(32)
+        .map_err(|error| format!("generate bridge token: {error}"))
 }
 
 fn resolve_bridge_worker_path() -> PathBuf {

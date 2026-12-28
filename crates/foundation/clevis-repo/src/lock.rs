@@ -21,7 +21,8 @@ impl RepoLock {
             .write(true)
             .open(lock_path)
             .map_err(|error| RepoError::io(lock_path, error))?;
-        clevis_platform::lock::lock_exclusive(&file).map_err(|error| RepoError::io(lock_path, error))?;
+        clevis_platform::lock::lock_exclusive(&file)
+            .map_err(|error| RepoError::io(lock_path, error))?;
         Ok(Self {
             file,
             path: lock_path.to_path_buf(),

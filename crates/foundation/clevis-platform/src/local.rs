@@ -36,10 +36,23 @@ mod imp {
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     pub struct LocalListener {
+        inner: Arc<ListenerInner>,
+    }
+
+    struct ListenerInner {
         listener: UnixListener,
         path: PathBuf,
+        closed: AtomicBool,
+    }
+
+    impl Drop for ListenerInner {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 
     pub struct LocalStream {
@@ -58,21 +71,58 @@ mod imp {
             }
             let listener = UnixListener::bind(path)?;
             restrict_file(path)?;
+            listener.set_nonblocking(true)?;
             Ok(Self {
-                listener,
-                path: path.to_path_buf(),
+                inner: Arc::new(ListenerInner {
+                    listener,
+                    path: path.to_path_buf(),
+                    closed: AtomicBool::new(false),
+                }),
             })
         }
 
         pub fn accept(&self) -> io::Result<LocalStream> {
-            let (stream, _) = self.listener.accept()?;
-            Ok(LocalStream { stream })
+            loop {
+                if self.inner.closed.load(Ordering::Acquire) {
+                    return Err(listener_closed());
+                }
+                let mut poll_fd = libc::pollfd {
+                    fd: self.inner.listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let ready = unsafe { libc::poll(&mut poll_fd, 1, 50) };
+                if ready < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                if self.inner.closed.load(Ordering::Acquire) {
+                    return Err(listener_closed());
+                }
+                if ready == 0 {
+                    continue;
+                }
+                match self.inner.listener.accept() {
+                    Ok((stream, _)) => {
+                        // Some Unix kernels inherit O_NONBLOCK on accepted
+                        // sockets; connected streams are always blocking.
+                        stream.set_nonblocking(false)?;
+                        return Ok(LocalStream { stream });
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
         }
-    }
 
-    impl Drop for LocalListener {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
+        /// Wake a blocked `accept` and cause it to return `Interrupted`.
+        /// Idempotent and safe to call from another thread.
+        pub fn close(&self) {
+            self.inner.closed.store(true, Ordering::Release);
         }
     }
 
@@ -85,6 +135,7 @@ mod imp {
             self.stream.try_clone().map(|stream| Self { stream })
         }
 
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         pub fn peer_credentials(&self) -> io::Result<PeerCredentials> {
             let fd = self.stream.as_raw_fd();
             let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
@@ -105,6 +156,14 @@ mod imp {
                 pid: Some(cred.pid as u32),
                 same_user: cred.uid == unsafe { libc::geteuid() },
             })
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        pub fn peer_credentials(&self) -> io::Result<PeerCredentials> {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "peer credentials are only implemented on Linux; supported OS matrix is Linux and Windows",
+            ))
         }
     }
 
@@ -131,12 +190,12 @@ mod imp {
     use crate::fs::current_user_sid_string;
     use std::ffi::c_void;
     use std::ptr;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         CloseHandle, DuplicateHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
         ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE,
-        INVALID_HANDLE_VALUE,
+        INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -147,18 +206,18 @@ mod imp {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-        OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+        OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
-    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, WaitNamedPipeW,
-        PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-        PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+        GetNamedPipeServerProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject,
-        INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
+        CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, SetEvent,
+        WaitForMultipleObjects, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
     const GENERIC_READ_WRITE: u32 = 0xC000_0000;
     const DUPLICATE_SAME_ACCESS: u32 = 2;
@@ -168,10 +227,32 @@ mod imp {
     // Handles are process-wide kernel-object references; sharing them between
     // threads is safe.
     unsafe impl Send for RawHandle {}
+    unsafe impl Sync for RawHandle {}
 
     pub struct LocalListener {
+        inner: Arc<ListenerInner>,
+    }
+
+    struct ListenerInner {
         name: Vec<u16>,
         pending: Mutex<Option<RawHandle>>,
+        /// Manual-reset event signaled by [`LocalListener::close`] to wake a
+        /// pending `ConnectNamedPipe`.
+        stop: RawHandle,
+    }
+
+    impl Drop for ListenerInner {
+        fn drop(&mut self) {
+            let pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(handle) = pending {
+                unsafe { CloseHandle(handle.0) };
+            }
+            unsafe { CloseHandle(self.stop.0) };
+        }
     }
 
     pub struct LocalStream {
@@ -185,47 +266,59 @@ mod imp {
             // Windows.
             let name = pipe_name(path);
             let first = create_pipe_instance(&name, true)?;
+            let stop = create_event()?;
             Ok(Self {
-                name,
-                pending: Mutex::new(Some(first)),
+                inner: Arc::new(ListenerInner {
+                    name,
+                    pending: Mutex::new(Some(first)),
+                    stop: RawHandle(stop),
+                }),
             })
         }
 
         pub fn accept(&self) -> io::Result<LocalStream> {
+            let inner = &self.inner;
+            if event_is_signaled(inner.stop.0) {
+                return Err(listener_closed());
+            }
             let handle = {
-                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                let mut pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if event_is_signaled(inner.stop.0) {
+                    return Err(listener_closed());
+                }
                 match pending.take() {
                     Some(handle) => handle,
-                    None => create_pipe_instance(&self.name, false)?,
+                    None => create_pipe_instance(&inner.name, false)?,
                 }
             };
             let event = create_event()?;
             let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
             overlapped.hEvent = event;
-            let connected = unsafe { ConnectNamedPipe(handle.0, &mut overlapped) };
-            match finish_overlapped(handle.0, &mut overlapped, event, connected, 0) {
-                Ok(_) => {}
-                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
-                Err(error) => {
-                    unsafe { CloseHandle(handle.0) };
-                    return Err(error);
-                }
+            let immediate = unsafe { ConnectNamedPipe(handle.0, &mut overlapped) };
+            if let Err(error) =
+                finish_connect(handle.0, &mut overlapped, event, inner.stop.0, immediate)
+            {
+                unsafe { CloseHandle(handle.0) };
+                return Err(error);
+            }
+            if event_is_signaled(inner.stop.0) {
+                unsafe { CloseHandle(handle.0) };
+                return Err(listener_closed());
             }
             // Publish the next listening instance before handing out the
             // connected stream so the next client does not observe a gap.
-            if let Ok(next) = create_pipe_instance(&self.name, false) {
-                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(next) = create_pipe_instance(&inner.name, false) {
+                let mut pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
                 *pending = Some(next);
             }
             Ok(LocalStream { handle })
         }
-    }
 
-    impl Drop for LocalListener {
-        fn drop(&mut self) {
-            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(handle) = pending {
-                unsafe { CloseHandle(handle.0) };
+        /// Wake a blocked `accept` and cause it to return `Interrupted`.
+        /// Idempotent and safe to call from another thread.
+        pub fn close(&self) {
+            unsafe {
+                SetEvent(self.inner.stop.0);
             }
         }
     }
@@ -242,14 +335,18 @@ mod imp {
                         0,
                         ptr::null(),
                         OPEN_EXISTING,
-                        FILE_FLAG_OVERLAPPED,
+                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                         ptr::null_mut(),
                     )
                 };
                 if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
-                    return Ok(Self {
+                    let stream = Self {
                         handle: RawHandle(handle),
-                    });
+                    };
+                    // Never send a token to a pipe server owned by another
+                    // user: the pipe namespace is global on Windows.
+                    verify_server_identity(stream.handle.0)?;
+                    return Ok(stream);
                 }
                 let error = io::Error::last_os_error();
                 let code = error.raw_os_error().unwrap_or(0);
@@ -411,6 +508,86 @@ mod imp {
         }
     }
 
+    fn listener_closed() -> io::Error {
+        io::Error::new(io::ErrorKind::Interrupted, "listener closed")
+    }
+
+    fn event_is_signaled(handle: HANDLE) -> bool {
+        unsafe { WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 }
+    }
+
+    /// Complete an overlapped `ConnectNamedPipe`, waking on `stop` so that
+    /// `LocalListener::close` can cancel a pending accept. Closes `event` on
+    /// all paths.
+    fn finish_connect(
+        handle: HANDLE,
+        overlapped: &mut OVERLAPPED,
+        event: HANDLE,
+        stop: HANDLE,
+        immediate: i32,
+    ) -> io::Result<()> {
+        if immediate != 0 {
+            unsafe { CloseHandle(event) };
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        let code = error.raw_os_error();
+        if code == Some(ERROR_PIPE_CONNECTED as i32) {
+            unsafe { CloseHandle(event) };
+            return Ok(());
+        }
+        if code != Some(ERROR_IO_PENDING as i32) {
+            unsafe { CloseHandle(event) };
+            return Err(error);
+        }
+        let handles = [event, stop];
+        let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+        if wait == WAIT_OBJECT_0 {
+            let mut transferred = 0u32;
+            let ok = unsafe { GetOverlappedResult(handle, overlapped, &mut transferred, 0) };
+            let result = if ok != 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            };
+            unsafe { CloseHandle(event) };
+            return result;
+        }
+        if wait == WAIT_OBJECT_0 + 1 {
+            unsafe { CancelIoEx(handle, overlapped) };
+            let _ = unsafe { WaitForSingleObject(event, 5000) };
+            let mut transferred = 0u32;
+            let _ = unsafe { GetOverlappedResult(handle, overlapped, &mut transferred, 0) };
+            unsafe { CloseHandle(event) };
+            return Err(listener_closed());
+        }
+        let wait_error = if wait == WAIT_FAILED {
+            io::Error::last_os_error()
+        } else {
+            io::Error::other("unexpected WaitForMultipleObjects result")
+        };
+        unsafe { CloseHandle(event) };
+        Err(wait_error)
+    }
+
+    /// Verify that the peer on the other end of a connected client pipe runs
+    /// under the current user account (the DACL already restricts server
+    /// creation to that user, but the global pipe namespace allows squatting
+    /// on a stale/absent name by other users or privileged processes).
+    fn verify_server_identity(handle: HANDLE) -> io::Result<()> {
+        let mut pid = 0u32;
+        if unsafe { GetNamedPipeServerProcessId(handle, &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if pid == 0 || !process_user_matches(pid)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("named pipe server pid {pid} is not owned by the current user"),
+            ));
+        }
+        Ok(())
+    }
+
     /// Derive a stable pipe name from the logical endpoint path and the
     /// current user SID (FNV-1a 64-bit; collisions only cause bind failure
     /// because the DACL is private to the current user).
@@ -451,7 +628,8 @@ mod imp {
         if first {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        let pipe_mode =
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -602,5 +780,55 @@ mod tests {
         writer.write_all(b"pong").unwrap();
         reader_thread.join().unwrap();
         client.join().unwrap();
+    }
+
+    #[test]
+    fn close_unblocks_accept_and_allows_rebind() {
+        let path = unique_endpoint("close-rebind");
+        let listener = std::sync::Arc::new(LocalListener::bind(&path).unwrap());
+        let accept_listener = listener.clone();
+        let accept_thread = std::thread::spawn(move || accept_listener.accept());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        listener.close();
+        let result = accept_thread.join().unwrap();
+        assert_eq!(
+            result.err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::Interrupted),
+            "closed listener must wake accept"
+        );
+        drop(listener);
+
+        // The same endpoint must be bindable again after close + drop.
+        let listener = LocalListener::bind(&path).unwrap();
+        let client_path = path.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = LocalStream::connect(&client_path).unwrap();
+            stream.write_all(b"ping").unwrap();
+        });
+        let mut server = listener.accept().unwrap();
+        let mut request = [0u8; 4];
+        server.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"ping");
+        client.join().unwrap();
+        listener.close();
+    }
+
+    #[test]
+    fn accepts_sequential_clients() {
+        let path = unique_endpoint("sequential");
+        let listener = LocalListener::bind(&path).unwrap();
+        for payload in [b"one!", b"two!"] {
+            let client_path = path.clone();
+            let client = std::thread::spawn(move || {
+                let mut stream = LocalStream::connect(&client_path).unwrap();
+                stream.write_all(payload).unwrap();
+            });
+            let mut server = listener.accept().unwrap();
+            let mut request = [0u8; 4];
+            server.read_exact(&mut request).unwrap();
+            assert_eq!(&request, payload);
+            client.join().unwrap();
+        }
+        listener.close();
     }
 }

@@ -32,7 +32,9 @@ mod tests {
     fn token_hex_has_expected_length_and_alphabet() {
         let token = token_hex(32).unwrap();
         assert_eq!(token.len(), 64);
-        assert!(token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(token
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert_ne!(token, token_hex(32).unwrap());
     }
 

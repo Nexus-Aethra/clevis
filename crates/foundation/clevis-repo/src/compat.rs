@@ -4,10 +4,10 @@
 //! protected by a private DACL (see `clevis-platform`) and mode changes are a
 //! no-op. Cross-process locking lives in `clevis_platform::lock`.
 
-use std::io;
-use std::path::Path;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
+use std::io;
+use std::path::Path;
 
 /// Lets call sites keep the POSIX `OpenOptionsExt::mode` builder call on all
 /// targets; it is a no-op on Windows where ACLs govern access.

@@ -69,7 +69,12 @@ impl Drop for NativeLibrary {
         drop(library);
         #[cfg(windows)]
         if let Some(dir) = self.cleanup_dir.take() {
-            let _ = std::fs::remove_dir_all(dir);
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                eprintln!(
+                    "clevis-platform: failed to remove private library copy {}: {error}",
+                    dir.display()
+                );
+            }
         }
     }
 }
@@ -130,9 +135,6 @@ mod imp {
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_COPY: AtomicU64 = AtomicU64::new(1);
 
     pub(super) fn load_verified(
         path: &Path,
@@ -159,7 +161,12 @@ mod imp {
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
-            crate::fs::restrict_file(&copy_path)
+            crate::fs::restrict_file(&copy_path)?;
+            // The host loader searches the package directory next to the main
+            // DLL; reproduce that layout so sibling dependencies of the main
+            // artifact resolve identically inside the worker. Only the main
+            // artifact is covered by the SHA-256 check above.
+            copy_sibling_libraries(path, &copy_dir)
         })();
         if let Err(error) = write_result {
             let _ = std::fs::remove_dir_all(&copy_dir);
@@ -178,10 +185,48 @@ mod imp {
         }
     }
 
+    /// Copy non-primary `.dll` files that sit next to the plugin into the
+    /// private load directory, matching `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`
+    /// dependency resolution used by the in-process host loader.
+    fn copy_sibling_libraries(source: &Path, copy_dir: &Path) -> io::Result<()> {
+        let Some(main_name) = source.file_name() else {
+            return Ok(());
+        };
+        let Some(parent) = source
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            return Ok(());
+        };
+        let entries = match std::fs::read_dir(parent) {
+            Ok(entries) => entries,
+            Err(_) => return Ok(()),
+        };
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if !entry_path.is_file() || entry.file_name() == main_name {
+                continue;
+            }
+            let is_dll = entry_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("dll"))
+                .unwrap_or(false);
+            if !is_dll {
+                continue;
+            }
+            let destination = copy_dir.join(entry.file_name());
+            std::fs::copy(&entry_path, &destination)?;
+            let _ = crate::fs::restrict_file(&destination);
+        }
+        Ok(())
+    }
+
     fn private_copy_dir() -> Result<PathBuf, LibraryError> {
-        let nonce = NEXT_COPY.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join("clevis-worker-libs");
         crate::fs::ensure_private_dir(&root).map_err(LibraryError::Io)?;
+        // Random suffix avoids collisions with crash leftovers after PID reuse.
+        let nonce = crate::random::token_hex(8).map_err(LibraryError::Io)?;
         let dir = root.join(format!("{}-{nonce}", std::process::id()));
         crate::fs::ensure_private_dir(&dir).map_err(LibraryError::Io)?;
         Ok(dir)
@@ -199,5 +244,67 @@ mod imp {
         Err(LibraryError::Load(
             "native plugin loading is unsupported on this target".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_path(tag: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "clevis-platform-library-{tag}-{}-{unique}.bin",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn missing_library_is_an_io_error() {
+        let path = temp_path("missing");
+        let error = NativeLibrary::load_verified(&path, "")
+            .err()
+            .expect("missing library must fail");
+        assert!(matches!(error, LibraryError::Io(_)));
+    }
+
+    #[test]
+    fn hash_mismatch_is_reported_before_loading() {
+        let path = temp_path("hash");
+        std::fs::write(&path, b"not a real library").unwrap();
+        let error = NativeLibrary::load_verified(&path, &"0".repeat(64))
+            .err()
+            .expect("hash mismatch must fail");
+        assert!(matches!(error, LibraryError::HashMismatch { .. }));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn invalid_library_cleans_up_private_copy() {
+        let path = temp_path("invalid");
+        std::fs::write(&path, b"not a real library").unwrap();
+        let error = NativeLibrary::load_verified(&path, "")
+            .err()
+            .expect("invalid library must fail");
+        assert!(matches!(error, LibraryError::Load(_)));
+        let _ = std::fs::remove_file(&path);
+        #[cfg(windows)]
+        {
+            let root = std::env::temp_dir().join("clevis-worker-libs");
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                let leaked = entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(&format!("{}-", std::process::id()))
+                    })
+                    .count();
+                assert_eq!(leaked, 0, "failed load must remove its private copy");
+            }
+        }
     }
 }

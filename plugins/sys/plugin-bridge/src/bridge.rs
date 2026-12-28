@@ -266,7 +266,8 @@ fn peer_matches(stream: &LocalStream, expected_pid: Option<u32>) -> bool {
 }
 
 fn random_token() -> Result<String, String> {
-    clevis_platform::random::token_hex(32).map_err(|error| format!("generate worker token: {error}"))
+    clevis_platform::random::token_hex(32)
+        .map_err(|error| format!("generate worker token: {error}"))
 }
 
 struct Group {
@@ -766,6 +767,8 @@ struct PluginState {
     plugin_groups: Mutex<HashMap<String, (String, u64)>>,
     host: SharedHost,
     shutdown: AtomicBool,
+    listener: Mutex<Option<Arc<LocalListener>>>,
+    accept_thread: Mutex<Option<thread::JoinHandle<()>>>,
     next_conn: AtomicU64,
     restart_delay: Duration,
     ready_timeout: Duration,
@@ -774,27 +777,32 @@ struct PluginState {
 
 impl PluginState {
     fn bind_and_start(self: &Arc<Self>) -> Result<(), RpcError> {
-        let listener = LocalListener::bind(&self.socket_path).map_err(|error| {
+        let listener = Arc::new(LocalListener::bind(&self.socket_path).map_err(|error| {
             RpcError::new(
                 "BRIDGE_INIT",
                 format!("bind {}: {error}", self.socket_path.display()),
             )
-        })?;
+        })?);
+        let accept_listener = listener.clone();
         let state = self.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("clevis-plugin-bridge-accept".into())
             .spawn(move || loop {
                 if state.shutdown.load(Ordering::Acquire) {
                     break;
                 }
-                match listener.accept() {
+                match accept_listener.accept() {
                     Ok(stream) => {
                         let state = state.clone();
                         let _ = thread::Builder::new()
                             .name("clevis-plugin-bridge-conn".into())
                             .spawn(move || state.handle_connection(stream));
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => break,
                     Err(error) => {
+                        if state.shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
                         eprintln!("plugin-bridge accept failed: {error}");
                         thread::sleep(Duration::from_millis(10));
                     }
@@ -803,6 +811,8 @@ impl PluginState {
             .map_err(|error| {
                 RpcError::new("BRIDGE_INIT", format!("spawn accept thread: {error}"))
             })?;
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
+        *self.accept_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         Ok(())
     }
 
@@ -1378,6 +1388,25 @@ impl PluginState {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
+        // Stop the accept loop and join it before returning: on Windows the
+        // named pipe name must be released while the DLL is still loaded, and
+        // no thread may keep executing code in this library after it unloads.
+        if let Some(listener) = self
+            .listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            listener.close();
+        }
+        if let Some(handle) = self
+            .accept_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = handle.join();
+        }
         let groups: Vec<Arc<Group>> = self
             .groups
             .lock()
@@ -1477,6 +1506,8 @@ impl Plugin for PluginBridge {
                 next_call_id: Arc::new(AtomicU64::new(1)),
             },
             shutdown: AtomicBool::new(false),
+            listener: Mutex::new(None),
+            accept_thread: Mutex::new(None),
             next_conn: AtomicU64::new(1),
             restart_delay: Duration::from_millis(config.restart_delay_ms.max(10)),
             ready_timeout: Duration::from_millis(config.ready_timeout_ms.max(100)),

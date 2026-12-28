@@ -1237,11 +1237,14 @@ fn resolve_bridge_worker_path() -> PathBuf {
             }
         }
     }
-    PathBuf::from(clevis_platform::paths::executable_file_name("clevis-worker"))
+    PathBuf::from(clevis_platform::paths::executable_file_name(
+        "clevis-worker",
+    ))
 }
 
 fn generate_bridge_token() -> Result<String, String> {
-    clevis_platform::random::token_hex(32).map_err(|error| format!("generate bridge token: {error}"))
+    clevis_platform::random::token_hex(32)
+        .map_err(|error| format!("generate bridge token: {error}"))
 }
 
 fn cleanup_loaded(runtime: &Arc<Runtime>, loaded: &[String]) {

@@ -398,12 +398,13 @@ fn load_plugin(
             ),
         })?;
     let (api, descriptor) = unsafe {
-        let entry: Symbol<PluginEntryFn> = library
-            .library()
-            .get(PLUGIN_ENTRY_SYMBOL)
-            .map_err(|error| {
-                RpcError::new("ABI_MISMATCH", format!("missing entry symbol: {error}"))
-            })?;
+        let entry: Symbol<PluginEntryFn> =
+            library
+                .library()
+                .get(PLUGIN_ENTRY_SYMBOL)
+                .map_err(|error| {
+                    RpcError::new("ABI_MISMATCH", format!("missing entry symbol: {error}"))
+                })?;
         let api = entry();
         let descriptor_fn: Symbol<PluginDescriptorFn> = library
             .library()
