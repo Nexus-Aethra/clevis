@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x9f74862f1bc83946;
+pub const INTERFACE_HASH: u64 = 0x2ad04c4cae44e872;
 pub const PLUGIN_ID: &str = "plugins-repo";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Plugin repository manager over the host plugin directory: installed inventory, enable intent, external import and remote sources";
@@ -99,7 +99,7 @@ pub mod provides {
     pub mod common_plugins_repo {
         pub const PATH: &str = "/common/plugins-repo";
         pub const VERSION: u32 = 1;
-        pub const DESCRIPTION: &str = "Plugin repository manager with JSON payloads: inventory, enable intent, external inspection/import and file remote sources";
+        pub const DESCRIPTION: &str = "Plugin repository manager with JSON payloads: inventory, enable intent, portable package export/import, and file remote sources";
         pub const STATUS: &str = "status";
         pub const STATUS_KIND: &str = "rpc";
         pub const LIST: &str = "list";
@@ -110,6 +110,12 @@ pub mod provides {
         pub const INSPECT_KIND: &str = "rpc";
         pub const IMPORT_PATH: &str = "import_path";
         pub const IMPORT_PATH_KIND: &str = "rpc";
+        pub const IMPORT_ARCHIVE: &str = "import_archive";
+        pub const IMPORT_ARCHIVE_KIND: &str = "rpc";
+        pub const EXPORT_PLUGIN: &str = "export_plugin";
+        pub const EXPORT_PLUGIN_KIND: &str = "rpc";
+        pub const EXPORT_BUNDLE: &str = "export_bundle";
+        pub const EXPORT_BUNDLE_KIND: &str = "rpc";
         pub const SOURCES_LIST: &str = "sources_list";
         pub const SOURCES_LIST_KIND: &str = "rpc";
         pub const SOURCE_ADD: &str = "source_add";
