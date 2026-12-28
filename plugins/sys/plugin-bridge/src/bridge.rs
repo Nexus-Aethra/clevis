@@ -1789,6 +1789,39 @@ mod tests {
         (client, server)
     }
 
+    #[test]
+    fn worker_launch_command_args_use_plugin_process_and_bridge_options() {
+        let launch = WorkerLaunch {
+            program: PathBuf::from("/opt/clevis-host"),
+            prefix_args: vec![
+                OsString::from("plugin-process"),
+                OsString::from("/opt/plugin-bridge.so"),
+            ],
+        };
+        let args = launch.command_args(
+            "g1",
+            std::path::Path::new("/tmp/bridge-g1.sock"),
+            "secret-token",
+        );
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("plugin-process"),
+                OsString::from("/opt/plugin-bridge.so"),
+                OsString::from("--socket"),
+                OsString::from("/tmp/bridge-g1.sock"),
+                OsString::from("--group"),
+                OsString::from("g1"),
+                OsString::from("--token"),
+                OsString::from("secret-token"),
+            ]
+        );
+        assert_eq!(
+            launch.display(),
+            "/opt/clevis-host plugin-process /opt/plugin-bridge.so"
+        );
+    }
+
     fn spec(plugin_id: &str, generation_id: u64) -> RemotePluginSpec {
         RemotePluginSpec {
             plugin_id: plugin_id.into(),

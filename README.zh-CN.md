@@ -255,7 +255,7 @@ export_plugin!(PluginA, "plugin-a", "0.1.0");
 | `caller_id / caller_mount` | HostApi v7/v8 调用方身份与生效挂载路径 |
 | `interfaces_list / gateway_invoke / gateway_audit` | HostApi v11 受控网关回调（自 v9 前缀引入）：活动接口目录、经真实调用方授权的一元转发、强制 actor 审计 |
 
-协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。当前唯一支持的标准是 HostApi **v11**（`ABI_VERSION` 仍为 6，descriptor 为 `api_min=api_max=11`）：网关回调之后尾部依次为 `vkernel_id`、`kernel_data_call`、`kernel_service_call`（多实例/v-kernel）与 `bridge_call`（plugin-bridge/worker）。不存在 v9/v10 兼容或 effective 降级：所有旧范围（`1..=9`、`9..=11`、`10..=11`、`10..=10` 等）都会被 loader 与 clevis-worker 以 `AbiMismatch` 拒绝，需用 v11 SDK 重新编译（详见 `doc/rpc-v1.md`）。
+协议版本校验拒绝与 `RPC_VERSION` 不匹配的请求；`RpcRequest`、控制信封和 descriptor 字段均带显式版本。`export_plugin!(Plugin, "id", "version")` 同时导出 `clevis_plugin_entry` 与静态 descriptor，加载前会校验 ABI、API 范围、id/version、interface hash、state schema 与 artifact digest。当前唯一支持的标准是 HostApi **v11**（`ABI_VERSION` 仍为 6，descriptor 为 `api_min=api_max=11`）：网关回调之后尾部依次为 `vkernel_id`、`kernel_data_call`、`kernel_service_call`（多实例/v-kernel）与 `bridge_call`（plugin-bridge/worker）。不存在 v9/v10 兼容或 effective 降级：所有旧范围（`1..=9`、`9..=11`、`10..=11`、`10..=10` 等）都会被 loader 与内嵌 worker 运行时以 `AbiMismatch` 拒绝，需用 v11 SDK 重新编译（详见 `doc/rpc-v1.md`）。
 
 ---
 

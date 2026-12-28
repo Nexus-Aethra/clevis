@@ -713,8 +713,8 @@ impl Kernel {
         let order = order_plugins(&entries, &record.plugins);
         let mut loaded = Vec::new();
         // Worker-host coexistence: when the system `plugin-bridge` artifact is
-        // present in the catalog, give this v-kernel a private bridge socket,
-        // worker path and token, load the plugin before any selected plugin and
+        // present in the catalog, give this v-kernel a private bridge socket
+        // and token, load the plugin before any selected plugin and
         // install its BridgeClient. Policy and worker groups therefore stay
         // isolated per v-kernel; without the artifact the runtime is unchanged.
         let bridge = self.bootstrap_vkernel_bridge(&runtime, &vk_id, &entries)?;
@@ -822,7 +822,7 @@ impl Kernel {
     /// runtime and installs a private [`BridgeClient`].
     ///
     /// Each v-kernel gets its own Unix socket under the opaque runtime `run/`
-    /// directory, its own random host token and its own worker path, so bridge
+    /// directory and its own random host token, so bridge
     /// policy and plugin-owned worker processes never cross
     /// v-kernel boundaries. Returns `None` when no `plugin-bridge` artifact is
     /// cataloged (the common headless/unit-test setup).
