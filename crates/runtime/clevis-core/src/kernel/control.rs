@@ -1,223 +1,18 @@
-use clevis_kernel_api::{KernelDataOp, KernelDataRequest, VKernelId};
+use clevis_kernel_api::{KernelDataOp, VKernelId};
 use clevis_rpc::{
     VKernelConfigRequest, VKernelConfigResponse, VKernelCreateRequest, VKernelCurrentResponse,
     VKernelGrantRequest, VKernelGrantResponse,
 };
 use clevis_trust::{hex_decode, hex_encode};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 
-use super::context::{CallOrigin, KernelCallContext};
+use super::context::CallOrigin;
 use super::{Kernel, VKernelSpec};
 use crate::CoreError;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CallPayload {
-    service: String,
-    method: String,
-    #[serde(default)]
-    payload: Option<String>,
-    #[serde(default)]
-    payload_hex: Option<String>,
-    #[serde(default = "default_caller")]
-    caller: String,
-}
-
-fn default_caller() -> String {
-    "cli".into()
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KernelGcPayload {
-    #[serde(default)]
-    dry_run: Option<bool>,
-    #[serde(default)]
-    grace_ms: Option<u64>,
-    #[serde(default)]
-    retain: Option<u64>,
-    #[serde(default)]
-    repo: Option<bool>,
-    #[serde(default)]
-    data: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VKernelBackupRequest {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    vkernel: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VKernelRestoreRequest {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    vkernel: Option<String>,
-    path: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VKernelUpgradeRequest {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    vkernel: Option<String>,
-    #[serde(default)]
-    revision: Option<u64>,
-    #[serde(default)]
-    plugins: Option<Vec<String>>,
-}
-
-fn parse_value(payload: &[u8]) -> Result<Value, CoreError> {
-    if payload.iter().all(|byte| byte.is_ascii_whitespace()) {
-        return Ok(Value::Object(Default::default()));
-    }
-    serde_json::from_slice(payload).map_err(|error| {
-        CoreError::kernel("BAD_REQUEST", format!("parse control payload: {error}"))
-    })
-}
-
-fn object_field_string(value: &Value, names: &[&str]) -> Result<Option<String>, CoreError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "control payload must be a JSON object"))?;
-    for name in names {
-        if let Some(field) = object.get(*name) {
-            if field.is_null() {
-                continue;
-            }
-            return field
-                .as_str()
-                .map(|text| Some(text.to_string()))
-                .ok_or_else(|| {
-                    CoreError::kernel("BAD_REQUEST", format!("field {name} must be a string"))
-                });
-        }
-    }
-    Ok(None)
-}
-
-fn object_field_bool(value: &Value, name: &str) -> Result<Option<bool>, CoreError> {
-    let Some(field) = value.get(name) else {
-        return Ok(None);
-    };
-    if field.is_null() {
-        return Ok(None);
-    }
-    field
-        .as_bool()
-        .map(Some)
-        .ok_or_else(|| CoreError::kernel("BAD_REQUEST", format!("field {name} must be a boolean")))
-}
-
-fn resolve_target(
-    payload_id: Option<&str>,
-    payload_vkernel: Option<&str>,
-    target_hint: Option<&VKernelId>,
-    kernel: &Kernel,
-) -> Result<VKernelId, CoreError> {
-    if let Some(id) = payload_id.or(payload_vkernel) {
-        return VKernelId::parse(id).map_err(|error| {
-            CoreError::kernel(
-                "VKERNEL_ID_INVALID",
-                format!("invalid v-kernel id {id:?}: {error}"),
-            )
-        });
-    }
-    if let Some(hint) = target_hint {
-        return Ok(hint.clone());
-    }
-    let current = kernel.current_vkernel();
-    VKernelId::parse(&current).map_err(|error| {
-        CoreError::kernel(
-            "VKERNEL_ID_INVALID",
-            format!("current v-kernel id {current:?} is invalid: {error}"),
-        )
-    })
-}
-
-fn clevis_core_summary(plan: &super::DataGcPlan) -> Value {
-    let summary = super::DataGcSummary::from(plan);
-    json!({
-        "dry_run": summary.dry_run,
-        "grace_ms": summary.grace_ms,
-        "removed_stores": summary.removed_stores,
-        "removed_blobs": summary.removed_blobs,
-        "skipped_grace_stores": summary.skipped_grace_stores,
-        "referenced_stores": summary.referenced_stores,
-    })
-}
-
-fn action_response(
-    kernel: &Kernel,
-    id: &VKernelId,
-    purged_data: Option<bool>,
-) -> Result<Vec<u8>, CoreError> {
-    let info = kernel.vkernel_info(id)?;
-    let mut value = json!({
-        "ok": true,
-        "vkernel": id.as_str(),
-        "info": info,
-    });
-    if let Some(purged) = purged_data {
-        value["purged_data"] = json!(purged);
-    }
-    serde_json::to_vec(&value).map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
-}
-
-fn execute_in_caller(
-    kernel: &Kernel,
-    vk_id: &VKernelId,
-    caller_plugin_id: &str,
-    op: KernelDataOp,
-    detail: Option<&str>,
-) -> Result<Option<Vec<u8>>, CoreError> {
-    let request = KernelDataRequest::new(kernel.core.next_request_id(), op);
-    let ctx = KernelCallContext {
-        vk_id: vk_id.clone(),
-        caller_plugin_id: caller_plugin_id.to_string(),
-        mount: None,
-        origin: CallOrigin::Control,
-    };
-    let response = kernel.execute_data_request_with_detail(&ctx, request, detail);
-    if response.ok {
-        Ok(response.payload)
-    } else {
-        let error = response.error.unwrap_or_else(|| {
-            clevis_kernel_api::DataError::new(
-                clevis_kernel_api::DataErrorCode::Engine,
-                "kernel data operation failed",
-            )
-        });
-        Err(CoreError::kernel(error.code.as_str(), error.message))
-    }
-}
-
-/// Migrates the profile's data_dir using the same validated copy+verify+atomic
-/// switch path as `clevis data-dir migrate` (old data_dir is retained).
-pub(crate) fn migrate_data_dir_for_profile(
-    profile: &clevis_repo::profile::Profile,
-    new_data_dir: &std::path::Path,
-) -> Result<clevis_repo::profile::MigrationOutcome, clevis_repo::profile::ProfileError> {
-    let standard_config_file = profile.config_root.join(clevis_repo::CONFIG_FILE_NAME);
-    if profile.config_file == standard_config_file {
-        clevis_repo::profile::migrate_profile(Some(&profile.config_root), None, new_data_dir)
-    } else {
-        clevis_repo::profile::migrate_profile(None, Some(&profile.config_file), new_data_dir)
-    }
-}
-
-fn profile_error_to_core(error: clevis_repo::profile::ProfileError) -> CoreError {
-    CoreError::kernel(error.code, error.message)
-}
+mod support;
+use support::*;
 
 /// Handles kernel/v-kernel control methods (JSON payloads). The same handler
 /// is used by the headless control socket and direct tests.
@@ -337,6 +132,31 @@ pub fn handle_control(
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }
+        "kernel.plugin_load" => {
+            let value = parse_value(payload)?;
+            let source = object_field_string(&value, &["source"])?.ok_or_else(|| {
+                CoreError::kernel("BAD_REQUEST", "kernel.plugin_load requires source")
+            })?;
+            let message = object_field_string(&value, &["message"])?;
+            let report = kernel.load_plugin_package(std::path::Path::new(&source), message)?;
+            let mut response = serde_json::to_value(&report)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))?;
+            if let Some(object) = response.as_object_mut() {
+                object.insert("ok".into(), json!(true));
+            }
+            serde_json::to_vec(&response)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.repo_status" => {
+            let status = kernel.plugin_repository_status()?;
+            let mut response = serde_json::to_value(&status)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))?;
+            if let Some(object) = response.as_object_mut() {
+                object.insert("ok".into(), json!(true));
+            }
+            serde_json::to_vec(&response)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
         "data_dir.show" | "data_dir.status" => {
             let profile = &kernel.core.profile;
             let format = clevis_repo::profile::read_layout_format(&profile.data_dir)
@@ -410,6 +230,14 @@ pub fn handle_control(
             let id = resolve_target(id_field.as_deref(), None, target_hint, kernel)?;
             let info = kernel.vkernel_info(&id)?;
             serde_json::to_vec(&info)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.plugins" | "vkernel.plugin_tree" => {
+            let value = parse_value(payload)?;
+            let id_field = object_field_string(&value, &["id", "vkernel"])?;
+            let id = resolve_target(id_field.as_deref(), None, target_hint, kernel)?;
+            let tree = kernel.plugin_tree(&id)?;
+            serde_json::to_vec(&tree)
                 .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }
         "vkernel.start" => {
@@ -623,6 +451,54 @@ pub fn handle_control(
             serde_json::to_vec(&json!({
                 "ok": true,
                 "vkernel": id.as_str(),
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.install" | "vkernel.plugin_install" => {
+            let value = parse_value(payload)?;
+            let id_field = object_field_string(&value, &["id", "vkernel"])?;
+            let id = resolve_target(id_field.as_deref(), None, target_hint, kernel)?;
+            let plugin_id =
+                object_field_string(&value, &["plugin_id", "plugin"])?.ok_or_else(|| {
+                    CoreError::kernel("BAD_REQUEST", "vkernel.install requires plugin_id")
+                })?;
+            let plugin_id = plugin_id.trim().to_string();
+            if plugin_id.is_empty() {
+                return Err(CoreError::kernel(
+                    "BAD_REQUEST",
+                    "vkernel.install requires a non-empty plugin_id",
+                ));
+            }
+            let info = kernel.install_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "info": info,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "vkernel.uninstall" | "vkernel.plugin_uninstall" => {
+            let value = parse_value(payload)?;
+            let id_field = object_field_string(&value, &["id", "vkernel"])?;
+            let id = resolve_target(id_field.as_deref(), None, target_hint, kernel)?;
+            let plugin_id =
+                object_field_string(&value, &["plugin_id", "plugin"])?.ok_or_else(|| {
+                    CoreError::kernel("BAD_REQUEST", "vkernel.uninstall requires plugin_id")
+                })?;
+            let plugin_id = plugin_id.trim().to_string();
+            if plugin_id.is_empty() {
+                return Err(CoreError::kernel(
+                    "BAD_REQUEST",
+                    "vkernel.uninstall requires a non-empty plugin_id",
+                ));
+            }
+            let info = kernel.uninstall_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "info": info,
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }

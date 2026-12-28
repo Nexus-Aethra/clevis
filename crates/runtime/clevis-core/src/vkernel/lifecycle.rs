@@ -224,7 +224,7 @@ impl Kernel {
         self.start_vkernel_locked(vk_id)
     }
 
-    fn start_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
+    pub(crate) fn start_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
                 "VKERNEL_NOT_FOUND",
@@ -282,7 +282,7 @@ impl Kernel {
         self.stop_vkernel_locked(vk_id)
     }
 
-    fn stop_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
+    pub(crate) fn stop_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
                 "VKERNEL_NOT_FOUND",
@@ -792,6 +792,31 @@ impl Kernel {
         })
     }
 
+    /// Builds a runtime from `record` only to verify that every pinned plugin
+    /// resolves, passes trust checks and loads successfully, then tears it
+    /// down without publishing it or mutating instance metadata. Used by the
+    /// kernel bootstrap loader before persisting a stopped instance update.
+    pub(crate) fn validate_record_loadable(&self, record: &VKernelRecord) -> Result<(), CoreError> {
+        let runtime = self.build_runtime(record)?;
+        let socket_path = runtime.runtime.bridge_client().map(|client| {
+            let path = client.socket_path().to_path_buf();
+            let _ = client.shutdown();
+            path
+        });
+        let shutdown = runtime.runtime.shutdown();
+        drop(runtime);
+        if let Some(path) = socket_path {
+            let _ = fs::remove_file(path);
+        }
+        shutdown.map_err(|error| {
+            CoreError::kernel(
+                "RUNTIME_SHUTDOWN_FAILED",
+                format!("shutdown preflight runtime: {error}"),
+            )
+        })?;
+        Ok(())
+    }
+
     /// Loads the system `plugin-bridge` plugin into a freshly built v-kernel
     /// runtime and installs a private [`BridgeClient`].
     ///
@@ -1253,7 +1278,7 @@ fn cleanup_loaded(runtime: &Arc<Runtime>, loaded: &[String]) {
     }
 }
 
-fn validate_requirements(
+pub(crate) fn validate_requirements(
     entry: &CatalogEntry,
     selected_services: &[String],
     enabled_services: &[String],

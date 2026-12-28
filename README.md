@@ -241,7 +241,7 @@ impl Plugin for PluginA {
 export_plugin!(PluginA, "plugin-a", "0.1.0");
 ~~~
 
-`export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances.
+`export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. The kernel keeps one global plugin repository/catalog and one shared `LibraryCache` for all v-kernels; `clevis plugin load <package-dir>` publishes into that repository, `clevis plugin catalog` lists loadable v-kernel plugins, and `clevis vkernel install <id> <plugin_id>` / `uninstall` attach a repository plugin to a specific instance (running instances restart with rollback on failure). See `doc/rpc-v1.md` §9. In the desktop UI, **Settings → Core** shows the currently active instances and lets you switch between them to inspect each instance's mounted plugin tree (`vkernel.plugins`).
 
 ### 04.4 ABI v6 HostApi
 

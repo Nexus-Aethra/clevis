@@ -803,6 +803,43 @@ pub struct VKernelListResponse {
     pub vkernels: Vec<VKernelInfo>,
 }
 
+/// One plugin mounted inside a v-kernel instance, used by the kernel-level
+/// plugin tree view (UI Core page). `mount` is empty when an instance is
+/// stopped and no catalog entry can supply a mount path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelPluginNode {
+    pub id: String,
+    #[serde(default)]
+    pub mount: String,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub trust_class: String,
+    /// `loaded` for a running instance runtime, `selected` for a stopped
+    /// instance record.
+    #[serde(default)]
+    pub state: String,
+    /// False for kernel bootstrap plugins (for example plugin-bridge) that
+    /// are auto-loaded for the instance rather than pinned in its record.
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// Control view of one v-kernel instance's plugin tree. Safe for UI display:
+/// contains no store_uid, physical store paths or plugin state/config data.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VKernelPluginTreeResponse {
+    pub format_version: u32,
+    pub id: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub running: bool,
+    pub phase: String,
+    pub plugins: Vec<VKernelPluginNode>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VKernelConfigRequest {

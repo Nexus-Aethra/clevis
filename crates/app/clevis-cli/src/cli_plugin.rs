@@ -1,3 +1,4 @@
+use crate::cli_support::control_raw_v2;
 use crate::*;
 
 pub(crate) fn permission_command(args: &[String], method: &str) -> Result<(), String> {
@@ -46,6 +47,8 @@ pub(crate) fn plugin(args: &[String]) -> Result<(), String> {
         "status" => plugin_status(&args[1..]),
         "install" => install_cmd(&args[1..], false),
         "update" => install_cmd(&args[1..], true),
+        "load" => plugin_load(&args[1..]),
+        "catalog" => plugin_catalog(&args[1..]),
         "build" => build_cmd(&args[1..]),
         "admit" => plugin_admit(&args[1..]),
         other => Err(format!("unknown plugin command: {other}")),
@@ -260,6 +263,58 @@ pub(crate) fn plugin_status(args: &[String]) -> Result<(), String> {
         index += 1;
     }
     let response = control_raw(&socket, "status", &json!({}))?;
+    println!("{response}");
+    Ok(())
+}
+
+pub(crate) fn plugin_load(args: &[String]) -> Result<(), String> {
+    let mut source: Option<String> = None;
+    let mut message: Option<String> = None;
+    let mut socket = default_control_socket();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--message" => {
+                index += 1;
+                message = Some(args.get(index).ok_or("--message requires a value")?.clone());
+            }
+            "--socket" => {
+                index += 1;
+                socket = PathBuf::from(args.get(index).ok_or("--socket requires a path")?);
+            }
+            other if source.is_none() && !other.starts_with("--") => {
+                source = Some(other.to_string())
+            }
+            other => return Err(format!("unknown option: {other}")),
+        }
+        index += 1;
+    }
+    let source = source.ok_or("plugin load requires <package-dir>")?;
+    let source = std::fs::canonicalize(&source)
+        .map_err(|error| format!("resolve package dir {source}: {error}"))?;
+    let mut payload = json!({"source": source.to_string_lossy()});
+    if let Some(message) = message {
+        payload["message"] = json!(message);
+    }
+    let response = control_raw_v2(&socket, None, "kernel.plugin_load", &payload)?;
+    println!("{response}");
+    Ok(())
+}
+
+pub(crate) fn plugin_catalog(args: &[String]) -> Result<(), String> {
+    let mut socket = default_control_socket();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--socket" => {
+                index += 1;
+                socket = PathBuf::from(args.get(index).ok_or("--socket requires a path")?);
+            }
+            other => return Err(format!("unknown option: {other}")),
+        }
+        index += 1;
+    }
+    let response = control_raw_v2(&socket, None, "kernel.plugins", &json!({}))?;
     println!("{response}");
     Ok(())
 }

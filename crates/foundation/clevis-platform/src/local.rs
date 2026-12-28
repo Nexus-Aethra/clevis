@@ -99,6 +99,10 @@ mod imp {
     #[cfg(not(target_os = "linux"))]
     fn close_wakeup(_fd: WakeFd) {}
 
+    fn listener_closed() -> io::Error {
+        io::Error::new(io::ErrorKind::Interrupted, "listener closed")
+    }
+
     pub struct LocalListener {
         inner: Arc<ListenerInner>,
     }
