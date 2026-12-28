@@ -9,8 +9,28 @@ use clevis_rpc::{VKernelInfo, VKernelPluginNode};
 use clevis_ui::{UiNode, UiSurface, UiTextStyle, UiTone, DEFAULT_SETTINGS_CATEGORY};
 use serde_json::json;
 
-fn render_plugin_tree_group(group: &PluginTreeGroup<'_>, id_prefix: &str, out: &mut Vec<UiNode>) {
+const MAX_TREE_PLUGINS: usize = 40;
+const MAX_TREE_GROUPS: usize = 60;
+
+#[derive(Default)]
+struct TreeRenderBudget {
+    plugins_rendered: usize,
+    groups_rendered: usize,
+    truncated: bool,
+}
+
+fn render_plugin_tree_group(
+    group: &PluginTreeGroup<'_>,
+    id_prefix: &str,
+    out: &mut Vec<UiNode>,
+    budget: &mut TreeRenderBudget,
+) {
     for (index, plugin) in group.plugins.iter().enumerate() {
+        if budget.plugins_rendered >= MAX_TREE_PLUGINS {
+            budget.truncated = true;
+            continue;
+        }
+        budget.plugins_rendered += 1;
         let safe = node_id_part(&plugin.id);
         let mut children = vec![badge_raw(
             &format!("{id_prefix}.plugin.{safe}.{index}.id"),
@@ -70,13 +90,18 @@ fn render_plugin_tree_group(group: &PluginTreeGroup<'_>, id_prefix: &str, out: &
         ));
     }
     for (name, child) in &group.groups {
+        if budget.groups_rendered >= MAX_TREE_GROUPS {
+            budget.truncated = true;
+            continue;
+        }
+        budget.groups_rendered += 1;
         let child_id = format!("{id_prefix}.group.{}", node_id_part(name));
         let mut children = vec![raw_text(
             &format!("{child_id}.path"),
             &child.path,
             UiTextStyle::Label,
         )];
-        render_plugin_tree_group(child, &child_id, &mut children);
+        render_plugin_tree_group(child, &child_id, &mut children, budget);
         out.push(panel(&format!("{child_id}.panel"), None, None, children));
     }
 }
@@ -332,7 +357,6 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                                 UiTextStyle::Small,
                             ));
                         } else {
-                            const MAX_TREE_PLUGINS: usize = 100;
                             let total_plugins = tree.plugins.len();
                             tree_children.push(raw_text(
                                 "clevis.core.instances.tree.count",
@@ -343,24 +367,31 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                                 tree.plugins.iter().take(MAX_TREE_PLUGINS).collect();
                             let root = build_plugin_tree(&refs);
                             let mut nodes = Vec::new();
+                            let mut budget = TreeRenderBudget::default();
                             render_plugin_tree_group(
                                 &root,
                                 "clevis.core.instances.tree",
                                 &mut nodes,
+                                &mut budget,
                             );
                             tree_children.push(column(
                                 "clevis.core.instances.tree.nodes",
                                 2,
                                 nodes,
                             ));
-                            if total_plugins > refs.len() {
-                                tree_children.push(raw_text(
-                                    "clevis.core.instances.tree.truncated",
+                            if budget.truncated || total_plugins > budget.plugins_rendered {
+                                let notice = if budget.plugins_rendered < total_plugins {
                                     format!(
                                         "Showing first {} of {} plugins",
-                                        refs.len(),
-                                        total_plugins
-                                    ),
+                                        budget.plugins_rendered, total_plugins
+                                    )
+                                } else {
+                                    "Some plugin groups are hidden because the tree exceeds the display budget."
+                                        .to_string()
+                                };
+                                tree_children.push(raw_text(
+                                    "clevis.core.instances.tree.truncated",
+                                    notice,
                                     UiTextStyle::Small,
                                 ));
                             }

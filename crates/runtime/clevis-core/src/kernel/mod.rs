@@ -175,6 +175,9 @@ pub struct KernelCore {
     pub(crate) grants: Mutex<BTreeMap<String, clevis_rpc::PermissionStore>>,
     pub(crate) current: Mutex<String>,
     pub(crate) catalog: RwLock<PluginCatalog>,
+    /// Serializes catalog reloads with dynamic plugin-dir registration so a
+    /// concurrently registered directory is never lost by an in-flight reload.
+    pub(crate) catalog_update_lock: Mutex<()>,
     pub(crate) trust_policy: TrustMode,
     pub(crate) trust_store: TrustStore,
     pub(crate) services: Mutex<services::KernelServices>,
@@ -474,6 +477,7 @@ impl Kernel {
             grants: Mutex::new(grants_meta.vkernels),
             current: Mutex::new(current),
             catalog: RwLock::new(catalog),
+            catalog_update_lock: Mutex::new(()),
             trust_policy,
             trust_store,
             services: Mutex::new(services::KernelServices::default()),
@@ -512,6 +516,11 @@ impl Kernel {
     }
 
     pub fn register_plugin_dir(&self, dir: impl Into<PathBuf>) -> Result<(), CoreError> {
+        let _catalog_update = self
+            .core
+            .catalog_update_lock
+            .lock()
+            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "catalog update lock poisoned"))?;
         let dir = dir.into();
         let mut added_dir = false;
         {

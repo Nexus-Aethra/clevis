@@ -792,10 +792,11 @@ impl Kernel {
         })
     }
 
-    /// Builds a runtime from `record` only to verify that every pinned plugin
-    /// resolves, passes trust checks and loads successfully, then tears it
-    /// down without publishing it or mutating instance metadata. Used by the
-    /// kernel bootstrap loader before persisting a stopped instance update.
+    /// Builds a runtime from `record` only to verify that the entire selected
+    /// plugin set resolves, passes trust checks and loads successfully, then
+    /// tears it down without publishing it or mutating instance metadata. Used
+    /// by the kernel bootstrap loader before persisting a stopped instance
+    /// update, so a pre-existing bad plugin also fails this fail-closed check.
     pub(crate) fn validate_record_loadable(&self, record: &VKernelRecord) -> Result<(), CoreError> {
         let runtime = self.build_runtime(record)?;
         let socket_path = runtime.runtime.bridge_client().map(|client| {

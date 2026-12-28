@@ -19,7 +19,7 @@ use clevis_rpc::{
 
 use super::catalog::CatalogEntry;
 use super::meta::{write_json_file, VKernelRecord, VKERNEL_RECORD_FORMAT_VERSION};
-use super::{normalize_plugins, Kernel};
+use super::{normalize_plugins, Kernel, VKernelLiveState};
 use crate::vkernel::lifecycle::validate_requirements;
 use crate::CoreError;
 
@@ -28,9 +28,9 @@ fn lock_error<T>(_: T) -> CoreError {
 }
 
 impl Kernel {
-    /// Resolve the newest installable artifact for `plugin_id`: the global
-    /// repository head takes precedence; direct catalog/plugin-dir entries are
-    /// used as a fallback for kernel/test setups without a repository.
+    /// Resolve the newest installable artifact for `plugin_id`. An initialized
+    /// global repository is authoritative; direct catalog/plugin-dir entries
+    /// are only a fallback for profiles whose repository is not initialized.
     fn resolve_install_entry(
         &self,
         plugin_id: &str,
@@ -86,6 +86,16 @@ impl Kernel {
                         Some(head.revision),
                     ));
                 }
+                // An initialized repository is authoritative: never silently
+                // fall back to legacy plugin-dir/catalog entries for a plugin
+                // that is absent from the repository head.
+                return Err(CoreError::kernel(
+                    "PLUGIN_NOT_FOUND",
+                    format!(
+                        "plugin {plugin_id} is not present in the kernel repository at revision {}",
+                        head.revision
+                    ),
+                ));
             }
             Err(RepoError::NotInitialized { .. }) => {}
             Err(error) => {
@@ -165,7 +175,7 @@ impl Kernel {
             plugins,
             pins,
             store_binding: record.store_binding.clone(),
-            repo_revision: repo_revision.or(record.repo_revision),
+            repo_revision,
             // Installing a plugin changes the plugin set, so any upgrade
             // rollback snapshot from an older generation is no longer valid.
             rollback: None,
@@ -187,18 +197,18 @@ impl Kernel {
         plugin_id: &str,
     ) -> Result<VKernelInfo, CoreError> {
         let _lifecycle = self.lifecycle_lock.lock().map_err(lock_error)?;
-        if plugin_id == BRIDGE_PLUGIN_ID {
-            return Err(CoreError::kernel(
-                "PLUGIN_BOOTSTRAPPED",
-                "plugin-bridge is kernel-bootstrapped for every v-kernel and cannot be uninstalled",
-            ));
-        }
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
                 "VKERNEL_NOT_FOUND",
                 format!("v-kernel {vk_id} does not exist"),
             )
         })?;
+        if plugin_id == BRIDGE_PLUGIN_ID {
+            return Err(CoreError::kernel(
+                "PLUGIN_BOOTSTRAPPED",
+                "plugin-bridge is kernel-bootstrapped for every v-kernel and cannot be uninstalled",
+            ));
+        }
         if !record.plugins.iter().any(|id| id == plugin_id) {
             return Err(CoreError::kernel(
                 "PLUGIN_NOT_INSTALLED",
@@ -215,6 +225,11 @@ impl Kernel {
         )?;
         let mut pins = record.pins.clone();
         pins.remove(plugin_id);
+        let repo_revision = if plugins.is_empty() {
+            None
+        } else {
+            record.repo_revision
+        };
         let updated = VKernelRecord {
             format_version: VKERNEL_RECORD_FORMAT_VERSION,
             id: record.id.clone(),
@@ -225,7 +240,7 @@ impl Kernel {
             plugins,
             pins,
             store_binding: record.store_binding.clone(),
-            repo_revision: record.repo_revision,
+            repo_revision,
             // Uninstalling also changes the plugin set and invalidates any
             // old upgrade rollback snapshot.
             rollback: None,
@@ -252,8 +267,10 @@ impl Kernel {
         if was_running {
             self.stop_vkernel_locked(vk_id)?;
         } else {
-            // Stopped instances have no runtime to restart, so validate that
-            // the new selection can actually be loaded before persisting it.
+            // Stopped instances have no runtime to restart, so validate the
+            // whole updated selection (including previously installed plugins)
+            // before persisting it. A pre-existing bad plugin must be removed
+            // before unrelated installs can pass this fail-closed preflight.
             self.validate_record_loadable(&updated_record)?;
         }
         if let Err(error) = write_json_file(
@@ -278,6 +295,29 @@ impl Kernel {
                     );
                     return Err(CoreError::kernel("ROLLBACK_FAILED", detail));
                 }
+                let _ = self.core.audit_event(
+                    vk_id.as_str(),
+                    "kernel",
+                    operation,
+                    plugin_id,
+                    None,
+                    None,
+                    "error",
+                    &format!(
+                        "{operation} failed to write record: {error}; previous runtime restarted"
+                    ),
+                );
+            } else {
+                let _ = self.core.audit_event(
+                    vk_id.as_str(),
+                    "kernel",
+                    operation,
+                    plugin_id,
+                    None,
+                    None,
+                    "error",
+                    &format!("{operation} failed to write record: {error}"),
+                );
             }
             return Err(error);
         }
@@ -350,6 +390,11 @@ impl Kernel {
                 return Err(CoreError::kernel("ROLLBACK_FAILED", detail));
             }
         }
+        if !was_running {
+            // A successful preflight replaces any stale failure from an older
+            // start attempt; phase should no longer report that obsolete error.
+            self.set_live_state(vk_id.as_str(), VKernelLiveState::Stopped);
+        }
         let _ = self.core.audit_event(
             vk_id.as_str(),
             "kernel",
@@ -411,12 +456,11 @@ impl Kernel {
             for plugin_id in &record.plugins {
                 let (layer, trust_class, pinned, mount) = match record.pins.get(plugin_id) {
                     Some(pin) => {
+                        // Display-only lookup avoids re-hashing pinned packages
+                        // on every UI poll; runtime start still verifies hashes.
                         let mount = self
                             .core
-                            .resolve_pinned_entry(plugin_id, pin)
-                            .ok()
-                            .and_then(|entry| entry.manifest.plugin.mount.clone())
-                            .and_then(|mount| normalize_path(&mount))
+                            .resolve_pinned_mount_for_display(plugin_id, pin)
                             .unwrap_or_default();
                         (pin.layer.clone(), pin.trust_class.clone(), true, mount)
                     }
