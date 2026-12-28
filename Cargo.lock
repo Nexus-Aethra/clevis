@@ -903,6 +903,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-common-cicd"
+version = "0.1.0"
+dependencies = [
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+ "clevis-trust",
+ "flate2",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "clevis-common-gateway"
 version = "0.1.0"
 dependencies = [
