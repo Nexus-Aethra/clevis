@@ -62,6 +62,120 @@ impl Manifest {
                 message: format!("unsupported backend: {}", self.plugin.backend),
             });
         }
+        if !self.direct_provides.is_empty() || !self.direct_imports.is_empty() {
+            if self.plugin.backend != "native" {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: "direct declarations require backend native".into(),
+                });
+            }
+            if self.plugin.layer != Layer::VKernel {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: "direct declarations are restricted to layer v-kernel in v0".into(),
+                });
+            }
+        }
+        let mut direct_imports = HashSet::new();
+        for spec in &self.direct_provides {
+            validate_path(&spec.path, line)?;
+            if spec.trust != DIRECT_TRUST_TRUSTED_NATIVE {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct provide {}: unsupported trust {} (expected trusted-native)",
+                        spec.path, spec.trust
+                    ),
+                });
+            }
+            if spec.direct_abi_version == 0 {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!("direct provide {}: ABI version must be >= 1", spec.path),
+                });
+            }
+            if !is_identifier(&spec.symbol) {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct provide {}: invalid symbol {}",
+                        spec.path, spec.symbol
+                    ),
+                });
+            }
+            let Some(regular) = self.provides.iter().find(|item| item.path == spec.path) else {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct provide {}: matching provide declaration is required",
+                        spec.path
+                    ),
+                });
+            };
+            if regular.version != spec.api_version {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct provide {}: api version {} does not match provide version {}",
+                        spec.path, spec.api_version, regular.version
+                    ),
+                });
+            }
+        }
+        for spec in &self.direct_imports {
+            validate_path(&spec.path, line)?;
+            if spec.trust != DIRECT_TRUST_TRUSTED_NATIVE {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct import {}: unsupported trust {} (expected trusted-native)",
+                        spec.path, spec.trust
+                    ),
+                });
+            }
+            if spec.direct_abi_version == 0 {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!("direct import {}: ABI version must be >= 1", spec.path),
+                });
+            }
+            if !direct_imports.insert((spec.path.clone(), spec.api_version)) {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "duplicate direct import: {} {}",
+                        spec.path, spec.api_version
+                    ),
+                });
+            }
+            let Some(regular) = self.imports.iter().find(|item| item.path == spec.path) else {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct import {}: matching import declaration is required",
+                        spec.path
+                    ),
+                });
+            };
+            if regular.version != spec.api_version {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct import {}: api version {} does not match import version {}",
+                        spec.path, spec.api_version, regular.version
+                    ),
+                });
+            }
+            if regular.optional == spec.required {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!(
+                        "direct import {}: required flag must match import optional flag",
+                        spec.path
+                    ),
+                });
+            }
+        }
         if let Some(mount) = &self.plugin.mount {
             validate_path(mount, line)?;
             if mount.starts_with("/system") && mount != "/system" && !mount.starts_with("/system/")

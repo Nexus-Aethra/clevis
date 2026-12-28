@@ -48,6 +48,31 @@ pub struct Manifest {
     pub types: Vec<TypeSpec>,
     pub imports: Vec<ImportSpec>,
     pub provides: Vec<ProvideSpec>,
+    /// Direct C ABI services provided by this plugin in the same process.
+    pub direct_provides: Vec<DirectProvideSpec>,
+    /// Direct C ABI imports resolved once at load time against loaded providers.
+    pub direct_imports: Vec<DirectImportSpec>,
+}
+
+/// Minimum direct-ABI trust class accepted by the loader today.
+pub const DIRECT_TRUST_TRUSTED_NATIVE: &str = "trusted-native";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectProvideSpec {
+    pub path: String,
+    pub api_version: u32,
+    pub direct_abi_version: u32,
+    pub trust: String,
+    pub symbol: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectImportSpec {
+    pub path: String,
+    pub api_version: u32,
+    pub direct_abi_version: u32,
+    pub trust: String,
+    pub required: bool,
 }
 
 #[derive(Debug, Clone)]

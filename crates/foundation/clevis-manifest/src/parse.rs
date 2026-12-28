@@ -36,6 +36,8 @@ impl Manifest {
             types: Vec::new(),
             imports: Vec::new(),
             provides: Vec::new(),
+            direct_provides: Vec::new(),
+            direct_imports: Vec::new(),
         };
         let mut section: Option<Section> = None;
         let mut state_declared = false;
@@ -147,6 +149,78 @@ impl Manifest {
                         }
                         manifest.plugin.requires.push(requirement);
                     }
+                    [keyword, rest @ ..] if *keyword == "direct" => match rest {
+                        ["provide", path, version, "abi", abi, "trust", trust, "symbol", symbol] => {
+                            validate_path(path, line_no)?;
+                            let api_version = parse_version(version, line_no)?;
+                            let direct_abi_version = parse_version(abi, line_no)?;
+                            if direct_abi_version == 0 {
+                                return Err(ManifestError::Invalid {
+                                    line: line_no,
+                                    message: "direct ABI version must be >= 1".into(),
+                                });
+                            }
+                            if !is_identifier(symbol) {
+                                return Err(ManifestError::Invalid {
+                                    line: line_no,
+                                    message: format!("invalid direct symbol: {symbol}"),
+                                });
+                            }
+                            if manifest
+                                .direct_provides
+                                .iter()
+                                .any(|item| item.path == *path)
+                            {
+                                return Err(ManifestError::Invalid {
+                                    line: line_no,
+                                    message: format!("duplicate direct provide: {path}"),
+                                });
+                            }
+                            manifest.direct_provides.push(DirectProvideSpec {
+                                path: (*path).into(),
+                                api_version,
+                                direct_abi_version,
+                                trust: (*trust).into(),
+                                symbol: (*symbol).into(),
+                            });
+                        }
+                        ["import", path, version, "abi", abi, "trust", trust, mode]
+                            if matches!(*mode, "required" | "optional") =>
+                        {
+                            validate_path(path, line_no)?;
+                            let api_version = parse_version(version, line_no)?;
+                            let direct_abi_version = parse_version(abi, line_no)?;
+                            if direct_abi_version == 0 {
+                                return Err(ManifestError::Invalid {
+                                    line: line_no,
+                                    message: "direct ABI version must be >= 1".into(),
+                                });
+                            }
+                            if manifest
+                                .direct_imports
+                                .iter()
+                                .any(|item| item.path == *path)
+                            {
+                                return Err(ManifestError::Invalid {
+                                    line: line_no,
+                                    message: format!("duplicate direct import: {path}"),
+                                });
+                            }
+                            manifest.direct_imports.push(DirectImportSpec {
+                                path: (*path).into(),
+                                api_version,
+                                direct_abi_version,
+                                trust: (*trust).into(),
+                                required: *mode == "required",
+                            });
+                        }
+                        _ => {
+                            return Err(ManifestError::Invalid {
+                                    line: line_no,
+                                    message: "direct syntax is either `direct provide <path> <api> abi <abi> trust trusted-native symbol <symbol>` or `direct import <path> <api> abi <abi> trust trusted-native required|optional`".into(),
+                                });
+                        }
+                    },
                     [keyword, path] if *keyword == "mount" => {
                         if manifest.plugin.mount.is_some() {
                             return Err(ManifestError::Invalid {

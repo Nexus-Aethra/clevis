@@ -52,6 +52,22 @@ impl Manifest {
                 hash_method(&mut hash, method);
             }
         }
+        for direct in &self.direct_provides {
+            hash.field(b"direct-provide");
+            hash.field(direct.path.as_bytes());
+            hash.field(&direct.api_version.to_le_bytes());
+            hash.field(&direct.direct_abi_version.to_le_bytes());
+            hash.field(direct.trust.as_bytes());
+            hash.field(direct.symbol.as_bytes());
+        }
+        for direct in &self.direct_imports {
+            hash.field(b"direct-import");
+            hash.field(direct.path.as_bytes());
+            hash.field(&direct.api_version.to_le_bytes());
+            hash.field(&direct.direct_abi_version.to_le_bytes());
+            hash.field(direct.trust.as_bytes());
+            hash.field(&[u8::from(direct.required)]);
+        }
         hash.finish()
     }
 }
