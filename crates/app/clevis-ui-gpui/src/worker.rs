@@ -447,6 +447,8 @@ fn run_worker(
                 }
                 WorkerCommand::SelectKernelView { id } => {
                     kernel_view_instance = Some(id);
+                    last_kernel.plugin_tree = None;
+                    last_kernel.plugin_tree_error = None;
                     next_kernel_poll = Instant::now();
                 }
                 WorkerCommand::AdminAction {
@@ -799,30 +801,6 @@ fn decode_kernel<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> 
     serde_json::from_value(value).map_err(|error| format!("decode {method}: {error}"))
 }
 
-fn choose_kernel_view_target(
-    list: &clevis_rpc::VKernelListResponse,
-    selected_view: Option<&str>,
-) -> Option<String> {
-    let exists = |id: &str| list.vkernels.iter().any(|info| info.id == id);
-    if let Some(id) = selected_view.filter(|id| exists(id)) {
-        return Some(id.to_string());
-    }
-    if let Some(info) = list
-        .vkernels
-        .iter()
-        .find(|info| info.current && info.running)
-    {
-        return Some(info.id.clone());
-    }
-    if let Some(info) = list.vkernels.iter().find(|info| info.running) {
-        return Some(info.id.clone());
-    }
-    if let Some(info) = list.vkernels.iter().find(|info| info.current) {
-        return Some(info.id.clone());
-    }
-    list.vkernels.first().map(|info| info.id.clone())
-}
-
 fn fetch_kernel_state(
     client: &ControlClient,
     previous: KernelUiState,
@@ -875,10 +853,13 @@ fn fetch_kernel_state(
         },
         Err(error) => state.data_dir_error = Some(shorten(error, 300)),
     }
-    let target = state
-        .list
-        .as_ref()
-        .and_then(|list| choose_kernel_view_target(list, selected_view));
+    let target = state.list.as_ref().and_then(|list| {
+        crate::kernel::choose_instance_id(
+            list,
+            selected_view,
+            state.plugin_tree.as_ref().map(|tree| tree.id.as_str()),
+        )
+    });
     if let Some(target) = target {
         if state
             .plugin_tree
@@ -887,6 +868,7 @@ fn fetch_kernel_state(
             .unwrap_or(false)
         {
             state.plugin_tree = None;
+            state.plugin_tree_error = None;
         }
         match kernel_call(client, "vkernel.plugins", &json!({"id": target})) {
             Ok(value) => match decode_kernel::<clevis_rpc::VKernelPluginTreeResponse>(

@@ -355,3 +355,47 @@ fn core_instances_surface_handles_no_active_and_unavailable_instances() {
     assert!(text.contains("clevis.core.instances.unavailable.panel"));
     assert!(text.contains("UNKNOWN_CONTROL_METHOD"));
 }
+
+#[test]
+fn choose_instance_id_prefers_valid_request_then_tree_then_running() {
+    let list = sample_list();
+    assert_eq!(
+        choose_instance_id(&list, Some("beta"), Some("alpha")).as_deref(),
+        Some("beta")
+    );
+    // Missing request falls back to the last inspected tree, then active/current.
+    assert_eq!(
+        choose_instance_id(&list, Some("missing"), Some("beta")).as_deref(),
+        Some("beta")
+    );
+    assert_eq!(
+        choose_instance_id(&list, Some("missing"), Some("missing")).as_deref(),
+        Some("alpha")
+    );
+    let mut list = list;
+    list.vkernels[0].running = false;
+    list.vkernels[0].current = false;
+    list.vkernels[1].running = true;
+    assert_eq!(
+        choose_instance_id(&list, None, None).as_deref(),
+        Some("beta")
+    );
+    list.vkernels[1].running = false;
+    list.vkernels[0].current = true;
+    assert_eq!(
+        choose_instance_id(&list, None, None).as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(
+        choose_instance_id(
+            &VKernelListResponse {
+                format_version: 1,
+                current: String::new(),
+                vkernels: vec![],
+            },
+            None,
+            None,
+        ),
+        None
+    );
+}

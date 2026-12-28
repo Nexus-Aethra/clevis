@@ -165,7 +165,7 @@ pub struct VKernelHandle {
 /// audit, metadata, catalog, trust and the process-wide LibraryCache.
 pub struct KernelCore {
     pub(crate) profile: clevis_repo::profile::Profile,
-    pub(crate) plugin_dirs: Vec<PathBuf>,
+    pub(crate) plugin_dirs: Mutex<Vec<PathBuf>>,
     pub(crate) library_cache: Arc<LibraryCache>,
     pub(crate) mapping: Mutex<mapping::MappingRegistry>,
     pub(crate) stores: store::StoreManager,
@@ -464,7 +464,7 @@ impl Kernel {
         let data_dir = profile.data_dir.clone();
         let core = Arc::new(KernelCore {
             profile,
-            plugin_dirs: options.plugin_dirs.clone(),
+            plugin_dirs: Mutex::new(options.plugin_dirs.clone()),
             library_cache: Arc::new(LibraryCache::new()),
             mapping: Mutex::new(mapping),
             stores: store::StoreManager::new(&data_dir),
@@ -513,13 +513,32 @@ impl Kernel {
 
     pub fn register_plugin_dir(&self, dir: impl Into<PathBuf>) -> Result<(), CoreError> {
         let dir = dir.into();
-        let mut catalog = self
-            .core
-            .catalog
-            .write()
-            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "plugin catalog lock poisoned"))?;
-        let profile = self.core.profile.clone();
-        catalog.register_plugin_dir(&profile, &dir)
+        let mut added_dir = false;
+        {
+            let mut dirs = self
+                .core
+                .plugin_dirs
+                .lock()
+                .map_err(|_| CoreError::kernel("KERNEL_BUSY", "plugin dirs lock poisoned"))?;
+            if !dirs.iter().any(|existing| existing == &dir) {
+                dirs.push(dir.clone());
+                added_dir = true;
+            }
+        }
+        let result = {
+            let mut catalog =
+                self.core.catalog.write().map_err(|_| {
+                    CoreError::kernel("KERNEL_BUSY", "plugin catalog lock poisoned")
+                })?;
+            let profile = self.core.profile.clone();
+            catalog.register_plugin_dir(&profile, &dir)
+        };
+        if result.is_err() && added_dir {
+            if let Ok(mut dirs) = self.core.plugin_dirs.lock() {
+                dirs.retain(|existing| existing != &dir);
+            }
+        }
+        result
     }
 
     pub(crate) fn ensure_session(&self, vk_id: &VKernelId) -> String {

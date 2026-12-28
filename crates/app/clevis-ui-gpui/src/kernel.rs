@@ -10,6 +10,7 @@ mod page;
 mod panels;
 #[cfg(test)]
 mod tests;
+mod tree;
 mod ui;
 mod vkernels;
 
@@ -123,4 +124,40 @@ pub fn empty_kernel_ui() -> &'static KernelUiState {
 #[cfg(test)]
 pub fn empty_selected_plugins() -> &'static BTreeSet<String> {
     EMPTY_SELECTED_PLUGINS.get_or_init(BTreeSet::new)
+}
+
+/// Shared instance-selection fallback used by both the Core page and the UI
+/// worker: explicit view selection wins, then the last inspected tree id,
+/// then the active/current/first instance.
+pub(crate) fn choose_instance_id(
+    list: &VKernelListResponse,
+    requested: Option<&str>,
+    tree_id: Option<&str>,
+) -> Option<String> {
+    let find = |id: &str| {
+        list.vkernels
+            .iter()
+            .find(|info| info.id == id)
+            .map(|info| info.id.clone())
+    };
+    if let Some(id) = requested.and_then(find) {
+        return Some(id);
+    }
+    if let Some(id) = tree_id.and_then(find) {
+        return Some(id);
+    }
+    if let Some(info) = list
+        .vkernels
+        .iter()
+        .find(|info| info.current && info.running)
+    {
+        return Some(info.id.clone());
+    }
+    if let Some(info) = list.vkernels.iter().find(|info| info.running) {
+        return Some(info.id.clone());
+    }
+    if let Some(info) = list.vkernels.iter().find(|info| info.current) {
+        return Some(info.id.clone());
+    }
+    list.vkernels.first().map(|info| info.id.clone())
 }

@@ -15,6 +15,30 @@ use super::catalog::PluginCatalog;
 use super::{Kernel, KernelCore};
 use crate::CoreError;
 
+/// Maps a repository-layer error to a stable kernel control error code while
+/// keeping the original error text in the message.
+pub(crate) fn repo_error_code(error: &RepoError) -> &'static str {
+    match error {
+        RepoError::VersionConflict { .. } => "VERSION_CONFLICT",
+        RepoError::PackageConflict { .. } => "PACKAGE_CONFLICT",
+        RepoError::TrustPolicy { .. } => "TRUST_DENIED",
+        RepoError::LayerPolicy { .. } => "LAYER_MISMATCH",
+        RepoError::ReservedPluginId { .. } => "RESERVED_PLUGIN_ID",
+        RepoError::ProtectedMount { .. } => "PROTECTED_MOUNT",
+        RepoError::InvalidPluginId { .. } => "INVALID_PLUGIN_ID",
+        RepoError::InvalidVersion { .. } => "INVALID_VERSION",
+        RepoError::Manifest { .. }
+        | RepoError::ManifestTooLarge { .. }
+        | RepoError::InvalidDirective { .. }
+        | RepoError::RequirementInvalid { .. } => "MANIFEST_INVALID",
+        RepoError::RequirementUnresolved { .. } => "KERNEL_SERVICE_UNAVAILABLE",
+        RepoError::KernelServiceUnavailable { .. }
+        | RepoError::KernelServiceVersionMismatch { .. }
+        | RepoError::KernelServiceNotSelected { .. } => "KERNEL_SERVICE_UNAVAILABLE",
+        _ => "PLUGIN_LOAD_FAILED",
+    }
+}
+
 /// Result of loading one plugin package into the kernel-global repository.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +92,12 @@ impl KernelCore {
     }
 
     pub(crate) fn reload_kernel_catalog(&self) -> Result<(), CoreError> {
-        let catalog = PluginCatalog::load(&self.profile, &self.plugin_dirs)?;
+        let plugin_dirs = self
+            .plugin_dirs
+            .lock()
+            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel plugin dirs lock poisoned"))?
+            .clone();
+        let catalog = PluginCatalog::load(&self.profile, &plugin_dirs)?;
         *self
             .catalog
             .write()
@@ -97,7 +126,7 @@ impl Kernel {
         let repo = self.core.open_kernel_repo()?;
         let outcome = repo
             .publish_external(source, message.clone())
-            .map_err(|error| CoreError::kernel("PLUGIN_LOAD_FAILED", error.to_string()))?;
+            .map_err(|error| CoreError::kernel(repo_error_code(&error), error.to_string()))?;
         self.core.reload_kernel_catalog()?;
         let report = report_from_outcome(&outcome);
         let _ = self.core.audit_event(

@@ -1,51 +1,13 @@
 //! Settings → Core: active instance overview, instance switcher and plugin tree.
 
+use super::choose_instance_id;
+use super::tree::{build_plugin_tree, PluginTreeGroup};
 use super::ui::*;
 use super::vkernels::{phase_label, phase_tone};
 use crate::admin::AdminView;
-use clevis_rpc::{VKernelInfo, VKernelListResponse, VKernelPluginNode, VKernelPluginTreeResponse};
+use clevis_rpc::{VKernelInfo, VKernelPluginNode};
 use clevis_ui::{UiNode, UiSurface, UiTextStyle, UiTone, DEFAULT_SETTINGS_CATEGORY};
 use serde_json::json;
-use std::collections::BTreeMap;
-
-#[derive(Default)]
-struct PluginTreeGroup<'a> {
-    path: String,
-    groups: BTreeMap<String, PluginTreeGroup<'a>>,
-    plugins: Vec<&'a VKernelPluginNode>,
-}
-
-fn build_plugin_tree<'a>(plugins: &[&'a VKernelPluginNode]) -> PluginTreeGroup<'a> {
-    let mut root = PluginTreeGroup::default();
-    for plugin in plugins {
-        let segments: Vec<&str> = plugin
-            .mount
-            .trim()
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .collect();
-        if segments.is_empty() {
-            root.plugins.push(plugin);
-            continue;
-        }
-        let mut node = &mut root;
-        let mut prefix = String::new();
-        for segment in segments {
-            prefix.push('/');
-            prefix.push_str(segment);
-            let path = prefix.clone();
-            node = node
-                .groups
-                .entry(segment.to_string())
-                .or_insert_with(|| PluginTreeGroup {
-                    path,
-                    ..Default::default()
-                });
-        }
-        node.plugins.push(plugin);
-    }
-    root
-}
 
 fn render_plugin_tree_group(group: &PluginTreeGroup<'_>, id_prefix: &str, out: &mut Vec<UiNode>) {
     for (index, plugin) in group.plugins.iter().enumerate() {
@@ -77,7 +39,7 @@ fn render_plugin_tree_group(group: &PluginTreeGroup<'_>, id_prefix: &str, out: &
             children.push(badge_raw(
                 &format!("{id_prefix}.plugin.{safe}.{index}.trust"),
                 plugin.trust_class.trim(),
-                if plugin.trust_class == "system" {
+                if plugin.trust_class == "system" || plugin.trust_class == "unknown" {
                     UiTone::Warning
                 } else {
                     UiTone::Neutral
@@ -89,7 +51,7 @@ fn render_plugin_tree_group(group: &PluginTreeGroup<'_>, id_prefix: &str, out: &
             "selected" => ("selected", UiTone::Neutral),
             other => (other, UiTone::Neutral),
         };
-        children.push(badge_raw(
+        children.push(badge(
             &format!("{id_prefix}.plugin.{safe}.{index}.state"),
             state_label,
             tone,
@@ -117,37 +79,6 @@ fn render_plugin_tree_group(group: &PluginTreeGroup<'_>, id_prefix: &str, out: &
         render_plugin_tree_group(child, &child_id, &mut children);
         out.push(panel(&format!("{child_id}.panel"), None, None, children));
     }
-}
-
-fn selected_instance_id<'a>(
-    list: &'a VKernelListResponse,
-    requested: Option<&str>,
-    tree: Option<&VKernelPluginTreeResponse>,
-) -> Option<&'a str> {
-    if let Some(requested) = requested {
-        if let Some(info) = list.vkernels.iter().find(|info| info.id == requested) {
-            return Some(info.id.as_str());
-        }
-    }
-    if let Some(tree) = tree {
-        if let Some(info) = list.vkernels.iter().find(|info| info.id == tree.id) {
-            return Some(info.id.as_str());
-        }
-    }
-    if let Some(info) = list
-        .vkernels
-        .iter()
-        .find(|info| info.current && info.running)
-    {
-        return Some(info.id.as_str());
-    }
-    if let Some(info) = list.vkernels.iter().find(|info| info.running) {
-        return Some(info.id.as_str());
-    }
-    if let Some(info) = list.vkernels.iter().find(|info| info.current) {
-        return Some(info.id.as_str());
-    }
-    list.vkernels.first().map(|info| info.id.as_str())
 }
 
 /// Settings → Core: shows which v-kernel instances are currently active and
@@ -185,6 +116,9 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
         "Active v-kernel instances and their plugin trees. Select an instance to inspect the plugins mounted in it.",
         UiTextStyle::Muted,
     ));
+    if let Some(notice) = notice_row(view) {
+        children.push(notice);
+    }
 
     match (&state.list, &state.list_error) {
         (None, Some(error)) => {
@@ -289,10 +223,10 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                     UiTextStyle::Small,
                 ));
             } else {
-                let selected_id = selected_instance_id(
+                let selected_id = choose_instance_id(
                     list,
                     view.kernel_view_instance,
-                    state.plugin_tree.as_ref(),
+                    state.plugin_tree.as_ref().map(|tree| tree.id.as_str()),
                 );
                 let mut switcher = Vec::new();
                 for info in &list.vkernels {
@@ -308,7 +242,7 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                     } else {
                         format!("{} ({}) · {}", display_name, info.id, phase)
                     };
-                    let selected = selected_id == Some(info.id.as_str());
+                    let selected = selected_id.as_deref() == Some(info.id.as_str());
                     switcher.push(button_raw(
                         &format!("clevis.core.instances.switch.{safe}"),
                         label,
@@ -328,7 +262,7 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                 }
                 children.push(row("clevis.core.instances.switcher", 2, switcher));
 
-                if let Some(target_id) = selected_id {
+                if let Some(target_id) = selected_id.as_deref() {
                     let info = list.vkernels.iter().find(|info| info.id == target_id);
                     let mut tree_children = Vec::new();
                     if let Some(info) = info {
@@ -398,12 +332,15 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                                 UiTextStyle::Small,
                             ));
                         } else {
+                            const MAX_TREE_PLUGINS: usize = 100;
+                            let total_plugins = tree.plugins.len();
                             tree_children.push(raw_text(
                                 "clevis.core.instances.tree.count",
-                                format!("{} plugins", tree.plugins.len()),
+                                format!("{total_plugins} plugins"),
                                 UiTextStyle::Small,
                             ));
-                            let refs: Vec<&VKernelPluginNode> = tree.plugins.iter().collect();
+                            let refs: Vec<&VKernelPluginNode> =
+                                tree.plugins.iter().take(MAX_TREE_PLUGINS).collect();
                             let root = build_plugin_tree(&refs);
                             let mut nodes = Vec::new();
                             render_plugin_tree_group(
@@ -416,6 +353,17 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                                 2,
                                 nodes,
                             ));
+                            if total_plugins > refs.len() {
+                                tree_children.push(raw_text(
+                                    "clevis.core.instances.tree.truncated",
+                                    format!(
+                                        "Showing first {} of {} plugins",
+                                        refs.len(),
+                                        total_plugins
+                                    ),
+                                    UiTextStyle::Small,
+                                ));
+                            }
                         }
                     } else if let Some(error) = &state.plugin_tree_error {
                         tree_children.push(row(

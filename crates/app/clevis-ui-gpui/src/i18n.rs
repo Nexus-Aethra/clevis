@@ -83,6 +83,9 @@ fn localize_zh(text: &str) -> String {
         "Loading plugin tree…" => "正在加载插件树…".into(),
         "Loading instances…" => "正在加载实例…".into(),
         "bootstrap" => "引导注入".into(),
+        "loaded" => "已加载".into(),
+        "selected" => "已选择".into(),
+        "Unavailable" => "不可用".into(),
         "General" => "通用".into(),
         "Kernel" => "内核".into(),
         "Data location" => "数据位置".into(),
@@ -425,6 +428,9 @@ mod tests {
         assert_eq!(localize_zh("Enable autostart"), "启用自动启动");
         assert_eq!(localize_zh("Disable autostart"), "停用自动启动");
         assert_eq!(localize_zh("Enabled"), "已启用");
+        assert_eq!(localize_zh("loaded"), "已加载");
+        assert_eq!(localize_zh("selected"), "已选择");
+        assert_eq!(localize_zh("Unavailable"), "不可用");
         assert_eq!(localize_zh("Disabled"), "已禁用");
         assert_eq!(localize_zh("Autostart on"), "自动启动：开");
         assert_eq!(localize_zh("Autostart off"), "自动启动：关");

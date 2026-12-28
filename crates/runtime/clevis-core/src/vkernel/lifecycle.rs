@@ -792,6 +792,31 @@ impl Kernel {
         })
     }
 
+    /// Builds a runtime from `record` only to verify that every pinned plugin
+    /// resolves, passes trust checks and loads successfully, then tears it
+    /// down without publishing it or mutating instance metadata. Used by the
+    /// kernel bootstrap loader before persisting a stopped instance update.
+    pub(crate) fn validate_record_loadable(&self, record: &VKernelRecord) -> Result<(), CoreError> {
+        let runtime = self.build_runtime(record)?;
+        let socket_path = runtime.runtime.bridge_client().map(|client| {
+            let path = client.socket_path().to_path_buf();
+            let _ = client.shutdown();
+            path
+        });
+        let shutdown = runtime.runtime.shutdown();
+        drop(runtime);
+        if let Some(path) = socket_path {
+            let _ = fs::remove_file(path);
+        }
+        shutdown.map_err(|error| {
+            CoreError::kernel(
+                "RUNTIME_SHUTDOWN_FAILED",
+                format!("shutdown preflight runtime: {error}"),
+            )
+        })?;
+        Ok(())
+    }
+
     /// Loads the system `plugin-bridge` plugin into a freshly built v-kernel
     /// runtime and installs a private [`BridgeClient`].
     ///
