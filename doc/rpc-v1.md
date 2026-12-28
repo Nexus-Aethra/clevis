@@ -189,7 +189,7 @@ v11 是多实例/v-kernel 与 plugin-bridge/worker 两条分支合并后的唯�
 
 同一个 `clevis-host serve --headless` 进程可以同时承载多个 v-kernel 与 worker-host 进程插件，隔离边界如下：
 
-- **私有 bridge 实例**：每个运行中的 v-kernel 在其 `data_dir/run/` 下拥有独立 Unix socket `bridge-<vk_id>.sock`（文件权限 `0600`，`run/` 目录 `0700`）、独立的 32 字节随机 token（`/dev/urandom` 经 hex 编码）与独立 worker 路径；不同 v-kernel 的 socket、token、worker 子进程与策略组互不共享。socket 路径长度在 bind 前按 `sun_path` 上限（路径 ≤107 字节）预检，超长返回 `BRIDGE_INIT`。
+- **私有 bridge 实例**：每个运行中的 v-kernel 在其 `data_dir/run/` 下拥有独立本地端点 `bridge-<vk_id>.sock`（Unix 为 `0600` Unix socket、`run/` 目录 `0700`；Windows 为当前用户私有 DACL 的命名管道）、独立的 32 字节随机 token（`clevis_platform::random::token_hex(32)`，64 位小写 hex）与独立 worker 路径；不同 v-kernel 的端点、token、worker 子进程与策略组互不共享。Unix socket 路径长度在 bind 前按 `sun_path` 上限（路径 ≤107 字节）预检，超长返回 `BRIDGE_INIT`。
 - **worker 路径解析**：优先取环境变量 `CLEVIS_WORKER`（非空 trim 后覆盖），否则使用与当前 `clevis-host` 可执行文件同目录的 `clevis-worker`（要求是普通文件），再回退到 `PATH` 中的 `clevis-worker`。worker 由 plugin-bridge 以 `clevis-worker --socket <sock> --group <g> --token <token>` 直接拉起，PPID 为 `clevis-host`。
 - **自动预加载与显式去重**：v-kernel runtime 构建时，只要目录中存在系统插件 `plugin-bridge`（`/system/plugin-bridge`），就先于其它插件加载并安装该 runtime 私有的 `BridgeClient`，随后的 mounts/grants 循环自动授予其控制服务；目录中没有该构件时行为与纯 v-kernel 一致。若 `vk create --plugins ...,plugin-bridge` 显式列出它，bootstrap 优先复用该 v-kernel 已 pin 的构件，加载循环对 `plugin-bridge` 去重跳过，保证 `entries/loaded/mounts/grants` 与实际 `load_plugin` 都只有一份，不会触发 already loaded。
 - **策略与状态持久化**：bridge 的执行策略（`ExecutionPolicy`，含 `path -> group:gN` 规则）与 worker epoch 通过该 v-kernel 的 `KernelMappedStateStore` 落到内核数据面（`state\0plugin-bridge\0<policy/epoch>`），按 v-kernel id 与调用方插件身份隔离；`vk stop/start` 重建 runtime 后策略与 epoch 保留，而每个 v-kernel 仍是独立存储命名空间。

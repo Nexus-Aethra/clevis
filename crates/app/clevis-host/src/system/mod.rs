@@ -19,10 +19,9 @@ use clevis_manifest::{is_path_within, normalize_path, Manifest};
 use clevis_rpc::{
     is_system_path, ControlSnapshot, RpcRequest, ScopePolicyInfo, TRUST_ORDINARY, TRUST_SYSTEM,
 };
-use clevis_trust::{artifact_hash_hex, hex_encode, verify_library, TrustStore};
+use clevis_trust::{artifact_hash_hex, verify_library, TrustStore};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -471,22 +470,19 @@ use startup::{bootstrap_permissions, compute_paths, dependency_order, load_trust
 pub(crate) use startup::{build_plugin_spec, is_system_manifest};
 
 fn generate_bridge_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|error| format!("open /dev/urandom for bridge token: {error}"))?;
-    file.read_exact(&mut bytes)
-        .map_err(|error| format!("read bridge token entropy: {error}"))?;
-    Ok(hex_encode(&bytes))
+    clevis_platform::random::token_hex(32)
+        .map_err(|error| format!("generate bridge token: {error}"))
 }
 
 fn resolve_bridge_worker_path() -> PathBuf {
+    let worker_name = clevis_platform::paths::executable_file_name("clevis-worker");
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("clevis-worker");
+            let candidate = dir.join(&worker_name);
             if candidate.is_file() {
                 return candidate;
             }
         }
     }
-    PathBuf::from("clevis-worker")
+    PathBuf::from(worker_name)
 }

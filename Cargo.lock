@@ -828,10 +828,9 @@ dependencies = [
  "bincode",
  "clevis-abi",
  "clevis-bridge-protocol",
+ "clevis-platform",
  "clevis-plugin-sdk",
  "clevis-rpc",
- "clevis-trust",
- "libc",
  "serde",
  "serde_json",
 ]
@@ -843,6 +842,7 @@ dependencies = [
  "bincode",
  "clevis-abi",
  "clevis-manifest",
+ "clevis-platform",
  "clevis-rpc",
  "serde",
 ]
@@ -1033,6 +1033,7 @@ dependencies = [
  "getrandom 0.2.17",
  "libc",
  "libloading",
+ "sha2 0.10.9",
  "windows-sys 0.61.2",
 ]
 
@@ -1116,6 +1117,7 @@ name = "clevis-repo"
 version = "0.1.0"
 dependencies = [
  "clevis-manifest",
+ "clevis-platform",
  "clevis-trust",
  "libc",
  "serde",
@@ -1140,6 +1142,7 @@ name = "clevis-store"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "clevis-platform",
  "crc32fast",
  "libc",
  "serde",
@@ -1240,11 +1243,10 @@ dependencies = [
  "bincode",
  "clevis-abi",
  "clevis-bridge-protocol",
+ "clevis-platform",
  "clevis-rpc",
- "clevis-trust",
  "libloading",
  "serde",
- "serde_json",
 ]
 
 [[package]]

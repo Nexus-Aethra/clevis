@@ -494,6 +494,7 @@ TUI design: Tokyo-night inspired dark layered palette, no tree connector glyphs,
 ### 09.1 Environment
 
 - Linux (NativeBackend uses `dlopen` and Unix control socket);
+- Windows (`x86_64-pc-windows-msvc`, Rust 1.100.1 + MSVC Build Tools): single implementation for host/CLI/plugins/plugin-bridge/worker; see [doc/windows-support.md](doc/windows-support.md) for the platform layer, validation status and remaining gaps;
 - Rust toolchain `1.100.1` (workspace edition 2021); GPUI 0.3 needs it;
 - Linux GPUI linking needs `libxkbcommon-x11` development files;
 - NexusDB is built from a pinned Git rev `2263b60`.

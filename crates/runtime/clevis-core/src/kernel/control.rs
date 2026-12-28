@@ -763,7 +763,6 @@ pub fn handle_control(
 #[cfg(test)]
 mod tests {
     use super::migrate_data_dir_for_profile;
-    #[cfg(unix)]
     use clevis_repo::profile::try_lock_data_dir;
     use clevis_repo::profile::{init_profile, open_profile};
     use std::fs;
@@ -844,9 +843,6 @@ mod tests {
         let _ = fs::remove_dir_all(temp);
     }
 
-    // The busy-host rejection relies on advisory `flock` exclusion, which the
-    // Windows compatibility build does not enforce (see clevis-repo::compat).
-    #[cfg(unix)]
     #[test]
     fn data_dir_migration_helper_requires_stopped_host_when_kernel_lock_is_held() {
         let temp = temp_root("locked");

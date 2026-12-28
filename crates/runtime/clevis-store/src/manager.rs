@@ -221,7 +221,7 @@ impl StoreManager {
                 .mode(0o600)
                 .open(&lock_path)
                 .map_err(|error| map_io("open store lock", error))?;
-            if let Err(error) = crate::compat::try_lock_exclusive(&file) {
+            if let Err(error) = clevis_platform::lock::try_lock_exclusive(&file) {
                 if error.kind() == std::io::ErrorKind::WouldBlock {
                     return Err(StoreError::Locked("store is already open elsewhere".into()));
                 }
@@ -275,10 +275,10 @@ impl StoreManager {
                 .mode(0o600)
                 .open(&lock_path)
                 .map_err(|error| map_io("open store lock", error))?;
-            if crate::compat::try_lock_exclusive(&probe).is_err() {
+            if clevis_platform::lock::try_lock_exclusive(&probe).is_err() {
                 return Err(StoreError::Busy("store is still in use".into()));
             }
-            let _ = crate::compat::unlock(&probe);
+            let _ = clevis_platform::lock::unlock(&probe);
             drop(probe);
         }
         fs::remove_dir_all(&store_dir).map_err(|error| map_io("remove store directory", error))?;
@@ -439,10 +439,10 @@ impl StoreManager {
                     .mode(0o600)
                     .open(&lock_path)
                     .map_err(|error| map_io("open store lock", error))?;
-                if crate::compat::try_lock_exclusive(&probe).is_err() {
+                if clevis_platform::lock::try_lock_exclusive(&probe).is_err() {
                     return Err(StoreError::Busy("store is still in use".into()));
                 }
-                let _ = crate::compat::unlock(&probe);
+                let _ = clevis_platform::lock::unlock(&probe);
                 drop(probe);
             }
         }

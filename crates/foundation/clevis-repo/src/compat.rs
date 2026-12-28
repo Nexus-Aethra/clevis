@@ -1,11 +1,9 @@
 //! Platform compatibility helpers for repository/profile storage.
 //!
-//! Unix uses `flock` advisory locks and `0700`/`0600` POSIX mode bits. The
-//! Windows compatibility build keeps the same layout and relies on ACLs for
-//! private directories; cross-process `flock` exclusion and POSIX mode bits are
-//! not enforced there (the lock-contention tests are `#[cfg(unix)]`-only).
+//! Unix applies POSIX mode bits (`0700`/`0600`); on Windows the data root is
+//! protected by a private DACL (see `clevis-platform`) and mode changes are a
+//! no-op. Cross-process locking lives in `clevis_platform::lock`.
 
-use std::fs::File;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
 use std::io;
@@ -42,68 +40,6 @@ pub(crate) fn set_permissions_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(not(unix))]
     {
         let _ = (path, mode);
-        Ok(())
-    }
-}
-
-/// Blocking exclusive advisory lock; retries on `EINTR` (Unix).
-pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-        loop {
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-            if rc == 0 {
-                return Ok(());
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        Ok(())
-    }
-}
-
-/// Non-blocking exclusive lock. A contended lock yields `WouldBlock` on Unix.
-pub(crate) fn try_lock_exclusive_nb(file: &File) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        Ok(())
-    }
-}
-
-/// Releases an advisory lock.
-pub(crate) fn unlock(file: &File) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
         Ok(())
     }
 }
