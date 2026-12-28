@@ -1,8 +1,11 @@
-//! Out-of-process plugin worker for the plugin-bridge system plugin.
+//! Out-of-process plugin worker runtime embedded by plugin-bridge.
 //!
-//! The worker connects to the bridge through [`clevis_platform::local`] and
-//! loads native plugin libraries through [`clevis_platform::library`], so the
-//! same implementation runs on Unix and Windows.
+//! This crate is a library only; there is no standalone `clevis-worker`
+//! binary. `plugin-bridge` links it and exports its process entry through the
+//! host's generic `plugin-process` mechanism. The worker connects to the
+//! bridge endpoint, loads native plugin libraries through
+//! [`clevis_platform::library`], and tunnels every HostApi operation back
+//! through worker host-call frames.
 
 mod worker;
 

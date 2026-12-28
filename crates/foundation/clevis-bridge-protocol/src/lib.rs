@@ -1,5 +1,5 @@
 //! Wire protocol shared by `clevis-core` (host), the `plugin-bridge` system
-//! plugin and the out-of-process `clevis-worker`.
+//! plugin and its out-of-process worker (via `plugin-process`).
 //!
 //! The same length-prefixed framing carries three logical conversations:
 //! - host -> plugin-bridge control/RPC proxy requests (`HostRequest`),

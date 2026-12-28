@@ -3,7 +3,7 @@
 //! The plugin listens on a local byte-stream endpoint shared by two kinds of
 //! peers:
 //! - the host `BridgeClient` (control, policy, health, proxied RPC calls),
-//! - `clevis-worker` processes (load/invoke/stream commands and HostApi
+//! - plugin-owned worker processes (load/invoke/stream commands and HostApi
 //!   callbacks tunneled back through the host `bridge_call` ABI).
 //!
 //! The transport, peer authentication, worker process supervision and token
@@ -47,8 +47,6 @@ const EPOCH_STATE_KEY: &str = "epoch";
 struct Config {
     #[serde(default, alias = "socket_path")]
     socket: Option<String>,
-    #[serde(default, alias = "worker_path")]
-    worker: Option<String>,
     #[serde(default)]
     token: Option<String>,
     #[serde(default = "default_restart_delay_ms")]
@@ -69,6 +67,55 @@ fn default_ready_timeout_ms() -> u64 {
 
 fn default_request_timeout_ms() -> u64 {
     30_000
+}
+
+#[derive(Clone)]
+struct WorkerLaunch {
+    program: PathBuf,
+    prefix_args: Vec<OsString>,
+}
+
+impl WorkerLaunch {
+    fn for_current_process() -> Result<Self, RpcError> {
+        let program = std::env::current_exe().map_err(|error| {
+            RpcError::new(
+                "BRIDGE_INIT",
+                format!("resolve current host executable for worker process: {error}"),
+            )
+        })?;
+        let library = clevis_platform::library::current_module_path(crate::worker_process_anchor())
+            .ok_or_else(|| {
+                RpcError::new(
+                    "BRIDGE_INIT",
+                    "resolve plugin-bridge library path for worker process",
+                )
+            })?;
+        Ok(Self {
+            program,
+            prefix_args: vec![OsString::from("plugin-process"), library.into_os_string()],
+        })
+    }
+
+    fn command_args(&self, group_id: &str, socket: &std::path::Path, token: &str) -> Vec<OsString> {
+        let mut args = self.prefix_args.clone();
+        args.push(OsString::from("--socket"));
+        args.push(socket.as_os_str().to_os_string());
+        args.push(OsString::from("--group"));
+        args.push(OsString::from(group_id));
+        args.push(OsString::from("--token"));
+        args.push(OsString::from(token));
+        args
+    }
+
+    fn display(&self) -> String {
+        let mut parts = vec![self.program.to_string_lossy().into_owned()];
+        parts.extend(
+            self.prefix_args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        );
+        parts.join(" ")
+    }
 }
 
 #[derive(Clone)]
@@ -276,7 +323,7 @@ struct Group {
     cond: Condvar,
     restart_lock: Mutex<()>,
     socket_path: PathBuf,
-    worker_path: PathBuf,
+    worker: WorkerLaunch,
     restart_delay: Duration,
     ready_timeout: Duration,
 }
@@ -303,7 +350,7 @@ impl Group {
     fn new(
         id: String,
         socket_path: PathBuf,
-        worker_path: PathBuf,
+        worker: WorkerLaunch,
         restart_delay: Duration,
         ready_timeout: Duration,
     ) -> Self {
@@ -329,7 +376,7 @@ impl Group {
             cond: Condvar::new(),
             restart_lock: Mutex::new(()),
             socket_path,
-            worker_path,
+            worker,
             restart_delay,
             ready_timeout,
         }
@@ -523,21 +570,16 @@ impl Group {
             }
         }
         let worker_token = random_token().map_err(|error| RpcError::new("BRIDGE_INIT", error))?;
-        let args: Vec<OsString> = vec![
-            "--socket".into(),
-            self.socket_path.clone().into_os_string(),
-            "--group".into(),
-            self.id.clone().into(),
-            "--token".into(),
-            worker_token.clone().into(),
-        ];
-        let child = spawn_detached(&self.worker_path, &args);
+        let args = self
+            .worker
+            .command_args(&self.id, &self.socket_path, &worker_token);
+        let child = spawn_detached(&self.worker.program, &args);
         let child = match child {
             Ok(child) => child,
             Err(error) => {
                 let message = format!(
                     "spawn worker {} for group {}: {error}",
-                    self.worker_path.display(),
+                    self.worker.display(),
                     self.id
                 );
                 self.mark_failed(&message);
@@ -760,7 +802,7 @@ fn notify_host_epoch(state: &Arc<PluginState>, specs: &[RemotePluginSpec], worke
 
 struct PluginState {
     socket_path: PathBuf,
-    worker_path: PathBuf,
+    worker: WorkerLaunch,
     token: String,
     policy: RwLock<ExecutionPolicy>,
     groups: Mutex<HashMap<String, Arc<Group>>>,
@@ -824,7 +866,7 @@ impl PluginState {
                 Arc::new(Group::new(
                     group_id.to_string(),
                     self.socket_path.clone(),
-                    self.worker_path.clone(),
+                    self.worker.clone(),
                     self.restart_delay,
                     self.ready_timeout,
                 ))
@@ -1358,7 +1400,7 @@ impl PluginState {
             epoch: policy.epoch,
             policy,
             groups,
-            worker_path: self.worker_path.to_string_lossy().into_owned(),
+            worker_path: self.worker.display(),
             socket_path: self.socket_path.to_string_lossy().into_owned(),
             shutting_down: self.shutdown.load(Ordering::Acquire),
         }
@@ -1455,8 +1497,7 @@ impl Plugin for PluginBridge {
                 .socket
                 .unwrap_or_else(|| fallback_socket.to_string_lossy().into_owned()),
         );
-        let worker_path =
-            PathBuf::from(config.worker.unwrap_or_else(|| "clevis-worker".to_string()));
+        let worker = WorkerLaunch::for_current_process()?;
         let token = config.token.unwrap_or_default();
         if token.is_empty() {
             return Err(RpcError::new(
@@ -1495,7 +1536,7 @@ impl Plugin for PluginBridge {
         let (api, ctx) = host.raw_handle();
         let state = Arc::new(PluginState {
             socket_path,
-            worker_path,
+            worker,
             token,
             policy: RwLock::new(policy),
             groups: Mutex::new(HashMap::new()),
@@ -1770,7 +1811,10 @@ mod tests {
         Arc::new(Group::new(
             "g-test".into(),
             PathBuf::from("/tmp/does-not-matter.sock"),
-            PathBuf::from("/tmp/does-not-matter-worker"),
+            WorkerLaunch {
+                program: PathBuf::from("/tmp/does-not-matter-host"),
+                prefix_args: vec![OsString::from("plugin-process")],
+            },
             Duration::from_millis(10),
             Duration::from_millis(50),
         ))

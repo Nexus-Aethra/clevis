@@ -5,7 +5,7 @@ pub const STATE_SCHEMA: u32 = 1;
 pub const INTERFACE_HASH: u64 = 0xebfc87f3d108565b;
 pub const PLUGIN_ID: &str = "plugin-bridge-probe";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Fixture plugin that exercises sync, async, stream, event and state host proxies when executed inside a clevis-worker";
+pub const PLUGIN_DESCRIPTION: &str = "Fixture plugin that exercises sync, async, stream, event and state host proxies when executed inside a plugin worker process";
 
 pub mod imports {
     pub mod demo_a {

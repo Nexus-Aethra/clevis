@@ -62,6 +62,13 @@ impl NativeLibrary {
     }
 }
 
+/// Resolve the on-disk path of the native module containing `anchor` (a
+/// function pointer from that module). Generic plugin infrastructure uses this
+/// so a plugin can re-exec the host binary in plugin-process mode for itself.
+pub fn current_module_path(anchor: *const ()) -> Option<std::path::PathBuf> {
+    imp::current_module_path(anchor)
+}
+
 impl Drop for NativeLibrary {
     fn drop(&mut self) {
         // Unload the library before removing the Windows private copy.
@@ -126,6 +133,24 @@ mod imp {
             library: Some(library),
             _file: Some(file),
         })
+    }
+    pub(super) fn current_module_path(anchor: *const ()) -> Option<std::path::PathBuf> {
+        use std::ffi::{CStr, OsStr};
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::PathBuf;
+        if anchor.is_null() {
+            return None;
+        }
+        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::dladdr(anchor.cast::<libc::c_void>(), &mut info) };
+        if rc == 0 || info.dli_fname.is_null() {
+            return None;
+        }
+        let bytes = unsafe { CStr::from_ptr(info.dli_fname) }.to_bytes();
+        let path = PathBuf::from(OsStr::from_bytes(bytes));
+        // Linux verified loading dlopens `/proc/self/fd/<fd>`; resolve that
+        // descriptor link to the real artifact path for child processes.
+        Some(std::fs::canonicalize(&path).unwrap_or(path))
     }
 }
 
@@ -233,13 +258,36 @@ mod imp {
     }
 
     fn private_copy_dir() -> Result<PathBuf, LibraryError> {
-        let root = std::env::temp_dir().join("clevis-worker-libs");
+        let root = std::env::temp_dir().join("clevis-plugin-libs");
         crate::fs::ensure_private_dir(&root).map_err(LibraryError::Io)?;
         // Random suffix avoids collisions with crash leftovers after PID reuse.
         let nonce = crate::random::token_hex(8).map_err(LibraryError::Io)?;
         let dir = root.join(format!("{}-{nonce}", std::process::id()));
         crate::fs::ensure_private_dir(&dir).map_err(LibraryError::Io)?;
         Ok(dir)
+    }
+    pub(super) fn current_module_path(anchor: *const ()) -> Option<std::path::PathBuf> {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        };
+        if anchor.is_null() {
+            return None;
+        }
+        let mut module = std::ptr::null_mut();
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        let ok = unsafe { GetModuleHandleExW(flags, anchor as *const u16, &mut module) };
+        if ok == 0 || module.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32768];
+        let len =
+            unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len == 0 || len >= buf.len() {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
     }
 }
 
@@ -254,6 +302,9 @@ mod imp {
         Err(LibraryError::Load(
             "native plugin loading is unsupported on this target".into(),
         ))
+    }
+    pub(super) fn current_module_path(_anchor: *const ()) -> Option<std::path::PathBuf> {
+        None
     }
 }
 
@@ -293,7 +344,7 @@ mod tests {
 
     #[cfg(windows)]
     fn private_copy_entries() -> Vec<String> {
-        let root = std::env::temp_dir().join("clevis-worker-libs");
+        let root = std::env::temp_dir().join("clevis-plugin-libs");
         let mut names: Vec<String> = std::fs::read_dir(&root)
             .map(|entries| {
                 entries

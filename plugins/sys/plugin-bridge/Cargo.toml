@@ -12,6 +12,7 @@ clevis-rpc = { path = "../../../crates/foundation/clevis-rpc" }
 clevis-abi = { path = "../../../crates/foundation/clevis-abi" }
 clevis-bridge-protocol = { path = "../../../crates/foundation/clevis-bridge-protocol" }
 clevis-platform = { path = "../../../crates/foundation/clevis-platform" }
+clevis-worker = { path = "../../../crates/app/clevis-worker" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bincode = "1.3"
