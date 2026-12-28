@@ -39,6 +39,10 @@ fn inventory(root: &Path) -> Vec<RepoEntry> {
     crate::scan_repository(root)
 }
 
+fn no_meta(_: &[ImportedPlugin]) -> Result<(), RpcError> {
+    Ok(())
+}
+
 #[test]
 fn plugin_archive_roundtrip_is_idempotent_and_requires_replace_for_new_bytes() {
     let temp = TempTree::new("single");
@@ -54,7 +58,14 @@ fn plugin_archive_roundtrip_is_idempotent_and_requires_replace_for_new_bytes() {
     {
         let extracted = extract_and_verify_archive(&archive).unwrap();
         assert_eq!(extracted.kind_name(), "plugin");
-        let report = import_directory(extracted.path(), &repo, false, &inventory(&repo)).unwrap();
+        let report = import_directory(
+            extracted.path(),
+            &repo,
+            false,
+            &inventory(&repo),
+            &mut no_meta,
+        )
+        .unwrap();
         assert_eq!(report.kind, "plugin");
         assert_eq!(report.plugins.len(), 1);
         assert!(!report.plugins[0].unchanged);
@@ -68,19 +79,27 @@ fn plugin_archive_roundtrip_is_idempotent_and_requires_replace_for_new_bytes() {
 
     {
         let extracted = extract_and_verify_archive(&archive).unwrap();
-        let report = import_directory(extracted.path(), &repo, false, &inventory(&repo)).unwrap();
+        let report = import_directory(
+            extracted.path(),
+            &repo,
+            false,
+            &inventory(&repo),
+            &mut no_meta,
+        )
+        .unwrap();
         assert!(report.plugins[0].unchanged);
         assert_eq!(report.plugins[0].dest_rel, "external/plugin-a");
     }
 
     let changed = temp.0.join("src/plugin-a-changed");
     write_plugin(&changed, "plugin-a", "0.1.0", b"artifact-v2");
-    let error = import_directory(&changed, &repo, false, &inventory(&repo)).unwrap_err();
+    let error =
+        import_directory(&changed, &repo, false, &inventory(&repo), &mut no_meta).unwrap_err();
     assert_eq!(error.code, "CONFLICT");
     assert!(error.message.contains("different bytes"));
     assert!(error.message.contains("policy=replace"));
 
-    let report = import_directory(&changed, &repo, true, &inventory(&repo)).unwrap();
+    let report = import_directory(&changed, &repo, true, &inventory(&repo), &mut no_meta).unwrap();
     assert!(report.plugins[0].overwritten);
     assert!(report.plugins[0].replaced);
     assert!(!report.plugins[0].unchanged);
@@ -118,7 +137,14 @@ fn bundle_archive_roundtrip_handles_unchanged_and_replaced_plugins() {
     {
         let extracted = extract_and_verify_archive(&bundle).unwrap();
         assert_eq!(extracted.kind_name(), "bundle");
-        let report = import_directory(extracted.path(), &repo, false, &inventory(&repo)).unwrap();
+        let report = import_directory(
+            extracted.path(),
+            &repo,
+            false,
+            &inventory(&repo),
+            &mut no_meta,
+        )
+        .unwrap();
         assert_eq!(report.kind, "bundle");
         assert_eq!(report.plugins.len(), 2);
         assert_eq!(report.plugins[0].dest_rel, "external/plugin-a");
@@ -126,7 +152,14 @@ fn bundle_archive_roundtrip_handles_unchanged_and_replaced_plugins() {
     }
     {
         let extracted = extract_and_verify_archive(&bundle).unwrap();
-        let report = import_directory(extracted.path(), &repo, false, &inventory(&repo)).unwrap();
+        let report = import_directory(
+            extracted.path(),
+            &repo,
+            false,
+            &inventory(&repo),
+            &mut no_meta,
+        )
+        .unwrap();
         assert!(report.plugins.iter().all(|plugin| plugin.unchanged));
     }
 
@@ -144,8 +177,14 @@ fn bundle_archive_roundtrip_handles_unchanged_and_replaced_plugins() {
     .unwrap();
     {
         let extracted = extract_and_verify_archive(&bundle_v2).unwrap();
-        let error =
-            import_directory(extracted.path(), &repo, false, &inventory(&repo)).unwrap_err();
+        let error = import_directory(
+            extracted.path(),
+            &repo,
+            false,
+            &inventory(&repo),
+            &mut no_meta,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "CONFLICT");
         assert_eq!(
             fs::read(repo.join("external/plugin-b/libplugin_b.so")).unwrap(),
@@ -154,7 +193,14 @@ fn bundle_archive_roundtrip_handles_unchanged_and_replaced_plugins() {
     }
     {
         let extracted = extract_and_verify_archive(&bundle_v2).unwrap();
-        let report = import_directory(extracted.path(), &repo, true, &inventory(&repo)).unwrap();
+        let report = import_directory(
+            extracted.path(),
+            &repo,
+            true,
+            &inventory(&repo),
+            &mut no_meta,
+        )
+        .unwrap();
         assert!(report.plugins[0].unchanged);
         assert!(report.plugins[1].replaced);
         assert_eq!(
@@ -193,6 +239,8 @@ fn archive_rejects_path_traversal_and_platform_mismatch() {
             artifact_sha256: "0".repeat(64),
             manifest_sha256: "0".repeat(64),
             interface_hash: "0000000000000000".into(),
+            signature_sha256: None,
+            artifact_json_sha256: None,
         }],
         created_at_ms: 0,
     };
@@ -225,7 +273,8 @@ fn import_rejects_system_mounts_and_tampered_index() {
         )
         .unwrap();
     fs::write(system.join("libclevis_bridge_plugin.so"), b"artifact").unwrap();
-    let error = import_directory(&system, &repo, true, &inventory(&repo)).unwrap_err();
+    let error =
+        import_directory(&system, &repo, true, &inventory(&repo), &mut no_meta).unwrap_err();
     assert_eq!(error.code, "FORBIDDEN");
 
     let source = temp.0.join("src/plugin-a");
@@ -268,22 +317,137 @@ fn bundle_directory_import_supports_direct_source_and_policy() {
         "0.1.0",
         b"artifact-b",
     );
-    let report = import_directory(&bundle_dir, &repo, false, &inventory(&repo)).unwrap();
+    let report =
+        import_directory(&bundle_dir, &repo, false, &inventory(&repo), &mut no_meta).unwrap();
     assert_eq!(report.kind, "bundle");
     assert_eq!(report.bundle_id.as_deref(), Some("demo-dir"));
     assert_eq!(report.plugins.len(), 2);
     assert!(repo.join("external/plugin-a/plugin.clevis").is_file());
     assert!(repo.join("external/plugin-b/plugin.clevis").is_file());
-    let report = import_directory(&bundle_dir, &repo, false, &inventory(&repo)).unwrap();
+    let report =
+        import_directory(&bundle_dir, &repo, false, &inventory(&repo), &mut no_meta).unwrap();
     assert!(report.plugins.iter().all(|plugin| plugin.unchanged));
 
     // Same id/version and artifact bytes, but a different signature must be treated as different bytes.
     let signed = temp.0.join("src/plugin-a-signed");
     write_plugin(&signed, "plugin-a", "0.1.0", b"artifact-a");
     fs::write(signed.join("libplugin_a.so.sig"), b"signature").unwrap();
-    let error = import_directory(&signed, &repo, false, &inventory(&repo)).unwrap_err();
+    let error =
+        import_directory(&signed, &repo, false, &inventory(&repo), &mut no_meta).unwrap_err();
     assert_eq!(error.code, "CONFLICT");
-    let report = import_directory(&signed, &repo, true, &inventory(&repo)).unwrap();
+    let report = import_directory(&signed, &repo, true, &inventory(&repo), &mut no_meta).unwrap();
     assert!(report.plugins[0].replaced);
     assert!(repo.join("external/plugin-a/libplugin_a.so.sig").is_file());
+}
+
+#[test]
+fn ambiguous_bundle_archive_with_root_manifest_is_rejected_without_import() {
+    let temp = TempTree::new("ambiguous");
+    let repo = temp.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let a = temp.0.join("src/plugin-a");
+    write_plugin(&a, "plugin-a", "0.1.0", b"artifact-a");
+    let bundle = temp.0.join("dist/bundle.zip");
+    export_bundle_archive(
+        &[("plugin-a".into(), a)],
+        &bundle,
+        "demo",
+        "1.0.0",
+        "Demo",
+        false,
+    )
+    .unwrap();
+    let evil = temp.0.join("dist/evil.zip");
+    {
+        let mut reader = ZipArchive::new(File::open(&bundle).unwrap()).unwrap();
+        let mut writer = ZipWriter::new(File::create(&evil).unwrap());
+        for i in 0..reader.len() {
+            let mut entry = reader.by_index(i).unwrap();
+            let name = entry.name().to_string();
+            let mode = if entry.is_dir() { 0o755 } else { 0o644 };
+            if entry.is_dir() {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            writer.start_file(name, zip_file_options(mode)).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer
+            .start_file("plugin.clevis", zip_file_options(0o644))
+            .unwrap();
+        writer
+            .write_all(b"plugin plugin-a 0.1.0\ndescription Root\nmount /demo/plugin-a\nstate 1\nconcurrency 1\nbackend native\n")
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    let error = extract_and_verify_archive(&evil).unwrap_err();
+    assert_eq!(error.code, "BAD_REQUEST");
+    assert!(inventory(&repo).is_empty());
+    assert!(!repo.join("external").exists());
+}
+
+#[test]
+fn ambiguous_directory_with_both_manifests_is_rejected() {
+    let temp = TempTree::new("ambiguous-dir");
+    let repo = temp.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let dir = temp.0.join("src/both");
+    write_plugin(&dir, "plugin-a", "0.1.0", b"artifact");
+    fs::write(
+        dir.join(BUNDLE_MANIFEST_FILE),
+        "bundle demo 1.0.0\ndescription Demo\n\nplugins {\n  .\n}\n",
+    )
+    .unwrap();
+    let error = import_directory(&dir, &repo, true, &inventory(&repo), &mut no_meta).unwrap_err();
+    assert_eq!(error.code, "BAD_REQUEST");
+    assert!(inventory(&repo).is_empty());
+}
+
+#[test]
+fn metadata_failure_rolls_back_new_and_replaced_files() {
+    let temp = TempTree::new("meta-rollback");
+    let repo = temp.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let a = temp.0.join("src/plugin-a");
+    write_plugin(&a, "plugin-a", "0.1.0", b"artifact-v1");
+    import_directory(&a, &repo, false, &inventory(&repo), &mut no_meta).unwrap();
+    assert!(repo.join("external/plugin-a/libplugin_a.so").is_file());
+
+    let b = temp.0.join("src/plugin-b");
+    write_plugin(&b, "plugin-b", "0.1.0", b"artifact-b");
+    let mut fail_metadata = |plugins: &[ImportedPlugin]| -> Result<(), RpcError> {
+        assert_eq!(plugins.len(), 1);
+        assert!(!plugins[0].unchanged);
+        Err(RpcError::new("STORAGE_DOWN", "injected metadata failure"))
+    };
+    let error =
+        import_directory(&b, &repo, false, &inventory(&repo), &mut fail_metadata).unwrap_err();
+    assert_eq!(error.code, "STORAGE_DOWN");
+    assert!(!repo.join("external/plugin-b").exists());
+    assert_eq!(inventory(&repo).len(), 1);
+    let mut leftovers: Vec<_> = fs::read_dir(repo.join("external"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    leftovers.sort();
+    assert_eq!(leftovers, vec!["plugin-a"]);
+
+    let a_v2 = temp.0.join("src/plugin-a-v2");
+    write_plugin(&a_v2, "plugin-a", "0.1.0", b"artifact-v2");
+    let error =
+        import_directory(&a_v2, &repo, true, &inventory(&repo), &mut fail_metadata).unwrap_err();
+    assert_eq!(error.code, "STORAGE_DOWN");
+    assert_eq!(
+        fs::read(repo.join("external/plugin-a/libplugin_a.so")).unwrap(),
+        b"artifact-v1"
+    );
+    let mut leftovers: Vec<_> = fs::read_dir(repo.join("external"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    leftovers.sort();
+    assert_eq!(leftovers, vec!["plugin-a"]);
 }

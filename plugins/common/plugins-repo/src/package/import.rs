@@ -51,6 +51,7 @@ pub(crate) fn import_directory(
     root: &Path,
     replace: bool,
     inventory: &[RepoEntry],
+    metadata: &mut dyn FnMut(&[ImportedPlugin]) -> Result<(), RpcError>,
 ) -> Result<ImportReport, RpcError> {
     if !source.is_dir() {
         return Err(RpcError::new(
@@ -58,30 +59,71 @@ pub(crate) fn import_directory(
             format!("import requires a plugin directory: {}", source.display()),
         ));
     }
-    if source.join(BUNDLE_MANIFEST_FILE).is_file() && !source.join(PLUGIN_MANIFEST_FILE).is_file() {
-        import_bundle_directory(source, root, replace, inventory)
-    } else if source.join(PLUGIN_MANIFEST_FILE).is_file() {
-        let descriptor = describe_plugin(source)?;
-        let incoming = IncomingPlugin {
-            source_dir: source.to_path_buf(),
-            descriptor,
-        };
-        let plugins = import_batch(vec![incoming], root, replace, inventory)?;
-        Ok(ImportReport {
-            kind: KIND_PLUGIN,
-            bundle_id: None,
-            bundle_version: None,
-            plugins,
-        })
-    } else {
-        Err(RpcError::new(
+    let has_plugin = source.join(PLUGIN_MANIFEST_FILE).is_file();
+    let has_bundle = source.join(BUNDLE_MANIFEST_FILE).is_file();
+    match (has_plugin, has_bundle) {
+        (true, true) => Err(RpcError::new(
+            "BAD_REQUEST",
+            format!(
+                "{} contains both {PLUGIN_MANIFEST_FILE} and {BUNDLE_MANIFEST_FILE}; refusing ambiguous package",
+                source.display()
+            ),
+        )),
+        (false, true) => import_bundle_directory(source, root, replace, inventory, metadata),
+        (true, false) => import_single_directory(source, root, replace, inventory, metadata),
+        (false, false) => Err(RpcError::new(
             "BAD_REQUEST",
             format!(
                 "{} contains neither {PLUGIN_MANIFEST_FILE} nor {BUNDLE_MANIFEST_FILE}",
                 source.display()
             ),
-        ))
+        )),
     }
+}
+
+pub(crate) fn import_verified_archive(
+    source: &Path,
+    kind: &str,
+    root: &Path,
+    replace: bool,
+    inventory: &[RepoEntry],
+    metadata: &mut dyn FnMut(&[ImportedPlugin]) -> Result<(), RpcError>,
+) -> Result<ImportReport, RpcError> {
+    match kind {
+        KIND_PLUGIN => import_single_directory(source, root, replace, inventory, metadata),
+        KIND_BUNDLE => import_bundle_directory(source, root, replace, inventory, metadata),
+        other => Err(RpcError::new(
+            "BAD_REQUEST",
+            format!("unknown package kind: {other}"),
+        )),
+    }
+}
+
+fn import_single_directory(
+    source: &Path,
+    root: &Path,
+    replace: bool,
+    inventory: &[RepoEntry],
+    metadata: &mut dyn FnMut(&[ImportedPlugin]) -> Result<(), RpcError>,
+) -> Result<ImportReport, RpcError> {
+    if !source.join(PLUGIN_MANIFEST_FILE).is_file() {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            format!("{} is missing {PLUGIN_MANIFEST_FILE}", source.display()),
+        ));
+    }
+    let descriptor = describe_plugin(source)?;
+    let incoming = IncomingPlugin {
+        source_dir: source.to_path_buf(),
+        descriptor,
+    };
+    let plugins = import_batch(vec![incoming], root, replace, inventory, metadata)?;
+    Ok(ImportReport {
+        kind: KIND_PLUGIN,
+        bundle_id: None,
+        bundle_version: None,
+        plugins,
+    })
 }
 
 fn import_bundle_directory(
@@ -89,6 +131,7 @@ fn import_bundle_directory(
     root: &Path,
     replace: bool,
     inventory: &[RepoEntry],
+    metadata: &mut dyn FnMut(&[ImportedPlugin]) -> Result<(), RpcError>,
 ) -> Result<ImportReport, RpcError> {
     let bundle_path = source.join(BUNDLE_MANIFEST_FILE);
     let resolved = clevis_manifest::resolve_bundle(&bundle_path)
@@ -101,7 +144,7 @@ fn import_bundle_directory(
             descriptor,
         });
     }
-    let plugins = import_batch(incoming, root, replace, inventory)?;
+    let plugins = import_batch(incoming, root, replace, inventory, metadata)?;
     Ok(ImportReport {
         kind: KIND_BUNDLE,
         bundle_id: Some(resolved.manifest.bundle.id),
@@ -125,6 +168,7 @@ fn import_batch(
     root: &Path,
     replace: bool,
     inventory: &[RepoEntry],
+    metadata: &mut dyn FnMut(&[ImportedPlugin]) -> Result<(), RpcError>,
 ) -> Result<Vec<ImportedPlugin>, RpcError> {
     if incoming.is_empty() {
         return Err(RpcError::new("BAD_REQUEST", "import contains no plugins"));
@@ -349,7 +393,7 @@ fn import_batch(
         let backup = if dest.exists() {
             let backup = parent.join(format!(".clevis-backup-{nonce}-{plan_index}"));
             if let Err(error) = fs::rename(dest, &backup) {
-                rollback_committed(&committed);
+                let _ = rollback_committed(&committed);
                 cleanup_temps(&staged[position..]);
                 return Err(RpcError::new(
                     "IO",
@@ -364,7 +408,7 @@ fn import_batch(
             if let Some(backup) = backup {
                 let _ = fs::rename(&backup, dest);
             }
-            rollback_committed(&committed);
+            let _ = rollback_committed(&committed);
             cleanup_temps(&staged[position..]);
             return Err(RpcError::new(
                 "IO",
@@ -376,12 +420,6 @@ fn import_batch(
             backup,
         });
     }
-    for item in &committed {
-        if let Some(backup) = &item.backup {
-            let _ = fs::remove_dir_all(backup);
-        }
-    }
-
     let mut imported = Vec::new();
     for plan in plans {
         match plan {
@@ -403,6 +441,20 @@ fn import_batch(
                 unchanged: false,
                 trust_class: "ordinary".into(),
             }),
+        }
+    }
+    if let Err(error) = metadata(&imported) {
+        return match rollback_committed(&committed) {
+            Ok(()) => Err(error),
+            Err(rollback_error) => Err(RpcError::new(
+                "ROLLBACK_FAILED",
+                format!("metadata write failed: {error}; file rollback failed: {rollback_error}"),
+            )),
+        };
+    }
+    for item in &committed {
+        if let Some(backup) = &item.backup {
+            let _ = fs::remove_dir_all(backup);
         }
     }
     Ok(imported)
@@ -451,14 +503,14 @@ fn materialize_plugin(incoming: &IncomingPlugin, dest: &Path) -> Result<(), RpcE
             ),
         ));
     }
-    if let Some(signature) = &descriptor.signature_path {
+    if let Some(signature) = &descriptor.signature_bytes {
         let target = dest.join(format!("{}.sig", descriptor.artifact_name));
-        fs::copy(signature, &target)
-            .map_err(|error| RpcError::new("IO", format!("copy signature: {error}")))?;
+        fs::write(&target, signature)
+            .map_err(|error| RpcError::new("IO", format!("write signature: {error}")))?;
     }
-    if let Some(artifact_json) = &descriptor.artifact_json_path {
-        fs::copy(artifact_json, dest.join("artifact.json"))
-            .map_err(|error| RpcError::new("IO", format!("copy artifact.json: {error}")))?;
+    if let Some(artifact_json) = &descriptor.artifact_json_bytes {
+        fs::write(dest.join("artifact.json"), artifact_json)
+            .map_err(|error| RpcError::new("IO", format!("write artifact.json: {error}")))?;
     }
     Ok(())
 }
@@ -474,11 +526,27 @@ struct Committed {
     backup: Option<PathBuf>,
 }
 
-fn rollback_committed(committed: &[Committed]) {
+fn rollback_committed(committed: &[Committed]) -> Result<(), String> {
+    let mut errors = Vec::new();
     for item in committed.iter().rev() {
-        let _ = fs::remove_dir_all(&item.dest);
-        if let Some(backup) = &item.backup {
-            let _ = fs::rename(backup, &item.dest);
+        if item.dest.exists() {
+            if let Err(error) = fs::remove_dir_all(&item.dest) {
+                errors.push(format!("remove {}: {error}", item.dest.display()));
+            }
         }
+        if let Some(backup) = &item.backup {
+            if let Err(error) = fs::rename(backup, &item.dest) {
+                errors.push(format!(
+                    "restore {} -> {}: {error}",
+                    backup.display(),
+                    item.dest.display()
+                ));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }

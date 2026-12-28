@@ -282,6 +282,14 @@ pub(super) fn verify_single_package(dir: &Path, index: &PackageIndex) -> Result<
         ));
     }
     let descriptor = describe_plugin(dir)?;
+    let mut allowed = HashSet::from([
+        PACKAGE_INDEX_FILE.to_string(),
+        PLUGIN_MANIFEST_FILE.to_string(),
+        descriptor.artifact_name.clone(),
+        format!("{}.sig", descriptor.artifact_name),
+        "artifact.json".to_string(),
+    ]);
+    verify_root_entries(dir, &mut allowed)?;
     ensure_matches_index(&index.plugins[0], &descriptor.info)
 }
 
@@ -298,6 +306,18 @@ fn verify_bundle_package(dir: &Path, index: &PackageIndex) -> Result<(), RpcErro
             "bundle package is missing bundle.clevis",
         ));
     }
+    if dir.join(PLUGIN_MANIFEST_FILE).exists() {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            "bundle package root must not contain plugin.clevis",
+        ));
+    }
+    let mut allowed = HashSet::from([
+        PACKAGE_INDEX_FILE.to_string(),
+        BUNDLE_MANIFEST_FILE.to_string(),
+        "plugins".to_string(),
+    ]);
+    verify_root_entries(dir, &mut allowed)?;
     let resolved = clevis_manifest::resolve_bundle(&dir.join(BUNDLE_MANIFEST_FILE))
         .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
     if resolved.manifest.bundle.id != bundle.id
@@ -354,6 +374,73 @@ fn verify_bundle_package(dir: &Path, index: &PackageIndex) -> Result<(), RpcErro
             "package index lists plugins missing from bundle.clevis",
         ));
     }
+    verify_plugins_directory(dir, &matched)?;
+    Ok(())
+}
+
+fn verify_root_entries(dir: &Path, allowed: &HashSet<String>) -> Result<(), RpcError> {
+    let entries = fs::read_dir(dir).map_err(|error| {
+        RpcError::new(
+            "IO",
+            format!("read archive root {}: {error}", dir.display()),
+        )
+    })?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| RpcError::new("IO", format!("read archive entry: {error}")))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !allowed.contains(&name) {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                format!("unexpected entry in package root: {name}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_plugins_directory(dir: &Path, expected_ids: &HashSet<String>) -> Result<(), RpcError> {
+    let plugins_dir = dir.join("plugins");
+    if !plugins_dir.is_dir() {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            "bundle package is missing plugins directory",
+        ));
+    }
+    let entries = fs::read_dir(&plugins_dir).map_err(|error| {
+        RpcError::new(
+            "IO",
+            format!(
+                "read bundle plugins directory {}: {error}",
+                plugins_dir.display()
+            ),
+        )
+    })?;
+    let mut seen = HashSet::new();
+    for entry in entries {
+        let entry = entry
+            .map_err(|error| RpcError::new("IO", format!("read bundle plugins entry: {error}")))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !expected_ids.contains(&name) {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                format!("unexpected directory in bundle plugins: {name}"),
+            ));
+        }
+        if !entry.path().is_dir() {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                format!("bundle plugin entry {name} is not a directory"),
+            ));
+        }
+        seen.insert(name);
+    }
+    if seen != *expected_ids {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            "bundle plugins directory does not match listed plugins",
+        ));
+    }
     Ok(())
 }
 
@@ -374,6 +461,8 @@ fn ensure_matches_index(expected: &PackagePlugin, actual: &PackagePlugin) -> Res
     }
     if expected.manifest_sha256 != actual.manifest_sha256
         || expected.artifact_sha256 != actual.artifact_sha256
+        || expected.signature_sha256 != actual.signature_sha256
+        || expected.artifact_json_sha256 != actual.artifact_json_sha256
     {
         return Err(RpcError::new(
             "HASH_MISMATCH",

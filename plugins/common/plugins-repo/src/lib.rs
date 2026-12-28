@@ -746,7 +746,7 @@ impl PluginsRepoPlugin {
                 ),
             ));
         }
-        self.import_directory_source(&source, replace, None)
+        self.import_directory_source(&source, replace, None, None)
     }
 
     fn import_archive(&self, input: &Value) -> Result<Vec<u8>, RpcError> {
@@ -768,17 +768,12 @@ impl PluginsRepoPlugin {
         }
         let archive = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
         let extracted = package::extract_and_verify_archive(&archive)?;
-        let expected_kind = extracted.kind_name();
-        let bytes = self.import_directory_source(extracted.path(), replace, Some(&archive))?;
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
-        if value.get("kind").and_then(Value::as_str) != Some(expected_kind) {
-            return Err(RpcError::new(
-                "BAD_REQUEST",
-                "extracted package kind does not match its directory contents",
-            ));
-        }
-        encode(value)
+        self.import_directory_source(
+            extracted.path(),
+            replace,
+            Some(&archive),
+            Some(extracted.kind_name()),
+        )
     }
 
     fn import_directory_source(
@@ -786,10 +781,10 @@ impl PluginsRepoPlugin {
         source: &Path,
         replace: bool,
         archive: Option<&Path>,
+        verified_kind: Option<&str>,
     ) -> Result<Vec<u8>, RpcError> {
         let root = self.root()?;
         let inventory = self.inventory().unwrap_or_default();
-        let report = package::import_directory(source, &root, replace, &inventory)?;
         let origin = archive
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| {
@@ -797,30 +792,84 @@ impl PluginsRepoPlugin {
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|_| source.display().to_string())
             });
-        for plugin in &report.plugins {
-            if plugin.unchanged {
-                continue;
-            }
-            let meta = EntryMeta {
-                format_version: FORMAT_VERSION,
-                plugin_id: plugin.plugin_id.clone(),
-                version: plugin.version.clone(),
-                source: "external".into(),
-                origin: origin.clone(),
-                imported_at_ms: now_ms(),
-                desired_enabled: Some(true),
-                note: if plugin.replaced {
-                    "replaced".into()
-                } else {
-                    String::new()
-                },
-            };
-            let key = format!("{ENTRY_PREFIX}{}", hex_encode(plugin.plugin_id.as_bytes()));
-            let bytes = serde_json::to_vec(&meta)
-                .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
-            self.storage_put(&key, bytes)?;
-        }
+        let mut metadata =
+            |plugins: &[package::ImportedPlugin]| self.persist_import_metadata(plugins, &origin);
+        let report = match verified_kind {
+            Some(kind) => package::import_verified_archive(
+                source,
+                kind,
+                &root,
+                replace,
+                &inventory,
+                &mut metadata,
+            )?,
+            None => package::import_directory(source, &root, replace, &inventory, &mut metadata)?,
+        };
         encode(import_report_json(&report, archive))
+    }
+
+    fn persist_import_metadata(
+        &self,
+        plugins: &[package::ImportedPlugin],
+        origin: &str,
+    ) -> Result<(), RpcError> {
+        let mut applied: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+        let apply = (|| -> Result<(), RpcError> {
+            for plugin in plugins {
+                if plugin.unchanged {
+                    continue;
+                }
+                let key = format!("{ENTRY_PREFIX}{}", hex_encode(plugin.plugin_id.as_bytes()));
+                let previous = self.storage_get(&key)?;
+                let meta = EntryMeta {
+                    format_version: FORMAT_VERSION,
+                    plugin_id: plugin.plugin_id.clone(),
+                    version: plugin.version.clone(),
+                    source: "external".into(),
+                    origin: origin.to_string(),
+                    imported_at_ms: now_ms(),
+                    desired_enabled: Some(true),
+                    note: if plugin.replaced {
+                        "replaced".into()
+                    } else {
+                        String::new()
+                    },
+                };
+                let bytes = serde_json::to_vec(&meta)
+                    .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
+                self.storage_put(&key, bytes)?;
+                applied.push((key, previous));
+            }
+            Ok(())
+        })();
+        if let Err(error) = apply {
+            let mut rollback_errors = Vec::new();
+            for (key, previous) in applied.into_iter().rev() {
+                let outcome = match previous {
+                    Some(raw) => self.storage_put(&key, raw),
+                    None => StorageClient::new(&self.host)
+                        .delete(&StorageDeleteRequest {
+                            path: STORAGE_PATH.into(),
+                            key,
+                        })
+                        .map(|_| ()),
+                };
+                if let Err(rollback_error) = outcome {
+                    rollback_errors.push(rollback_error.to_string());
+                }
+            }
+            if !rollback_errors.is_empty() {
+                return Err(RpcError::new(
+                    "METADATA_ROLLBACK_FAILED",
+                    format!(
+                        "import metadata write failed: {error}; metadata rollback failed: {}",
+                        rollback_errors.join("; ")
+                    ),
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn export_plugin(&self, input: &Value) -> Result<Vec<u8>, RpcError> {

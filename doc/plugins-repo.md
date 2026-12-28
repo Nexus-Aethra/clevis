@@ -9,7 +9,9 @@
 - `plugin` 包：`plugin.clevis`、单个平台动态库（`.so`/`.dll`/`.dylib`）、可选 `<artifact>.sig` 与 `artifact.json`。
 - `bundle` 包：`bundle.clevis` 与 `plugins/<plugin-id>/...`（每个插件目录保持与单体包相同的文件结构）。
 
-`clevis-package.json` 记录 `format_version`、`kind`、导出平台（`<os>-<arch>`，或 `any`）、bundle 元数据以及每个插件的 `plugin_id`、`version`、`mount`、`artifact`、`artifact_sha256`、`manifest_sha256`、`interface_hash`。
+`clevis-package.json` 记录 `format_version`、`kind`、导出平台（`<os>-<arch>`，或 `any`）、bundle 元数据以及每个插件的 `plugin_id`、`version`、`mount`、`artifact`、`artifact_sha256`、`manifest_sha256`、`interface_hash`，存在签名或 `artifact.json` 时还记录 `signature_sha256`、`artifact_json_sha256`（缺省字段视为无该文件）。
+
+归档布局是严格校验的：单插件 ZIP 根目录只允许 `clevis-package.json`、`plugin.clevis`、动态库、可选 `<artifact>.sig` 与 `artifact.json`；bundle ZIP 根目录只允许 `clevis-package.json`、`bundle.clevis` 与 `plugins/`，且 `plugins/` 下只能出现索引列出的插件目录。bundle ZIP 根目录夹带 `plugin.clevis`、或多出其他条目都会被 `BAD_REQUEST` 拒绝，不会写入仓库。目录导入（`import_path` 指向目录）更宽松：bundle 目录按 `bundle.clevis` 驱动解析，不要求 `plugins/<id>` 布局；但同一目录同时含 `plugin.clevis` 与 `bundle.clevis` 会被视为歧义并拒绝。
 
 ## RPC 方法
 
@@ -31,7 +33,8 @@
 
 ## 校验与安全边界
 
-- 导入前校验 ZIP 条目路径（拒绝绝对路径、`..`、反斜杠、符号链接、重复条目）、文件数量与解压体积上限。
-- 核对 `clevis-package.json` 的格式版本、平台、manifest 与 artifact 哈希；平台不匹配返回 `INCOMPATIBLE`，哈希不匹配返回 `HASH_MISMATCH`。
+- 导入前校验 ZIP 条目路径（拒绝绝对路径、`..`、反斜杠、符号链接、重复条目）、文件数量与解压体积上限，以及上文所述的根目录/`plugins/` 白名单。
+- 核对 `clevis-package.json` 的格式版本、平台、manifest、artifact 以及可选签名/`artifact.json` 哈希；平台不匹配返回 `INCOMPATIBLE`，哈希不匹配返回 `HASH_MISMATCH`。导出时先快照 manifest/签名/`artifact.json` 字节，再据此生成索引和归档，避免导出窗口内文件变化导致哈希漂移。
 - 外部导入只接受普通插件：保留 id（`host`/`cli`/`cli-control`/`nexusdb`）与 `/system`、`/common` mount 均返回 `FORBIDDEN`；系统插件由框架安装器/受管系统目录安装。`export_plugin`/`export_bundle` 出于发布打包需要允许导出库存中的系统插件，但这类包不能通过普通 `import_archive`/`import_path` 装回。
 - 导入前先规划并全量校验所有插件，任何冲突/非法项都会在写入前返回错误；落盘使用临时目录 + 原子 rename，替换失败恢复备份。
+- 文件提交（备份仍保留时）与仓库 `EntryMeta` 写入处于同一事务：先提交插件目录，再调用元数据写入回调；回调失败会回滚全部已提交目录（新增目录删除、被替换目录从备份恢复），并返回原始错误或 `ROLLBACK_FAILED`（文件回滚失败）。元数据写入内部若部分 `EntryMeta` 写入失败，会逆序恢复旧值或删除新增 key；该恢复也失败时返回 `METADATA_ROLLBACK_FAILED`。只有文件与元数据都成功后才删除备份目录。

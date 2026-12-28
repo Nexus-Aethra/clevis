@@ -31,7 +31,7 @@ mod import;
 mod tests;
 
 pub(crate) use archive::extract_and_verify_archive;
-pub(crate) use import::{import_directory, ImportReport};
+pub(crate) use import::{import_directory, import_verified_archive, ImportReport, ImportedPlugin};
 
 const PACKAGE_INDEX_FILE: &str = "clevis-package.json";
 const PACKAGE_FORMAT_VERSION: u32 = 1;
@@ -68,6 +68,10 @@ struct PackagePlugin {
     artifact_sha256: String,
     manifest_sha256: String,
     interface_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact_json_sha256: Option<String>,
 }
 
 #[derive(Clone)]
@@ -75,8 +79,8 @@ struct PluginDescriptor {
     manifest_bytes: Vec<u8>,
     library_path: PathBuf,
     artifact_name: String,
-    signature_path: Option<PathBuf>,
-    artifact_json_path: Option<PathBuf>,
+    signature_bytes: Option<Vec<u8>>,
+    artifact_json_bytes: Option<Vec<u8>>,
     info: PackagePlugin,
 }
 
@@ -134,9 +138,33 @@ fn describe_plugin(dir: &Path) -> Result<PluginDescriptor, RpcError> {
         .map_err(|error| RpcError::new("IO", format!("hash {}: {error}", library.display())))?;
     let manifest_sha256 = hex_encode(&sha256_bytes(&manifest_bytes));
     let signature = dir.join(format!("{artifact_name}.sig"));
-    let signature_path = signature.is_file().then_some(signature);
+    let signature_bytes = if signature.is_file() {
+        Some(fs::read(&signature).map_err(|error| {
+            RpcError::new(
+                "BAD_REQUEST",
+                format!("read {}: {error}", signature.display()),
+            )
+        })?)
+    } else {
+        None
+    };
     let artifact_json = dir.join("artifact.json");
-    let artifact_json_path = artifact_json.is_file().then_some(artifact_json);
+    let artifact_json_bytes = if artifact_json.is_file() {
+        Some(fs::read(&artifact_json).map_err(|error| {
+            RpcError::new(
+                "BAD_REQUEST",
+                format!("read {}: {error}", artifact_json.display()),
+            )
+        })?)
+    } else {
+        None
+    };
+    let signature_sha256 = signature_bytes
+        .as_ref()
+        .map(|bytes| hex_encode(&sha256_bytes(bytes)));
+    let artifact_json_sha256 = artifact_json_bytes
+        .as_ref()
+        .map(|bytes| hex_encode(&sha256_bytes(bytes)));
     let info = PackagePlugin {
         plugin_id,
         version: manifest.plugin.version.clone(),
@@ -145,13 +173,15 @@ fn describe_plugin(dir: &Path) -> Result<PluginDescriptor, RpcError> {
         artifact_sha256,
         manifest_sha256,
         interface_hash: format!("{:016x}", manifest.interface_hash()),
+        signature_sha256,
+        artifact_json_sha256,
     };
     Ok(PluginDescriptor {
         manifest_bytes,
         library_path: library,
         artifact_name,
-        signature_path,
-        artifact_json_path,
+        signature_bytes,
+        artifact_json_bytes,
         info,
     })
 }
@@ -168,16 +198,12 @@ fn package_content_equal(existing_dir: &Path, incoming: &PluginDescriptor) -> bo
     {
         return false;
     }
-    match (&existing.artifact_json_path, &incoming.artifact_json_path) {
-        (None, None) => {}
-        (Some(left), Some(right)) if files_equal(left, right) => {}
-        _ => return false,
+    if existing.artifact_json_bytes != incoming.artifact_json_bytes
+        || existing.signature_bytes != incoming.signature_bytes
+    {
+        return false;
     }
-    match (&existing.signature_path, &incoming.signature_path) {
-        (None, None) => true,
-        (Some(left), Some(right)) => files_equal(left, right),
-        _ => false,
-    }
+    true
 }
 
 fn files_equal(left: &Path, right: &Path) -> bool {
@@ -255,13 +281,12 @@ fn add_zip_path(
 fn write_plugin_tree(
     zip: &mut ZipWriter<File>,
     prefix: &str,
-    dir: &Path,
     descriptor: &PluginDescriptor,
 ) -> Result<(), RpcError> {
-    add_zip_path(
+    add_zip_bytes(
         zip,
         &format!("{prefix}{PLUGIN_MANIFEST_FILE}"),
-        &dir.join(PLUGIN_MANIFEST_FILE),
+        &descriptor.manifest_bytes,
         0o644,
     )?;
     add_zip_path(
@@ -270,16 +295,16 @@ fn write_plugin_tree(
         &descriptor.library_path,
         0o755,
     )?;
-    if let Some(signature) = &descriptor.signature_path {
-        add_zip_path(
+    if let Some(signature) = &descriptor.signature_bytes {
+        add_zip_bytes(
             zip,
             &format!("{prefix}{}.sig", descriptor.artifact_name),
             signature,
             0o644,
         )?;
     }
-    if let Some(artifact_json) = &descriptor.artifact_json_path {
-        add_zip_path(zip, &format!("{prefix}artifact.json"), artifact_json, 0o644)?;
+    if let Some(artifact_json) = &descriptor.artifact_json_bytes {
+        add_zip_bytes(zip, &format!("{prefix}artifact.json"), artifact_json, 0o644)?;
     }
     Ok(())
 }
@@ -361,7 +386,7 @@ pub(crate) fn export_plugin_archive(
         .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
     let (size_bytes, sha256) = write_archive(out, overwrite, |zip| {
         add_zip_bytes(zip, PACKAGE_INDEX_FILE, &index_bytes, 0o644)?;
-        write_plugin_tree(zip, "", dir, &descriptor)?;
+        write_plugin_tree(zip, "", &descriptor)?;
         Ok(())
     })?;
     Ok(json!({
@@ -466,9 +491,9 @@ pub(crate) fn export_bundle_archive(
     let (size_bytes, sha256) = write_archive(out, overwrite, |zip| {
         add_zip_bytes(zip, PACKAGE_INDEX_FILE, &index_bytes, 0o644)?;
         add_zip_bytes(zip, BUNDLE_MANIFEST_FILE, bundle_text.as_bytes(), 0o644)?;
-        for (dir, descriptor) in &descriptors {
+        for (_, descriptor) in &descriptors {
             let prefix = format!("plugins/{}/", descriptor.info.plugin_id);
-            write_plugin_tree(zip, &prefix, dir, descriptor)?;
+            write_plugin_tree(zip, &prefix, descriptor)?;
         }
         Ok(())
     })?;
@@ -493,5 +518,7 @@ fn plugin_json(plugin: &PackagePlugin) -> Value {
         "artifact_sha256": plugin.artifact_sha256,
         "manifest_sha256": plugin.manifest_sha256,
         "interface_hash": plugin.interface_hash,
+        "signature_sha256": plugin.signature_sha256,
+        "artifact_json_sha256": plugin.artifact_json_sha256,
     })
 }
