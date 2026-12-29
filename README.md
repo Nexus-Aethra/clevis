@@ -45,8 +45,8 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
 | Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
 | Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
-| Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; reload blocks new leases, drains in-flight calls, runs old `close`, migrates state, runs candidate automatic `initial`, then switches routes; failed candidates restore the old generation |
-| Rollback | ✅ | Previous generation stays in retired list; rollback or snapshot restore switches routes back |
+| Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; reload blocks new leases, drains, runs old `close`, candidate automatic `initial`, then switches routes; failed candidates restore old generation state (or fail closed as `resident_retired`) |
+| Rollback | ✅ | Synchronized rollback drains and `close`s the current generation, restores the previous generation (including remote worker slot and its `initial` state restore), then retires the old current generation; snapshot restore also switches routes back |
 | Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
 | Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags; optional `close` block receives a graceful shutdown signal with a bounded wait before retirement |
 | Kernel-global plugin repository | ✅ | One kernel-wide plugin catalog and shared `LibraryCache` across all v-kernels; `clevis plugin load <package-dir>` publishes packages, `clevis plugin catalog` lists selectable plugins, and `clevis vkernel install/uninstall` pins plugins into an instance (running instances restart with rollback on failure) |
@@ -308,7 +308,7 @@ candidate →│ Preparing │ ────────────────�
 Hot reload guarantees:
 
 - Old requests finish on the old generation; new requests wait during the handoff and then route to the new generation;
-- Reload is a synchronized handoff: block new leases → drain in-flight calls → run old `close` → migrate state → run candidate automatic `initial` → switch routes; a failed candidate restores the old generation and asks its `initial` hook to restore persisted state;
+- Reload is a synchronized handoff: block new leases → drain in-flight calls → run old `close` → migrate state → run candidate automatic `initial` → switch routes; drain timeout or close error restores the old generation, close timeout marks it `resident_retired`, and candidate failure restores the old generation (including worker slot and its `initial` state) or fails closed as `resident_retired` if recovery fails; hook self-calls during handoff return an explicit `POLICY` error;
 - For remote worker generations the old `close` runs before the candidate replaces the worker slot; candidate failure restores the old worker slot and runs its `initial` rollback hook;
 - Candidate load, descriptor check, health check and optional state migration complete before commit;
 - Service-set changes are allowed; routes are rebuilt atomically with provider conflict/priority checks;

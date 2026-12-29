@@ -145,7 +145,8 @@ close {
 - 自动 `initial` 在候选路由提交前执行并会占用该 generation 的本地实例池（`concurrency` 个实例逐个调用）；回调中不要通过 RPC 调回自身 provide 路由（可能 `NOT_FOUND` 或等待实例死锁），需要初始化内部状态时直接调用内部函数或访问依赖服务。
 - `close`：必须**恰好一个**方法且精确为 `rpc close(bytes) -> bytes`，否则报 `close interface requires exactly rpc close(bytes) -> bytes`。
 - 运行时顺序：
-  - 重载 `reload_plugin` 为**同步交接**：先阻断旧 generation 新租约并等待活跃调用排空，再同步调用旧 generation 的 `close`（payload `{plugin_id,reason:"reload",timeout_ms}`），随后迁移状态、调用候选 `initial({reason:"reload",previous_version:旧版本})`，全部成功才切换路由 commit；失败会回滚旧 generation 并（若旧代已 close）调用旧代 `initial(reason="rollback")` 恢复状态。
+  - 重载 `reload_plugin` 为**同步交接**：先阻断旧 generation 新租约并等待活跃调用排空，再同步调用旧 generation 的 `close`（payload `{plugin_id,reason:"reload",timeout_ms}`），随后迁移状态、调用候选 `initial({reason:"reload",previous_version:旧版本})`，全部成功才切换路由 commit。
+  - 失败语义：drain 超时或 close 返回错误 → 取消更新并恢复旧代为 accepting；close 超时 → 旧代标记 `resident_retired`（不再接受新调用）；候选加载/校验/迁移/initial 失败 → 关闭候选，若旧代已 close 则恢复旧代（远端先恢复 worker 槽）并调用旧代 `initial(rollback)`，成功则旧代恢复 accepting，恢复失败则旧代 `resident_retired` 并返回 `rollback failed`（fail-closed）。交接期间 hook 通过 RPC 调用自身路由会立即返回 `POLICY` 错误而不是等待超时。
   - 远端 worker generation：worker 每个插件只有一个槽位，重载时先 `close` 旧远端 generation，再加载候选覆盖槽位；候选失败恢复旧 worker 槽并调用旧代 `initial(rollback)`。
   - `unload_plugin` 在排空后同步发送 `close`（reason `unload`）；`unload --force` 跳过。
   - `rollback_plugin` 同样先阻断新租约、排空并同步执行当前 generation `close`（reason `rollback`），再恢复旧 generation（远端恢复 worker 槽并自动调用旧代 `initial(rollback)`）；失败恢复当前 generation，成功后旧代由 reaper 在 `retire_delay_ms` 后回收。

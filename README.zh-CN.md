@@ -44,8 +44,8 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 路径化路由 | ✅ | 挂载后的 effective 路由 + logical 接口路由；段边界挂载校验；按 priority 选择 provider；聚合节点子树授权 |
 | 结构化 IDL | ✅ | `struct` + `rpc/rpc_async/stream/subscribe/mmap`；稳定 IR JSON 导出 |
 | 类型化 RPC | ✅ | bincode `encode_typed / decode_typed`；协议版本校验并兼容旧 `bytes` 方法 |
-| 热重载 | ✅ | 支持 services 集合变化、挂载 remount、配置热更新；重载阻断新租约、排空在途调用、执行旧代 `close`、迁移状态、执行候选自动 `initial` 后再切换路由，失败候选恢复旧代 |
-| 回滚 | ✅ | 旧 generation 保留在 retired 列表；可 rollback 或从快照恢复 |
+| 热重载 | ✅ | 支持 services 集合变化、挂载 remount、配置热更新；重载阻断新租约、排空、执行旧代 `close`、候选自动 `initial` 后再切换路由；失败候选恢复旧代状态（恢复失败 fail-closed 为 `resident_retired`） |
+| 回滚 | ✅ | 同步 rollback：阻断新租约、排空并 `close` 当前 generation，恢复旧 generation（含远端 worker 槽与其 `initial` 状态恢复），再退役旧当前代；快照恢复同样可切回路由 |
 | 安全退役 | ✅ | 活跃调用归零前不卸载；排空/dlclose 未完成显式 `resident_retired` |
 | 在线生命周期 | ✅ | `plugin unload/disable/enable`、在线 reload/rollback、drain 超时与 force；`close` 块在退役前发送优雅关闭信号并有限等待 |
 | 内核级全局插件仓库 | ✅ | 所有 v-kernel 共享一个内核级插件目录与 `LibraryCache`；`clevis plugin load <package-dir>` 发布包，`clevis plugin catalog` 列出可选插件，`clevis vkernel install/uninstall` 将插件 pin 到实例（运行中实例失败重启回滚） |
@@ -304,7 +304,7 @@ candidate →│ Preparing │ ────────────────�
 热重载保证：
 
 - 旧请求在旧 generation 上完成；新请求在交接期间等待，之后进入新 generation；
-- 重载为同步交接：阻断新租约 → 排空在途调用 → 旧代 `close` → 状态迁移 → 候选自动 `initial` → 切换路由；失败候选会恢复旧代并调用其 `initial` 恢复持久化状态；
+- 重载为同步交接：阻断新租约 → 排空在途调用 → 旧代 `close` → 状态迁移 → 候选自动 `initial` → 切换路由；drain 超时或 close 报错恢复旧代可服务，close 超时标记 `resident_retired`，候选失败恢复旧代（含 worker 槽与旧代 `initial`），恢复失败则 fail-closed 标记 `resident_retired`；交接期间 hook 自调用立即返回显式 `POLICY` 错误；
 - 远端 worker generation 在候选覆盖 worker 槽前先执行旧代 `close`；候选失败时恢复旧 worker 槽并以 `initial`（`reason=rollback`）恢复状态；
 - 候选加载、descriptor 校验、健康检查与可选状态迁移在 commit 前完成；
 - 允许 services 集合变化；路由按 provider 冲突与 priority 规则原子重建；
