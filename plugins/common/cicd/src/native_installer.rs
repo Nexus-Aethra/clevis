@@ -600,7 +600,6 @@ fn nsis_string(value: &str) -> String {
 
 const WIN_NSIS_TEMPLATE: &str = r#"Unicode true
 !include "MUI2.nsh"
-!include "WordFunc.nsh"
 !define MUI_ICON "payload\share\icons\clevis.ico"
 !define MUI_UNICON "payload\share\icons\clevis.ico"
 
@@ -637,7 +636,14 @@ Function .onInit
     clevis_data_dir_read_close:
       FileClose $R0
   clevis_data_dir_default_done:
-  ${TrimNewLines} $DataDir $DataDir
+  clevis_data_dir_trim:
+    StrCpy $R3 $DataDir 1 -1
+    StrCmp $R3 "$\n" clevis_data_dir_trim_pop
+    StrCmp $R3 "$\r" clevis_data_dir_trim_pop clevis_data_dir_trim_done
+  clevis_data_dir_trim_pop:
+    StrCpy $DataDir $DataDir -1
+    Goto clevis_data_dir_trim
+  clevis_data_dir_trim_done:
   StrCpy $DataDirInit $DataDir
   IfFileExists "$INSTDIR\VERSION" 0 clevis_no_existing
     FileOpen $0 "$INSTDIR\VERSION" r
