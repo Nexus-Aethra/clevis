@@ -1,4 +1,4 @@
-use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+use libloading::Library;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -106,7 +106,7 @@ impl LibraryCache {
             let value = entry.with_library(validate)?;
             return Ok((entry, value));
         }
-        let library = unsafe { Library::open(Some(path), RTLD_LOCAL | RTLD_NOW) }
+        let library = unsafe { clevis_platform::fs::open_library(path) }
             .map_err(|error| CoreError::Load(error.to_string()))?;
         self.opens.fetch_add(1, Ordering::AcqRel);
         let value = match validate(&library) {
@@ -193,7 +193,13 @@ mod tests {
         {
             PathBuf::from("libSystem.B.dylib")
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            // A always-present system DLL resolved through the loader search
+            // path (bare name, no directory component).
+            PathBuf::from("kernel32.dll")
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             PathBuf::from("libc.so.6")
         }

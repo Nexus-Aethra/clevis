@@ -4,9 +4,11 @@ use std::sync::Arc;
 use crate::kernel::{CallOrigin, KernelCallContext, KernelCore};
 use crate::StateStore;
 
-/// Legacy HostApi v9 state/config shim: every `state_*`/`config` read/write
-/// from a v-kernel plugin is translated into a kernel logical State/Config
-/// operation bound to this v-kernel and the calling plugin id.
+/// Logical state/config mapping shim for v-kernel plugins: every
+/// `state_*`/`config` read/write from a v-kernel plugin is translated into a
+/// kernel logical State/Config operation bound to this v-kernel and the
+/// calling plugin id. The internal [`CallOrigin::LegacyState`] tag denotes
+/// this state-store origin (not a HostApi v9 descriptor compatibility path).
 pub(crate) struct KernelMappedStateStore {
     core: Arc<KernelCore>,
     vk_id: VKernelId,

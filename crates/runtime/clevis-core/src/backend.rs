@@ -1,6 +1,5 @@
 use clevis_trust::{hex_encode, sha256_bytes};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -102,21 +101,8 @@ impl Default for CapabilityAuthority {
 impl CapabilityAuthority {
     pub fn new() -> Self {
         let mut secret = [0u8; 32];
-        if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-            let _ = file.read_exact(&mut secret);
-        } else {
-            let now = now_ms();
-            let mixed = sha256_bytes(
-                format!(
-                    "{}-{}-{}",
-                    std::process::id(),
-                    now,
-                    now ^ 0x9e3779b97f4a7c15
-                )
-                .as_bytes(),
-            );
-            secret.copy_from_slice(&mixed);
-        }
+        clevis_platform::fs::fill_random(&mut secret)
+            .expect("OS CSPRNG unavailable for capability authority");
         Self {
             secret,
             next_id: AtomicU64::new(1),

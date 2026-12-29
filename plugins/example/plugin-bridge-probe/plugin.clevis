@@ -1,5 +1,5 @@
 plugin plugin-bridge-probe 0.1.0
-description Fixture plugin that exercises sync, async, stream, event and state host proxies when executed inside a clevis-worker
+description Fixture plugin that exercises sync, async, stream, event and state host proxies when executed inside a plugin worker process
 mount /demo/probe
 state 1
 concurrency 2

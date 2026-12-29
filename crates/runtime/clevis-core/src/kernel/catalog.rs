@@ -426,6 +426,89 @@ impl super::KernelCore {
             ),
         ))
     }
+
+    /// Lightweight best-effort mount lookup used by display/UI polling. It
+    /// matches only pin identity fields and parses the package manifest; it
+    /// does not re-hash manifest/artifact bytes on every poll. Actual runtime
+    /// loads still call `resolve_pinned_entry`, which enforces full hashes.
+    pub(crate) fn resolve_pinned_mount_for_display(
+        &self,
+        plugin_id: &str,
+        pin: &super::meta::VKernelPin,
+    ) -> Option<String> {
+        if let Some(entry) = self.catalog_entry(plugin_id) {
+            if entry_matches_pin(&entry, pin) {
+                return entry
+                    .manifest
+                    .plugin
+                    .mount
+                    .as_deref()
+                    .and_then(clevis_manifest::normalize_path);
+            }
+        }
+        let package_root = self
+            .profile
+            .repo_root()
+            .join(".clevis-packages")
+            .join(plugin_id);
+        if !package_root.is_dir() {
+            return None;
+        }
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&package_root)
+            .ok()?
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?
+            .into_iter()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let Ok(bytes) = fs::read(dir.join("meta.json")) else {
+                continue;
+            };
+            let Ok(meta) = serde_json::from_slice::<clevis_repo::PackageMeta>(&bytes) else {
+                continue;
+            };
+            if meta.plugin_id != plugin_id
+                || meta.layer.as_str() != pin.layer
+                || meta.trust_class.as_str() != pin.trust_class
+                || meta.artifact_sha256 != pin.artifact_sha256
+                || meta.manifest_sha256 != pin.manifest_sha256
+                || meta.interface_hash != pin.interface_hash
+                || meta.state_schema != pin.state_schema
+            {
+                continue;
+            }
+            let manifest_path = dir.join(clevis_manifest::PLUGIN_MANIFEST_FILE);
+            let artifact_path = dir.join(&meta.artifact);
+            if !manifest_path.is_file() || !artifact_path.is_file() {
+                continue;
+            }
+            if artifact_path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                continue;
+            }
+            let Ok(manifest) = Manifest::load(&manifest_path) else {
+                continue;
+            };
+            if manifest.plugin.id != plugin_id
+                || manifest.plugin.layer.as_str() != pin.layer
+                || format!("{:016x}", manifest.interface_hash()) != pin.interface_hash
+                || manifest.plugin.state_schema != pin.state_schema
+            {
+                continue;
+            }
+            return manifest
+                .plugin
+                .mount
+                .as_deref()
+                .and_then(clevis_manifest::normalize_path);
+        }
+        None
+    }
 }
 
 fn entry_matches_pin(entry: &CatalogEntry, pin: &super::meta::VKernelPin) -> bool {

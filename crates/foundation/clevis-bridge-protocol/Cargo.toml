@@ -7,5 +7,6 @@ edition = "2021"
 clevis-abi = { path = "../clevis-abi" }
 clevis-rpc = { path = "../clevis-rpc" }
 clevis-manifest = { path = "../clevis-manifest" }
+clevis-platform = { path = "../clevis-platform" }
 serde = { version = "1", features = ["derive"] }
 bincode = "1.3"

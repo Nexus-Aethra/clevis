@@ -1,10 +1,10 @@
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use clevis_platform::fs::{fill_random, write_private_file};
+use clevis_platform::ipc::{token_path, ControlListener, ControlStream};
 
 use clevis_core::rpc_error_from_core;
 use clevis_rpc::{
@@ -22,11 +22,13 @@ const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
 
 static HOST_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn request_host_shutdown(_signal: libc::c_int) {
     HOST_SHUTDOWN.store(true, Ordering::SeqCst);
 }
 
 pub fn serve(args: &[String]) -> Result<(), String> {
+    #[cfg(unix)]
     if args.iter().any(|arg| arg == "--headless") {
         let filtered: Vec<String> = args
             .iter()
@@ -34,6 +36,12 @@ pub fn serve(args: &[String]) -> Result<(), String> {
             .cloned()
             .collect();
         return crate::commands::headless_serve(&filtered);
+    }
+    #[cfg(not(unix))]
+    if args.iter().any(|arg| arg == "--headless") {
+        return Err(
+            "--headless v-kernel control plane is only supported on Unix-like systems".into(),
+        );
     }
     let (config, leftover) = HostConfig::resolve(args)?;
     if !leftover.is_empty() {
@@ -46,26 +54,19 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     let mut system = HostSystem::start(config)?;
     system.run_startup_autostart();
 
-    if socket.exists() {
-        std::fs::remove_file(&socket).map_err(|e| e.to_string())?;
-    }
-    if let Some(parent) = socket.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("chmod control socket: {e}"))?;
+    let listener = ControlListener::bind(&socket)
+        .map_err(|e| format!("bind control endpoint {}: {e}", socket.display()))?;
     let token = generate_token()?;
     let token_file = token_path(&socket);
     write_token_file(&token_file, &token)?;
 
-    println!("control socket: {}", socket.display());
+    println!("control socket: {}", listener.display_endpoint(&socket));
     println!("control token file: {}", token_file.display());
     println!("loaded services: {}", system.runtime.services().join(", "));
 
+    // Graceful SIGTERM/SIGINT shutdown is a Unix facility. Windows runs the
+    // same portable non-blocking accept loop and terminates on console close.
+    #[cfg(unix)]
     unsafe {
         libc::signal(
             libc::SIGTERM,
@@ -81,7 +82,7 @@ pub fn serve(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("set control listener nonblocking: {e}"))?;
     loop {
         match listener.accept() {
-            Ok((mut stream, _)) => {
+            Ok(mut stream) => {
                 let _ = stream.set_nonblocking(false);
                 if let Err(error) = handle_connection(&mut system, &mut stream, &token) {
                     eprintln!("control connection error: {error}");
@@ -109,7 +110,7 @@ pub fn serve(args: &[String]) -> Result<(), String> {
 
 fn handle_connection(
     system: &mut HostSystem,
-    stream: &mut UnixStream,
+    stream: &mut ControlStream,
     token: &str,
 ) -> Result<(), String> {
     if let Some(response) = read_envelope(stream, token, system) {
@@ -119,13 +120,19 @@ fn handle_connection(
 }
 
 fn read_envelope(
-    stream: &mut UnixStream,
+    stream: &mut ControlStream,
     token: &str,
     system: &mut HostSystem,
 ) -> Option<RpcResponse> {
-    if !peer_is_same_user(stream) {
-        system.audit("unknown", "auth", "control", "denied", "peer uid mismatch");
-        return Some(error_response(0, "AUTH_FAILED", "peer uid mismatch"));
+    if !stream.peer_is_same_user() {
+        system.audit(
+            "unknown",
+            "auth",
+            "control",
+            "denied",
+            "peer credential mismatch",
+        );
+        return Some(error_response(0, "AUTH_FAILED", "peer credential mismatch"));
     }
     let mut len_bytes = [0u8; 8];
     if stream.read_exact(&mut len_bytes).is_err() {
@@ -250,7 +257,7 @@ fn error_response(id: u64, code: &str, message: &str) -> RpcResponse {
     }
 }
 
-fn write_response(stream: &mut UnixStream, response: &RpcResponse) -> Result<(), String> {
+fn write_response(stream: &mut ControlStream, response: &RpcResponse) -> Result<(), String> {
     let response_bytes = encode_response(response).map_err(|e| e.to_string())?;
     let response_len = response_bytes.len() as u64;
     stream
@@ -260,29 +267,6 @@ fn write_response(stream: &mut UnixStream, response: &RpcResponse) -> Result<(),
         .write_all(&response_bytes)
         .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-fn peer_is_same_user(stream: &UnixStream) -> bool {
-    let fd = stream.as_raw_fd();
-    let mut cred: libc::ucred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let status = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut libc::ucred as *mut libc::c_void,
-            &mut len,
-        )
-    };
-    if status != 0 {
-        return false;
-    }
-    cred.uid == unsafe { libc::geteuid() }
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
@@ -300,38 +284,13 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 
 fn generate_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|e| format!("open /dev/urandom for control token: {e}"))?;
-    file.read_exact(&mut bytes)
-        .map_err(|e| format!("read control token entropy: {e}"))?;
+    fill_random(&mut bytes).map_err(|e| format!("generate control token entropy: {e}"))?;
     Ok(hex_encode(&bytes))
 }
 
-pub fn token_path(socket: &Path) -> PathBuf {
-    let mut os = socket.as_os_str().to_os_string();
-    os.push(".token");
-    PathBuf::from(os)
-}
-
 fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| format!("create token file {}: {e}", path.display()))?;
-    file.write_all(token.as_bytes())
-        .map_err(|e| format!("write token file {}: {e}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("chmod token file {}: {e}", path.display()))?;
-    Ok(())
+    write_private_file(path, token.as_bytes())
+        .map_err(|e| format!("write token file {}: {e}", path.display()))
 }
 
 pub(crate) fn _unused_decode_request(_bytes: &[u8]) {

@@ -255,11 +255,23 @@ pub fn is_reserved_external_id(plugin_id: &str) -> bool {
 }
 
 pub fn fsync_dir(path: &Path) -> Result<(), RepoError> {
-    let file = File::open(path).map_err(|error| RepoError::io(path, error))?;
-    match file.sync_all() {
-        Ok(()) => Ok(()),
-        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
-        Err(error) => Err(RepoError::io(path, error)),
+    // Directory fsync is a Unix durability primitive. On Windows
+    // `FlushFileBuffers` on a directory handle fails with ERROR_ACCESS_DENIED
+    // (os error 5); the file itself was already flushed and the rename is
+    // atomic, so there is no directory-entry flush step to perform.
+    #[cfg(unix)]
+    {
+        let file = File::open(path).map_err(|error| RepoError::io(path, error))?;
+        match file.sync_all() {
+            Ok(()) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+            Err(error) => Err(RepoError::io(path, error)),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
     }
 }
 

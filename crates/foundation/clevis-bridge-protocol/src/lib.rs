@@ -1,5 +1,5 @@
 //! Wire protocol shared by `clevis-core` (host), the `plugin-bridge` system
-//! plugin and the out-of-process `clevis-worker`.
+//! plugin and its out-of-process worker (via `plugin-process`).
 //!
 //! The same length-prefixed framing carries three logical conversations:
 //! - host -> plugin-bridge control/RPC proxy requests (`HostRequest`),
@@ -20,7 +20,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 pub const BRIDGE_PROTOCOL_VERSION: u32 = 1;
@@ -536,8 +535,11 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], label: &str) -> Result<T, RpcError>
 }
 
 /// Client used by the host runtime to reach the `plugin-bridge` system plugin.
+///
 /// It opens a fresh connection per request; worker connections are long-lived
-/// and handled inside `plugin-bridge`.
+/// and handled inside `plugin-bridge`. The transport is
+/// [`clevis_platform::local::LocalStream`] (Unix socket on Unix, named pipe on
+/// Windows), so the same client code runs on both platforms.
 #[derive(Clone, Debug)]
 pub struct BridgeClient {
     socket_path: PathBuf,
@@ -565,12 +567,12 @@ impl BridgeClient {
         &self.token
     }
 
-    fn connect(&self) -> Result<UnixStream, RpcError> {
-        UnixStream::connect(&self.socket_path).map_err(|error| {
+    fn connect(&self) -> Result<clevis_platform::local::LocalStream, RpcError> {
+        clevis_platform::local::LocalStream::connect(&self.socket_path).map_err(|error| {
             bridge_error(
                 "BRIDGE_UNAVAILABLE",
                 format!(
-                    "connect plugin-bridge socket {}: {error}",
+                    "connect plugin-bridge endpoint {}: {error}",
                     self.socket_path.display()
                 ),
             )
@@ -893,17 +895,22 @@ mod tests {
 
     #[test]
     fn bridge_client_roundtrips_policy_and_concurrent_calls() {
-        let socket = std::env::temp_dir().join(format!(
-            "clevis-bridge-protocol-test-{}.sock",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&socket);
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let socket = std::env::temp_dir()
+            .join(format!(
+                "clevis-bridge-protocol-test-{}-{nanos}",
+                std::process::id()
+            ))
+            .join("endpoint.sock");
+        let listener = clevis_platform::local::LocalListener::bind(&socket).unwrap();
         let counter = Arc::new(AtomicU64::new(0));
         let server_counter = counter.clone();
         let server = thread::spawn(move || {
             for _ in 0..4 {
-                let (mut stream, _) = listener.accept().unwrap();
+                let mut stream = listener.accept().unwrap();
                 let hello: ClientMessage = read_frame(&mut stream).unwrap().unwrap();
                 assert!(matches!(
                     hello,

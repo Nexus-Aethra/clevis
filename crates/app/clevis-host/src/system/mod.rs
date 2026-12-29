@@ -19,10 +19,9 @@ use clevis_manifest::{is_path_within, normalize_path, Manifest};
 use clevis_rpc::{
     is_system_path, ControlSnapshot, RpcRequest, ScopePolicyInfo, TRUST_ORDINARY, TRUST_SYSTEM,
 };
-use clevis_trust::{artifact_hash_hex, hex_encode, verify_library, TrustStore};
+use clevis_trust::{artifact_hash_hex, verify_library, TrustStore};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -174,8 +173,8 @@ impl HostSystem {
                 ));
             }
             if let Some(old) = existing_plugins.get(&id) {
-                let managed = old.library_path.starts_with(".clevis-packages/")
-                    || old.manifest_path.starts_with(".clevis-packages/");
+                let managed = clevis_platform::fs::is_managed_package_path(&old.library_path)
+                    || clevis_platform::fs::is_managed_package_path(&old.manifest_path);
                 if managed {
                     let manifest_abs = resolve_plugin_path(&config.plugin_dir, &old.manifest_path);
                     let library_abs = resolve_plugin_path(&config.plugin_dir, &old.library_path);
@@ -238,8 +237,8 @@ impl HostSystem {
             if plugins.contains_key(&old.plugin_id) {
                 continue;
             }
-            let managed = old.library_path.starts_with(".clevis-packages/")
-                || old.manifest_path.starts_with(".clevis-packages/");
+            let managed = clevis_platform::fs::is_managed_package_path(&old.library_path)
+                || clevis_platform::fs::is_managed_package_path(&old.manifest_path);
             let manifest_abs = resolve_plugin_path(&config.plugin_dir, &old.manifest_path);
             let library_abs = resolve_plugin_path(&config.plugin_dir, &old.library_path);
             if managed && manifest_abs.is_file() && library_abs.is_file() {
@@ -311,14 +310,9 @@ impl HostSystem {
             }
             verify_library(&library, &manifest, &trust_store, config.trust_policy, true)
                 .map_err(|e| format!("trust check system plugin {BRIDGE_PLUGIN_ID}: {e}"))?;
-            let worker = config
-                .bridge_worker
-                .clone()
-                .unwrap_or_else(resolve_bridge_worker_path);
             let bridge_token = generate_bridge_token()?;
             let bridge_config = serde_json::json!({
                 "socket": config.bridge_socket.to_string_lossy(),
-                "worker": worker.to_string_lossy(),
                 "token": bridge_token,
             })
             .to_string()
@@ -471,22 +465,6 @@ use startup::{bootstrap_permissions, compute_paths, dependency_order, load_trust
 pub(crate) use startup::{build_plugin_spec, is_system_manifest};
 
 fn generate_bridge_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|error| format!("open /dev/urandom for bridge token: {error}"))?;
-    file.read_exact(&mut bytes)
-        .map_err(|error| format!("read bridge token entropy: {error}"))?;
-    Ok(hex_encode(&bytes))
-}
-
-fn resolve_bridge_worker_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join("clevis-worker");
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    PathBuf::from("clevis-worker")
+    clevis_platform::random::token_hex(32)
+        .map_err(|error| format!("generate bridge token: {error}"))
 }

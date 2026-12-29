@@ -1,9 +1,9 @@
 use crate::error::{display_path, RepoError};
 use std::fs::{File, OpenOptions};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
-/// Exclusive advisory writer lock backed by `flock` on `.clevis-repo/write.lock`.
+/// Exclusive advisory writer lock backed by `clevis_platform::lock`
+/// (`flock` on Unix, `LockFileEx` on Windows) on `.clevis-repo/write.lock`.
 ///
 /// The lock is process-wide and released when the guard is dropped (or the
 /// process exits). Every mutating repository operation takes this lock first,
@@ -21,20 +21,12 @@ impl RepoLock {
             .write(true)
             .open(lock_path)
             .map_err(|error| RepoError::io(lock_path, error))?;
-        loop {
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-            if rc == 0 {
-                return Ok(Self {
-                    file,
-                    path: lock_path.to_path_buf(),
-                });
-            }
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(RepoError::io(lock_path, error));
-        }
+        clevis_platform::lock::lock_exclusive(&file)
+            .map_err(|error| RepoError::io(lock_path, error))?;
+        Ok(Self {
+            file,
+            path: lock_path.to_path_buf(),
+        })
     }
 
     pub fn try_acquire(lock_path: &Path) -> Result<Option<Self>, RepoError> {
@@ -44,20 +36,13 @@ impl RepoLock {
             .write(true)
             .open(lock_path)
             .map_err(|error| RepoError::io(lock_path, error))?;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            return Ok(Some(Self {
+        match clevis_platform::lock::try_lock_exclusive(&file) {
+            Ok(()) => Ok(Some(Self {
                 file,
                 path: lock_path.to_path_buf(),
-            }));
-        }
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::WouldBlock
-            || error.raw_os_error() == Some(libc::EWOULDBLOCK)
-        {
-            Ok(None)
-        } else {
-            Err(RepoError::io(lock_path, error))
+            })),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(RepoError::io(lock_path, error)),
         }
     }
 
@@ -72,9 +57,7 @@ impl RepoLock {
 
 impl Drop for RepoLock {
     fn drop(&mut self) {
-        unsafe {
-            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-        }
+        let _ = clevis_platform::lock::unlock(&self.file);
     }
 }
 

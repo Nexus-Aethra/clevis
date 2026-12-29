@@ -12,7 +12,6 @@ use clevis_trust::{hex_encode, PublicKey, SecretKey};
 use serde_json::json;
 use std::env;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -23,6 +22,7 @@ static TOKEN_OVERRIDE: OnceLock<String> = OnceLock::new();
 const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
 
 fn main() {
+    let _ = clevis_platform::console::enable_utf8_console();
     if let Err(err) = run() {
         eprintln!("error: {err}");
         std::process::exit(1);
@@ -83,6 +83,8 @@ fn print_help() {
         "  clevis plugin rollback|enable|unload|disable <plugin-id> [--force] [--socket PATH]"
     );
     println!("  clevis plugin status [--socket PATH]");
+    println!("  clevis plugin load <package-dir> [--message TEXT] [--socket PATH]");
+    println!("  clevis plugin catalog [--socket PATH]");
     println!("  clevis snapshot [list|show|diff|replay|restore] [options] [--socket PATH]");
     println!("  clevis apply -f FILE [--dry-run] [--prune] [--namespace NS] [--socket PATH]");
     println!("  clevis audit [--limit N] [--plugin-id ID] [--action NAME] [--socket PATH]");
@@ -104,7 +106,7 @@ fn print_help() {
     println!(
         "  clevis data-dir show|status | migrate <NEW_PATH> [--config-root DIR | --config FILE]"
     );
-    println!("  clevis vkernel list|status|create|start|stop|delete|enable|disable|switch|current|config|grant|revoke|backup|restore|upgrade|rollback|services|gc|call|data ...");
+    println!("  clevis vkernel list|status|create|start|stop|delete|enable|disable|switch|current|config|grant|revoke|install|uninstall|backup|restore|upgrade|rollback|services|gc|call|data ...");
     println!("  clevis instance ... (compatibility alias for vkernel)");
     println!(
         "global: --token TOKEN | --token-file FILE (or CLEVIS_CONTROL_TOKEN, or <socket>.token)"

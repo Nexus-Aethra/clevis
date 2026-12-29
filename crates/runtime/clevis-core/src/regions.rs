@@ -4,7 +4,6 @@ use std::sync::Mutex;
 
 use crate::CoreError;
 
-#[cfg(unix)]
 struct MappedRegion {
     ptr: *mut u8,
     len: usize,
@@ -14,11 +13,9 @@ struct MappedRegion {
     owner_released: bool,
 }
 
-#[cfg(unix)]
 unsafe impl Send for MappedRegion {}
 
 pub struct SharedRegionManager {
-    #[cfg(unix)]
     regions: Mutex<HashMap<u64, MappedRegion>>,
     next_id: AtomicU64,
 }
@@ -32,13 +29,11 @@ impl Default for SharedRegionManager {
 impl SharedRegionManager {
     pub fn new() -> Self {
         Self {
-            #[cfg(unix)]
             regions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
 
-    #[cfg(unix)]
     pub fn create(
         &self,
         owner_plugin: &str,
@@ -48,25 +43,13 @@ impl SharedRegionManager {
         if size == 0 {
             return Err(CoreError::Policy("shared region size must be > 0".into()));
         }
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                size,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(CoreError::Io(std::io::Error::last_os_error()));
-        }
+        let ptr = unsafe { clevis_platform::memory::map_anonymous(size) }.map_err(CoreError::Io)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         regions.insert(
             id,
             MappedRegion {
-                ptr: ptr.cast::<u8>(),
+                ptr,
                 len: size,
                 owner_plugin: owner_plugin.to_string(),
                 generation_id,
@@ -77,19 +60,6 @@ impl SharedRegionManager {
         Ok(id)
     }
 
-    #[cfg(not(unix))]
-    pub fn create(
-        &self,
-        _owner_plugin: &str,
-        _generation_id: u64,
-        _size: usize,
-    ) -> Result<u64, CoreError> {
-        Err(CoreError::NotSupported(
-            "shared regions require unix mmap".into(),
-        ))
-    }
-
-    #[cfg(unix)]
     pub fn map(
         &self,
         id: u64,
@@ -115,19 +85,6 @@ impl SharedRegionManager {
         Ok((region.ptr, region.len))
     }
 
-    #[cfg(not(unix))]
-    pub fn map(
-        &self,
-        _id: u64,
-        _caller: &str,
-        _generation_id: u64,
-    ) -> Result<(*mut u8, usize), CoreError> {
-        Err(CoreError::NotSupported(
-            "shared regions require unix mmap".into(),
-        ))
-    }
-
-    #[cfg(unix)]
     pub fn unmap(&self, id: u64, caller: &str, generation_id: u64) -> bool {
         let mut regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         let Some(region) = regions.get_mut(&id) else {
@@ -142,19 +99,13 @@ impl SharedRegionManager {
         if region.owner_released && region.maps == 0 {
             if let Some(region) = regions.remove(&id) {
                 unsafe {
-                    libc::munmap(region.ptr.cast(), region.len);
+                    clevis_platform::memory::unmap_anonymous(region.ptr, region.len);
                 }
             }
         }
         true
     }
 
-    #[cfg(not(unix))]
-    pub fn unmap(&self, _id: u64, _caller: &str, _generation_id: u64) -> bool {
-        false
-    }
-
-    #[cfg(unix)]
     pub fn release_generation(&self, generation_id: u64) -> usize {
         let mut regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         let ids: Vec<u64> = regions
@@ -169,7 +120,7 @@ impl SharedRegionManager {
                 if region.maps == 0 {
                     if let Some(region) = regions.remove(&id) {
                         unsafe {
-                            libc::munmap(region.ptr.cast(), region.len);
+                            clevis_platform::memory::unmap_anonymous(region.ptr, region.len);
                         }
                     }
                     removed += 1;
@@ -179,12 +130,6 @@ impl SharedRegionManager {
         removed
     }
 
-    #[cfg(not(unix))]
-    pub fn release_generation(&self, _generation_id: u64) -> usize {
-        0
-    }
-
-    #[cfg(unix)]
     pub fn stats(&self) -> RegionStats {
         let regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         RegionStats {
@@ -194,12 +139,6 @@ impl SharedRegionManager {
         }
     }
 
-    #[cfg(not(unix))]
-    pub fn stats(&self) -> RegionStats {
-        RegionStats::default()
-    }
-
-    #[cfg(unix)]
     pub fn owner_of(&self, id: u64) -> Option<(String, u64, bool)> {
         let regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         regions.get(&id).map(|region| {
@@ -219,13 +158,12 @@ pub struct RegionStats {
     pub active_maps: usize,
 }
 
-#[cfg(unix)]
 impl Drop for SharedRegionManager {
     fn drop(&mut self) {
         let mut regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
         for (_, region) in regions.drain() {
             unsafe {
-                libc::munmap(region.ptr.cast(), region.len);
+                clevis_platform::memory::unmap_anonymous(region.ptr, region.len);
             }
         }
     }
