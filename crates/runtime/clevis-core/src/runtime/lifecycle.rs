@@ -993,6 +993,37 @@ mod tests {
     }
 
     #[test]
+    fn rollback_pin_prevents_reaper_from_retiring_generation() {
+        let runtime = Arc::new(Runtime::with_policy(
+            PermissionStore::default(),
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+        ));
+        let generation = Arc::new(Generation::test_stub(
+            11,
+            "demo",
+            vec!["/demo".into()],
+            vec!["/demo".into()],
+            Vec::new(),
+        ));
+        generation.set_state(GenerationState::Draining);
+        assert!(generation.pin_rollback());
+        runtime.spawn_reaper(generation.clone(), Duration::from_millis(5), "reload");
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(generation.state(), GenerationState::Draining);
+
+        generation.unpin_rollback();
+        runtime.spawn_reaper(generation.clone(), Duration::ZERO, "rollback");
+        for _ in 0..100 {
+            if generation.state() == GenerationState::Unloaded {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(generation.state(), GenerationState::Unloaded);
+    }
+
+    #[test]
     fn handoff_blocks_new_leases_until_reload_finishes() {
         let runtime = Arc::new(Runtime::with_policy(
             PermissionStore::default(),

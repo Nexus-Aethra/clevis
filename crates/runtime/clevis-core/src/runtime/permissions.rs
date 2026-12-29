@@ -22,6 +22,7 @@ impl Runtime {
             retired: Mutex::new(Vec::new()),
             handoff: Mutex::new(HashSet::new()),
             handoff_cv: Condvar::new(),
+            reaper_gate: Mutex::new(()),
             next_generation: AtomicU64::new(1),
             retire_delay,
             drain_timeout,

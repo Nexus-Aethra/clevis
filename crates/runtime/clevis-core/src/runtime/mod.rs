@@ -138,6 +138,7 @@ pub struct Generation {
     state: AtomicU8,
     active_calls: AtomicUsize,
     close_notified: AtomicBool,
+    rollback_pinned: AtomicBool,
     execution: GenerationExecution,
 }
 
@@ -195,6 +196,7 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Preparing as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
+            rollback_pinned: AtomicBool::new(false),
             execution: GenerationExecution::Local {
                 pool: GenerationPool {
                     idle: Mutex::new(instances),
@@ -243,6 +245,7 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Preparing as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
+            rollback_pinned: AtomicBool::new(false),
             execution: GenerationExecution::Remote {
                 client,
                 plugin_id: spec.id.clone(),
@@ -281,6 +284,20 @@ impl Generation {
 
     fn reset_close_notified(&self) {
         self.close_notified.store(false, Ordering::Release);
+    }
+
+    fn pin_rollback(&self) -> bool {
+        self.rollback_pinned
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn unpin_rollback(&self) {
+        self.rollback_pinned.store(false, Ordering::Release);
+    }
+
+    fn is_rollback_pinned(&self) -> bool {
+        self.rollback_pinned.load(Ordering::Acquire)
     }
 
     fn has_standard_initial_hook(&self) -> bool {
@@ -800,6 +817,7 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Accepting as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
+            rollback_pinned: AtomicBool::new(false),
             execution: GenerationExecution::Local {
                 pool: GenerationPool {
                     idle: Mutex::new(Vec::new()),
@@ -906,6 +924,7 @@ pub struct Runtime {
     /// handoff finishes (commit or abort) instead of failing or racing close.
     handoff: Mutex<HashSet<u64>>,
     handoff_cv: Condvar,
+    reaper_gate: Mutex<()>,
     next_generation: AtomicU64,
     retire_delay: Duration,
     drain_timeout: Duration,

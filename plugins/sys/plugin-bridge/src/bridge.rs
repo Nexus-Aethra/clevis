@@ -433,6 +433,18 @@ impl Group {
             .collect()
     }
 
+    fn live_worker_info(&self) -> Option<(u32, u64)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.status != "running" {
+            return None;
+        }
+        let worker = inner.worker.as_ref()?;
+        if !worker.is_alive() {
+            return None;
+        }
+        Some((worker.pid, worker.epoch()))
+    }
+
     fn insert_desired(&self, spec: RemotePluginSpec) -> Option<RemotePluginSpec> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.manual_stop = false;
@@ -806,7 +818,7 @@ struct PluginState {
     token: String,
     policy: RwLock<ExecutionPolicy>,
     groups: Mutex<HashMap<String, Arc<Group>>>,
-    plugin_groups: Mutex<HashMap<String, (String, u64)>>,
+    plugin_groups: Mutex<HashMap<String, (String, u64, u64)>>,
     host: SharedHost,
     shutdown: AtomicBool,
     listener: Mutex<Option<Arc<LocalListener>>>,
@@ -1148,7 +1160,7 @@ impl PluginState {
         plugin_id: &str,
         generation_id: u64,
     ) -> Result<(Arc<Group>, Arc<WorkerHandle>), RpcError> {
-        let (group_id, _) = self
+        let (group_id, _, _) = self
             .plugin_groups
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1197,6 +1209,30 @@ impl PluginState {
             .unwrap_or_else(|e| e.into_inner())
             .get(&spec.plugin_id)
             .cloned();
+        // Idempotent ensure: if the worker slot already holds this exact
+        // generation and desired manifest, keep its in-memory state instead of
+        // reloading it.
+        if let Some((old_group, old_generation, old_capabilities)) = previous.clone() {
+            if old_group == group_id && old_generation == spec.generation_id {
+                if let Ok(group) = self.existing_group(group_id) {
+                    if let Some((worker_pid, worker_epoch)) = group.live_worker_info() {
+                        if group
+                            .desired(&spec.plugin_id, spec.generation_id)
+                            .map(|desired| desired == spec)
+                            .unwrap_or(false)
+                        {
+                            return Ok(RemoteReady {
+                                plugin_id: spec.plugin_id,
+                                group: group_id.to_string(),
+                                capabilities: old_capabilities,
+                                worker_pid: Some(worker_pid),
+                                worker_epoch,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         let group = self.group_for(group_id);
         let worker = group.ensure_running(self)?;
         let previous_spec = group.insert_desired(spec.clone());
@@ -1219,9 +1255,9 @@ impl PluginState {
             .unwrap_or_else(|e| e.into_inner())
             .insert(
                 spec.plugin_id.clone(),
-                (group_id.to_string(), spec.generation_id),
+                (group_id.to_string(), spec.generation_id, ready.capabilities),
             );
-        if let Some((old_group, old_generation)) = previous {
+        if let Some((old_group, old_generation, _)) = previous {
             let same_target = old_group == group_id && old_generation == spec.generation_id;
             if !same_target {
                 if let Ok(old) = self.existing_group(&old_group) {
@@ -1255,7 +1291,7 @@ impl PluginState {
     }
 
     fn remove_remote(&self, plugin_id: &str, generation_id: u64) -> Result<(), RpcError> {
-        let Some((group_id, current_generation)) = self
+        let Some((group_id, current_generation, _)) = self
             .plugin_groups
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1417,7 +1453,7 @@ impl PluginState {
         for id in ids {
             if plugin_groups
                 .get(&id)
-                .map(|(group_id, _)| group_id == &group.id)
+                .map(|(group_id, _, _)| group_id == &group.id)
                 .unwrap_or(false)
             {
                 plugin_groups.remove(&id);
