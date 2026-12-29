@@ -243,6 +243,12 @@ if [ -z "$CLOSED_RESP" ]; then
   exit 1
 fi
 assert_contains "$CLOSED_RESP" 'reload' "reload close reason persisted"
+REMEMBER_ROLLBACK=$(./target/release/clevis call /demo/storage-demo remember --payload rollback-secret --as cli --socket "$SOCK")
+assert_contains "$REMEMBER_ROLLBACK" 'rollback-secret' "remember value before rollback"
+ROLLBACK=$(./target/release/clevis plugin rollback storage-demo --socket "$SOCK")
+assert_contains "$ROLLBACK" '"plugin_id":"storage-demo"' "rollback completed"
+RECALL=$(./target/release/clevis call /demo/storage-demo recall --payload ignored --as cli --socket "$SOCK")
+assert_contains "$RECALL" 'rollback-secret' "rolled-back generation restored in-memory value via automatic initial"
 
 echo "== storage 5: close hook runs before unload =="
 DISABLE=$(./target/release/clevis plugin disable storage-demo --socket "$SOCK")

@@ -125,15 +125,13 @@ impl Plugin for StorageDemo {
                 if !ok {
                     return Err(RpcError::new("CLOSE", "storage put returned false"));
                 }
-                if !self.remembered.is_empty() {
-                    let saved = StorageClient::new(&self.host).put(&StoragePutRequest {
-                        path: STORAGE_PATH.into(),
-                        key: "memory".into(),
-                        payload: self.remembered.as_bytes().to_vec(),
-                    })?;
-                    if !saved {
-                        return Err(RpcError::new("CLOSE", "storage put memory returned false"));
-                    }
+                let saved = StorageClient::new(&self.host).put(&StoragePutRequest {
+                    path: STORAGE_PATH.into(),
+                    key: "memory".into(),
+                    payload: self.remembered.as_bytes().to_vec(),
+                })?;
+                if !saved {
+                    return Err(RpcError::new("CLOSE", "storage put memory returned false"));
                 }
                 Ok(b"closed".to_vec())
             }

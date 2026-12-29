@@ -45,8 +45,8 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
 | Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
 | Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
-| Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; old generation drains, runs `close` and candidate runs `initial` before routes switch |
-| Rollback | ✅ | Previous generation stays in retired list; rollback or snapshot restore switches routes back |
+| Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; reload blocks new leases, drains, runs old `close`, candidate automatic `initial`, then switches routes; failed candidates restore old generation state (or fail closed as `resident_retired`) |
+| Rollback | ✅ | Synchronized rollback drains and `close`s the current generation, restores the previous generation (including remote worker slot and its `initial` state restore), then retires the old current generation; snapshot restore also switches routes back |
 | Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
 | Online lifecycle | ✅ | `plugin unload/disable/enable`, online reload/rollback, drain timeout and force flags; optional `close` block receives a graceful shutdown signal with a bounded wait before retirement |
 | Shared services & storage abstraction | ✅ | Protected `/common/**` namespace and host-managed `plugins/common`; `/common/storage` maps request path to a collision-free DB namespace, hiding DB/tables from callers while storage uses bootstrap permission on `/system/nexusdb/record` |

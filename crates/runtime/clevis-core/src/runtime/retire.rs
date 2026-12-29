@@ -52,7 +52,7 @@ impl Runtime {
             interface_hash: previous.interface_hash,
             state_schema: previous.state_schema,
             priority: previous.priority,
-            concurrency: 1,
+            concurrency: previous.concurrency,
             system: previous.system,
             layer: previous.layer,
             backend: previous.backend.as_str().to_string(),
@@ -72,9 +72,68 @@ impl Runtime {
             &previous_services,
             &previous_logical,
         )?;
-        self.current.store(Arc::new(snapshot));
+
+        // Rollback is a synchronized handoff on the current generation: block
+        // new leases, drain in-flight calls and persist its state via `close`
+        // before restoring the previous generation (including its remote
+        // worker slot and `initial` restore).
+        self.begin_handoff(&current_generation)?;
+        if !self.wait_generation_drained(&current_generation, self.drain_timeout) {
+            current_generation.set_state(GenerationState::Accepting);
+            self.end_handoff(current_generation.id);
+            return Err(CoreError::Timeout(format!(
+                "plugin {plugin_id} did not drain in-flight calls before rollback"
+            )));
+        }
+        let current_close_completed =
+            match self.run_close_hook(&current_generation, "rollback", self.drain_timeout) {
+                CloseNotification::TimedOut => {
+                    current_generation.set_state(GenerationState::ResidentRetired);
+                    self.end_handoff(current_generation.id);
+                    return Err(CoreError::Timeout(format!(
+                        "plugin {plugin_id} close hook timed out during rollback"
+                    )));
+                }
+                CloseNotification::Failed(error) => {
+                    current_generation.reset_close_notified();
+                    current_generation.set_state(GenerationState::Accepting);
+                    self.end_handoff(current_generation.id);
+                    return Err(CoreError::Plugin(format!(
+                        "plugin {plugin_id} close hook failed during rollback: {error}"
+                    )));
+                }
+                CloseNotification::NotDeclared | CloseNotification::AlreadyNotified => false,
+                CloseNotification::Completed => true,
+            };
+
+        let previous_was_closed = previous.close_notified.load(Ordering::Acquire);
+        let restore_previous = previous_was_closed || previous.is_remote();
+        if previous.is_remote() {
+            if let Err(error) = self.ensure_remote_generation(&previous) {
+                return Err(self.failed_rollback_error(
+                    error,
+                    &current_generation,
+                    &previous,
+                    current_close_completed,
+                ));
+            }
+        }
+        if restore_previous {
+            if let Err(error) =
+                self.run_initial_hook(&previous, "rollback", Some(&current_generation.version))
+            {
+                return Err(self.failed_rollback_error(
+                    error,
+                    &current_generation,
+                    &previous,
+                    current_close_completed,
+                ));
+            }
+        }
+
         previous.reset_close_notified();
         previous.set_state(GenerationState::Accepting);
+        self.current.store(Arc::new(snapshot));
         self.retired
             .lock()
             .map_err(lock_error)?
@@ -95,11 +154,56 @@ impl Runtime {
             .lock()
             .map_err(lock_error)?
             .push(current_generation.clone());
+        self.end_handoff(current_generation.id);
         self.spawn_reaper(current_generation, self.retire_delay, "rollback");
         if persist_config {
             self.persist_config(plugin_id, previous.config());
         }
         Ok(())
+    }
+
+    /// Combines a previous-generation restore failure with best-effort
+    /// recovery of the current generation. If current recovery fails too, the
+    /// current generation is left `ResidentRetired` (fail-closed).
+    fn failed_rollback_error(
+        &self,
+        error: CoreError,
+        current_generation: &Arc<Generation>,
+        previous: &Arc<Generation>,
+        current_close_completed: bool,
+    ) -> CoreError {
+        let mut errors = vec![format!("restore previous generation: {error}")];
+        if current_generation.is_remote() {
+            if let Err(error) = self.ensure_remote_generation(current_generation) {
+                errors.push(format!("restore current remote worker slot: {error}"));
+            }
+        }
+        if current_close_completed {
+            current_generation.reset_close_notified();
+        }
+        if errors.len() == 1 && (current_close_completed || current_generation.is_remote()) {
+            if let Err(error) =
+                self.run_initial_hook(current_generation, "rollback", Some(&previous.version))
+            {
+                errors.push(format!("current generation initial recovery: {error}"));
+            }
+        }
+        if errors.len() == 1 {
+            current_generation.set_state(GenerationState::Accepting);
+            self.end_handoff(current_generation.id);
+            CoreError::Plugin(format!(
+                "plugin {} rollback failed: {}",
+                current_generation.plugin_id, errors[0]
+            ))
+        } else {
+            current_generation.set_state(GenerationState::ResidentRetired);
+            self.end_handoff(current_generation.id);
+            CoreError::Plugin(format!(
+                "plugin {} rollback failed: {}",
+                current_generation.plugin_id,
+                errors.join("; ")
+            ))
+        }
     }
 
     pub fn unload_plugin(
@@ -190,7 +294,7 @@ impl Runtime {
         self.events.unsubscribe_generation(generation.id);
         self.regions.release_generation(generation.id);
         if notify_close {
-            match generation.notify_close(reason, self.drain_timeout) {
+            match self.run_close_hook(generation, reason, self.drain_timeout) {
                 CloseNotification::TimedOut => {
                     eprintln!(
                         "plugin {} close hook timed out after {:?}; leaving generation resident",

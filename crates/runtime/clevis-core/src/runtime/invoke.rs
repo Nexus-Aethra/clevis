@@ -11,7 +11,7 @@ impl Runtime {
         request: RpcRequest,
     ) -> Result<RpcResponse, CoreError> {
         validate_request_version(&request)?;
-        let lease = self.acquire(&request.service)?;
+        let lease = self.acquire_for_caller(&request.service, Some(caller_id))?;
         let mut request = request;
         request.service = lease.logical_path.clone();
         let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
@@ -28,7 +28,7 @@ impl Runtime {
             });
         }
         self.authorize_interface(caller_id, &requested_service)?;
-        let lease = self.acquire(&requested_service)?;
+        let lease = self.acquire_for_caller(&requested_service, Some(caller_id))?;
         let mut request = request;
         request.service = lease.logical_path.clone();
         let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
@@ -49,7 +49,7 @@ impl Runtime {
             });
         }
         self.authorize_interface(caller_id, &requested_service)?;
-        let lease = self.acquire(&requested_service)?;
+        let lease = self.acquire_for_caller(&requested_service, Some(caller_id))?;
         let mut request = request;
         request.service = lease.logical_path.clone();
         let (task_id, cancel) = self
@@ -161,7 +161,7 @@ impl Runtime {
             });
         }
         self.authorize_interface(caller_id, &requested_service)?;
-        let lease = self.acquire(&requested_service)?;
+        let lease = self.acquire_for_caller(&requested_service, Some(caller_id))?;
         let method = request.method.clone();
         request.service = lease.logical_path.clone();
         let _caller_scope = crate::host_api::enter_invocation_caller(caller_id);
@@ -270,11 +270,25 @@ impl Runtime {
     }
 
     pub(super) fn acquire(&self, service: &str) -> Result<Lease, CoreError> {
+        self.acquire_for_caller(service, None)
+    }
+
+    pub(super) fn acquire_for_caller(
+        &self,
+        service: &str,
+        caller_id: Option<&str>,
+    ) -> Result<Lease, CoreError> {
         loop {
             let snapshot = self.current.load_full();
             let (generation, logical_path) = resolve_provider(&snapshot, service)?;
             let handoff = self.handoff.lock().map_err(lock_error)?;
             if handoff.contains(&generation.id) {
+                if caller_id == Some(generation.plugin_id.as_str()) {
+                    return Err(CoreError::Policy(format!(
+                        "plugin {} cannot call its own service {service} during lifecycle handoff",
+                        generation.plugin_id
+                    )));
+                }
                 let _guard = self
                     .handoff_cv
                     .wait(handoff)
