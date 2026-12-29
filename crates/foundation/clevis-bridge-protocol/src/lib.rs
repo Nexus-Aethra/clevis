@@ -203,7 +203,7 @@ pub fn normalize_policy_path(raw: &str) -> Result<String, String> {
 }
 
 /// Everything a worker needs to load one plugin generation.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemotePluginSpec {
     pub plugin_id: String,
     pub version: String,
