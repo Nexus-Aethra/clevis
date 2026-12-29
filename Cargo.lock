@@ -910,6 +910,7 @@ dependencies = [
  "clevis-rpc",
  "clevis-trust",
  "flate2",
+ "rpm",
  "serde",
  "serde_json",
  "zip",
