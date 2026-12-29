@@ -223,7 +223,12 @@ impl Kernel {
                 }
             };
             if let Some(existing) = meta.service_pins.get(service_id) {
-                if existing != &pin {
+                if existing != &pin && core.allow_service_pin_rebind {
+                    // Explicit host upgrade path: follow the current catalog
+                    // artifact for kernel-public services and persist below.
+                    new_pins.insert(service_id.clone(), pin.clone());
+                    pins_changed = true;
+                } else if existing != &pin {
                     status.phase = "failed".into();
                     status.error = Some(format!(
                         "PIN_MISMATCH: kernel service {service_id} artifact does not match kernel.json pin"

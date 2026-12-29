@@ -25,7 +25,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "binary build failed ($LASTEXITCODE)" }
           foreach ($exe in @("target/debug/clevis-host.exe", "target/debug/clevis-desktop.exe")) {
             $ascii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
-            if (-not $ascii.Contains("Microsoft.Windows.Common-Controls") -or -not $ascii.Contains('version="6.0.0.0"')) {
+            if (-not $ascii.Contains("Microsoft.Windows.Common-Controls") -or -not $ascii.Contains('version="6.0.0.0"') -or -not $ascii.Contains('PerMonitorV2')) {
               throw "$exe is missing embedded Common-Controls v6 manifest (needed for TaskDialogIndirect)"
             }
           }

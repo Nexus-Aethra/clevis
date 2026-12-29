@@ -611,6 +611,11 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !define MUI_ABORTWARNING
+Var DataDir
+Var DataDirInit
+!insertmacro MUI_PAGE_DIRECTORY
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Select where Clevis stores its data (v-kernels, plugin state and logs). Existing data is migrated automatically when changing the location."
+!define MUI_DIRECTORYPAGE_VARIABLE "$DataDir"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -618,6 +623,28 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
+  StrCpy $DataDir "$LOCALAPPDATA\Clevis\data"
+  IfFileExists "$PROFILE\.clevis\clevis.conf" 0 clevis_data_dir_default_done
+    FileOpen $R0 "$PROFILE\.clevis\clevis.conf" r
+    IfErrors clevis_data_dir_default_done
+    clevis_data_dir_read_loop:
+      FileRead $R0 $R1
+      IfErrors clevis_data_dir_read_close
+      StrCpy $R2 $R1 9
+      StrCmp $R2 "data_dir " 0 clevis_data_dir_read_loop
+      StrCpy $DataDir $R1 "" 9
+    clevis_data_dir_read_close:
+      FileClose $R0
+  clevis_data_dir_default_done:
+  clevis_data_dir_trim:
+    StrCpy $R3 $DataDir 1 -1
+    StrCmp $R3 "$\n" clevis_data_dir_trim_pop
+    StrCmp $R3 "$\r" clevis_data_dir_trim_pop clevis_data_dir_trim_done
+  clevis_data_dir_trim_pop:
+    StrCpy $DataDir $DataDir -1
+    Goto clevis_data_dir_trim
+  clevis_data_dir_trim_done:
+  StrCpy $DataDirInit $DataDir
   IfFileExists "$INSTDIR\VERSION" 0 clevis_no_existing
     FileOpen $0 "$INSTDIR\VERSION" r
     FileRead $0 $1
@@ -638,7 +665,21 @@ Section "Install"
   FileOpen $0 "$INSTDIR\.config" w
   FileWrite $0 "plugin_repo=$INSTDIR\plugins$\r$\n"
   FileWrite $0 "framework_version=@VERSION@$\r$\n"
+  FileWrite $0 "data_dir=$DataDir$\r$\n"
   FileClose $0
+  IfFileExists "$PROFILE\.clevis\clevis.conf" 0 clevis_init_data_dir
+    StrCmp $DataDir $DataDirInit clevis_data_dir_done
+    nsExec::Exec '"$INSTDIR\bin\clevis.exe" data-dir migrate "$DataDir" --config-root "$PROFILE\.clevis"'
+    Pop $0
+    StrCmp $0 "0" clevis_data_dir_done
+    MessageBox MB_OK "Data directory migration was not applied (for example, target folder is non-empty). Your existing data directory is unchanged."
+    Goto clevis_data_dir_done
+  clevis_init_data_dir:
+    nsExec::Exec '"$INSTDIR\bin\clevis.exe" init --data-dir "$DataDir" --config-root "$PROFILE\.clevis"'
+    Pop $0
+    StrCmp $0 "0" clevis_data_dir_done
+    MessageBox MB_OK "Clevis data directory initialization failed. Check the selected folder and write permissions."
+  clevis_data_dir_done:
   IfFileExists "$INSTDIR\bin\clevis-desktop.exe" 0 clevis_no_desktop
     CreateShortCut "$DESKTOP\Clevis.lnk" "$INSTDIR\bin\clevis-desktop.exe" "" "$INSTDIR\share\icons\clevis.ico" 0
     CreateDirectory "$SMPROGRAMS\Clevis"
