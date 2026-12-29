@@ -1,7 +1,7 @@
 # Rust 插件 SDK 与接口调用参考
 
-> 基线：仓库 `e1819b9`。源码：`crates/foundation/clevis-abi/src/lib.rs`、`crates/runtime/clevis-plugin-sdk/src/*`、`crates/runtime/clevis-core/src/loader.rs`、`plugins/example/plugin-a/src/lib.rs`。
-> ABI 双版本号：**`ABI_VERSION = 6`**（descriptor 与 `HostApi.abi_version` 字段都填 6） + **`HOST_API_VERSION = 11`**（宿主协商范围 `9..=11`，`HOST_API_MIN_SUPPORTED = 9`）。
+> 基线：2026-12-29 `main`（HostApi v11-only，生命周期 close/initial 同步交接）。源码：`crates/foundation/clevis-abi/src/lib.rs`、`crates/runtime/clevis-plugin-sdk/src/*`、`crates/runtime/clevis-core/src/loader.rs`、`plugins/example/plugin-a/src/lib.rs`。
+> ABI 双版本号：**`ABI_VERSION = 6`**（descriptor 与 `HostApi.abi_version` 字段都填 6） + **`HOST_API_VERSION = 11`**（当前唯一支持标准：descriptor 必须是 `api_min = api_max = 11`；`negotiate_host_api` 对所有旧范围返回 `None`）。
 
 ## 目录
 1. ABI v6 契约（descriptor / PluginApi / HostApi v11 / 协商规则）
@@ -49,11 +49,10 @@ pub struct PluginDescriptor {
 
 加载校验（`loader.rs`）：descriptor size / `abi_version == 6` / API 协商 / id&version 非空且与 manifest 匹配 / `interface_hash` 与 manifest 匹配 / `state_schema_version` 与 manifest 匹配 / `artifact_hash` 匹配（非零时）/ 能力包含 `CAP_SYNC` / 层策略（`kernel-public` 需 system trust + effective API 11 + `CAP_KERNEL_SERVICE`；`kernel-internal` 需 system trust；`v-kernel` 无额外要求）。
 
-**HostApi 协商规则**（`negotiate_host_api`）：
-- `1..=9` → `Some(9)`（旧插件/v-kernel 兼容）
-- `9..=11`、`10..=11`、`11..=11` → `Some(11)`
-- **任何 `api_max == 10` 的范围（`1..=10`、`9..=10`、`10..=10`）→ `None`，loader 以 `AbiMismatch` 拒绝**（v10 两条分支槽位布局冲突，必须用当前 SDK 重编）
-- `1..=8`（<9）或 `api_min > 11` → `None`
+**HostApi 协商规则**（`negotiate_host_api`，v11-only）：
+- 只有 `api_min == 11 && api_max == 11` 协商成功为 `Some(11)`。
+- **所有旧范围**（如 `1..=9`、`9..=11`、`10..=11`、`10..=10`、`1..=10`）→ `None`，loader 与内嵌 worker 运行时以 `AbiMismatch` 拒绝；必须用当前 SDK 重编。
+- `api_min > 11` 同样拒绝。
 
 ### 1.3 `PluginApi`（`clevis_plugin_entry()` 导出，宏生成）
 
@@ -215,7 +214,7 @@ pub trait Plugin {
 - `invoke` 返回的是**业务 payload**（正常 `Ok(Vec<u8>)`，错误 `Err(RpcError { code, message })`）；外层 `RpcResponse` 由宏包装。
 - `stream` 返回完整 chunk 列表（宿主按流式交给调用方）；`stream` kind 的方法在 `Plugin::stream` 里分发，不要放进 `invoke`。
 - `migrate_state`：输入/输出是 `Vec<(Vec<u8>, Vec<u8>)>` 的 bincode 快照（key/value 列表），schema 降级会被拒绝；示例见 `plugins/example/plugin-a/src/lib.rs`。
-- 清理资源用清单的 `close { rpc close(bytes) -> bytes }` 块（宿主在 generation 退役前调用），不是 trait 方法。
+- 状态保存/恢复使用清单生命周期块（不是 trait 方法）：`close { rpc close(bytes) -> bytes }` 在重载/回滚交接前及卸载时调用，把内存状态持久化到 `HostContext::state_*` 或 `/common/storage`；标准 `initial { rpc initial(bytes) -> bytes }` 在加载/重载后自动调用，用于读回恢复状态（`reason=load/reload`，重载/回滚失败恢复旧代时 `reason=rollback`）。其他 `initial` 方法只能外部调用。自动 `initial` 执行时不要把 RPC 调回自身 provide 路由（路由尚未提交且实例池被占用），直接调用内部函数或依赖服务。
 
 ## 5. `HostContext` 接口调用速查
 
@@ -253,7 +252,7 @@ pub trait Plugin {
 ## 7. 实例池、热重载、状态迁移、能力位
 
 - `concurrency N` 让同一 generation 拥有 N 个实例；宿主按调用取空闲实例，所以插件共享状态应放 `HostContext::state_*` 或 storage，不要依赖实例内存跨调用保存（除非 `concurrency 1`）。
-- 热重载：新 generation 先加载并健康检查/可选迁移，再原子切换路由；旧 generation `Draining` 等活跃调用结束；`rollback` 回上一代。
+- 热重载：新 generation 先加载并健康检查，随后阻断旧代新租约并排空活跃调用，同步执行旧代 `close` → 可选状态迁移 → 候选自动 `initial` → 原子切换路由；失败回滚旧代并调用旧代 `initial(rollback)`。`concurrency N` 下每个本地实例都会收到 close/initial。远端 worker generation 在候选覆盖 worker 槽前先 close 旧代，失败恢复旧 worker 槽并 initial。
 - `state` schema 升级：变更清单 `state N` 后 reload，宿主调用 `migrate_state(from,to,snapshot)`（必须声明 `CAP_STATE_MIGRATION` 并实现）；降级拒绝；失败 `STATE_MIGRATION_FAILED`。
 - `CAPABILITIES` 要覆盖实际使用的能力：`CAP_SYNC`（必须）、`CAP_STREAM`（实现 `stream`）、`CAP_STATE_MIGRATION`、`CAP_EVENTS`、`CAP_SHM`、`CAP_KERNEL_SERVICE`（kernel-public）。
 - 插件配置：`new(host, config)` 收到 `clevis config set` 保存的原始字节；首次启动或显式更新时写入。
@@ -264,7 +263,7 @@ pub trait Plugin {
 |---|---|
 | `plugins/example/plugin-a/src/lib.rs` | 最全：typed struct、import client、state、stream、state migration、多能力位、v2 feature 热重载 |
 | `plugins/example/plugin-b/src/lib.rs` | 最简被依赖插件、大响应 buffer |
-| `plugins/example/storage-demo` | 调 `/common/storage`、`initial`/`close` 生命周期 |
+| `plugins/example/storage-demo` | 调 `/common/storage`、内存状态 `remember`/`recall`、标准 `initial` 自动恢复与 `close` 持久化 |
 | `plugins/example/plugin-bridge-probe/src/lib.rs` | worker/bridge 探针：sync/async/stream/event/state/host_call/crash |
 | `plugins/ui/ui-demo`、`plugins/common/storage`、`plugins/common/clevis-gateway` | 真实系统/公共插件实现参考 |
 

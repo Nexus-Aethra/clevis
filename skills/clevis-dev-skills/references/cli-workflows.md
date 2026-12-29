@@ -1,7 +1,7 @@
-# CLI 使用与实测开发闭环（clevis / clevis-host / clevis-worker）
+# CLI 使用与实测开发闭环（clevis / clevis-host）
 
-> 基线：仓库 `e1819b9`（HostApi v11 / ABI v6），内容来自源码阅读 + 在独立沙箱（`/tmp` 短路径）真实运行验证。标注【实测】的为真实跑通；【源码】为源码确认。
-> 记 `$BIN` 为构建产物目录（如 `<repo>/target/release`），`$CLEVIS=$BIN/clevis`、`$HOST=$BIN/clevis-host`、`$WORKER=$BIN/clevis-worker`。
+> 基线：2026-12-29 `main`（HostApi v11-only / ABI v6，含生命周期同步交接、内核级全局仓库、plugin-bridge 自治 worker、cicd/plugins-repo）。内容来自源码阅读 + 历史沙箱实测；标注【实测】的为真实跑通（旧命令语义仍以当前源码为准）。
+> 记 `$BIN` 为构建产物目录（如 `<repo>/target/release`），`$CLEVIS=$BIN/clevis`、`$HOST=$BIN/clevis-host`；无独立 `clevis-worker` 二进制（由 plugin-bridge 以 `clevis-host plugin-process` 启动 worker）。
 
 ## 目录
 1. 环境与构建
@@ -26,13 +26,13 @@ export RUSTC="$TC/bin/rustc"
 export RUSTUP_TOOLCHAIN=1.100.1
 cd <repo>                              # 你自己的 worktree/可写副本
 cargo build --locked --release \
-  -p clevis-cli -p clevis-host -p clevis-worker \
+  -p clevis-cli -p clevis-host \
   -p clevis-system-nexusdb -p clevis-cli-control \
   -p clevis-plugin-a -p clevis-plugin-b -p clevis-plugin-storage-demo \
   -p clevis-plugin-bridge-probe -p clevis-bridge-plugin
 ```
 
-- 产物：`target/release/{clevis,clevis-host,clevis-worker}` + `libclevis_*.so`（如 `libclevis_plugin_a.so`、`libclevis_system_nexusdb.so`、`libclevis_cli_control.so`、`libclevis_bridge_plugin.so`、`libclevis_plugin_bridge_probe.so`、`libclevis_common_gateway.so` 等）。
+- 产物：`target/release/{clevis,clevis-host}` + `libclevis_*.so`（如 `libclevis_plugin_a.so`、`libclevis_system_nexusdb.so`、`libclevis_cli_control.so`、`libclevis_bridge_plugin.so`、`libclevis_plugin_bridge_probe.so`、`libclevis_common_gateway.so`、`libclevis_common_cicd.so`、`libclevis_common_plugins_repo.so` 等）；无 `clevis-worker` 可执行文件。
 - 多 agent/并行时使用独立 `CARGO_TARGET_DIR`，不要覆盖共享 target（可设 `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` 加速本地调试构建）。
 - `clevis build --backend cargo` 内部 spawn 裸 `cargo`，新 shell 里同样要先修 PATH。
 
@@ -83,7 +83,6 @@ ln -sf $BIN/libclevis_plugin_b.so $P/example/plugin-b/
 | `autostart_dir` | `<data_dir>/autostart` | `CLEVIS_AUTOSTART_DIR` |
 | `control_socket` | `<base>/.clevis-control.sock` | `CLEVIS_CONTROL_SOCKET` |
 | `bridge_socket` | `<data_dir>/plugin-bridge.sock` | `CLEVIS_BRIDGE_SOCKET` |
-| `bridge_worker` | 自动找同目录 `clevis-worker` | `CLEVIS_WORKER` |
 | `db_shards` | `1` | `CLEVIS_DB_SHARDS` |
 | `trust_policy` | `permissive`（`permissive`/`strict`） | `CLEVIS_TRUST_POLICY` |
 | `trusted_keys` | 无（单个公钥文件或目录路径） | `CLEVIS_TRUSTED_KEYS` |
@@ -138,7 +137,7 @@ done
 ```
 
 - 确认：`$CLEVIS plugin status --socket "$S"`（返回 `current/retired/tasks/streams`）。
-- 停止：`kill -TERM $HPID`，轮询 `kill -0` 等真正退出（最多约 8s），仍存活再 `kill -KILL`。有 worker 时先 `vkernel stop <id>` 或 `/system/plugin-bridge/control shutdown`；兜底清理用**本实例 socket 前缀**匹配 `ps -eo pid=,args= | grep -F "clevis-worker --socket $RUN/bridge-"`，**不要全局 `pkill clevis-host/clevis-worker`**。
+- 停止：`kill -TERM $HPID`，轮询 `kill -0` 等真正退出（最多约 8s），仍存活再 `kill -KILL`。有 worker 时先 `vkernel stop <id>` 或 `/system/plugin-bridge/control shutdown`；兜底清理用**本实例 socket 前缀**匹配 `ps -eo pid=,args= | grep -F "plugin-process" | grep -F "--socket $RUN/bridge-"`，**不要全局 `pkill clevis-host`**。
 
 ## 5. `clevis call` 与控制面语义
 
@@ -238,12 +237,15 @@ $CLEVIS plugin reload plugin-a --library /tmp/cw2/rel/v2.so \
 # {"plugin_id":"plugin-a","old_generation":6,"new_generation":7,"status":"committed","services":["/team/alpha/a"],"version":"0.1.0"}
 $CLEVIS plugin rollback plugin-a --socket "$S"  # 回上一 generation，返回 generation 记录
 $CLEVIS plugin reload --all --socket "$S"       # 全部重载
+$CLEVIS plugin load <package-dir> --socket "$S" # 发布到内核级全局插件仓库
+$CLEVIS plugin catalog --socket "$S"            # 列出仓库中可供 vkernel 选择的插件
 $CLEVIS plugin admit <id> --mount /system/<path> [--library PATH] [--manifest FILE] --socket S   # 系统准入（需签名）
 ```
 
-- 热替换：新请求进新 generation，旧调用在旧代完成；`--library/--manifest` 省略时用当前路径。
+- 热替换：重载阻断新租约并排空旧代活跃调用 → 同步执行旧代 `close` → 可选状态迁移 → 候选自动 `initial` → 切换路由；失败回滚旧代并调用其 `initial(rollback)`。`--library/--manifest` 省略时用当前路径。
 - 信任坑：permissive 下未签名库可替换；但若新库旁带 `.sig` 且签名者不在 `trusted_keys`，报 `CONTROL_ERROR: trust check plugin-a: untrusted signer for plugin plugin-a`。strict 下必须先 `trust sign` 并在 host conf 配 `trusted_keys`。
 - 不存在插件：`CONTROL_ERROR: plugin not found: <id>`。
+- 内存状态交接：插件需声明标准 `initial { rpc initial(bytes) -> bytes }` 与 `close { rpc close(bytes) -> bytes }`；重载同步执行旧代 close → 新代自动 initial。若 `initial` 调用 `/common/storage` 等 import，必须有对应 grant（首次启动/新 data_dir 要先授权，否则加载/重载失败）。
 
 ### 6.5 插件配置
 
@@ -301,7 +303,7 @@ VK=("$CLEVIS" vkernel --config-root /tmp/vk/cfg)
 "${VK[@]}" stop alpha                                    # phase=stopped，清理 bridge-alpha.sock 与 worker
 ```
 
-完整子命令：`list | status <id> | create | start | stop | enable | disable | delete [--purge-data] | switch <id> | current | config get|set|delete | grant|revoke <id> <plugin> <service> | backup | restore | upgrade | rollback | services | gc | call <id> <service> <method> ... | data <id> --request ... | socket`。vkernel 的 bridge socket 在 `<data_dir>/run/bridge-<vk-id>.sock`（0600，run 目录 0700），worker 是 host 子进程；详见 `worker-vkernel.md`。
+完整子命令：`list | status <id> | create | start | stop | enable | disable | delete [--purge-data] | switch <id> | current | config get|set|delete | grant|revoke <id> <plugin> <service> | install <id> <plugin_id> | uninstall <id> <plugin_id> | backup | restore | upgrade | rollback | services | gc | call <id> <service> <method> ... | data <id> --request ... | socket`。vkernel 的 bridge socket 在 `<data_dir>/run/bridge-<vk-id>.sock`（0600，run 目录 0700），worker 是 host 以 `plugin-process` 模式启动的子进程；内核全局仓库用 `plugin load/catalog` 发布/查看，`vkernel install/uninstall` 选装到实例；详见 `worker-vkernel.md` 和 `repository-cicd-packaging.md`。
 
 ## 8. 错误与排错表（真实样例）
 
@@ -328,7 +330,8 @@ VK=("$CLEVIS" vkernel --config-root /tmp/vk/cfg)
 | `CONTROL_ERROR: scope /team/alpha: required_trust must be ordinary, got permissive` | scope `--trust` 填错 | 用 `ordinary`/`system` |
 | `plugin X: pending dependency (no provider provides /demo/b v1); not activated`（host.log） | 依赖插件没暂存 | 补齐依赖插件；pending 时 status 不显示该插件 |
 | `error: unknown command: --version` / `unknown option: --help` | 探查帮助方式不对 | 用 `clevis --help` / `clevis repo help` / 读源码 |
-| `incompatible HostApi range: host supports 9..=11, plugin supports X..=10` | 旧 v10 描述符 | 用当前 SDK 重编插件（源码/单测推断，未 live 复现） |
+| `incompatible HostApi range: host supports 11..=11, plugin supports X..=Y` | 旧 HostApi 范围（如 v9/v10 或 `9..=11`） | 当前仅支持 HostApi v11，用当前 SDK 重编插件 |
+| `standard initial hook requires rpc initial(bytes) -> bytes` | 标准 initial 方法签名写错 | 改为严格 `rpc initial(bytes) -> bytes`，或换用自定义方法名（仅外部调用） |
 
 ## 9. 可复制脚本与清理规范
 
@@ -407,6 +410,6 @@ ART=$(printf '%s' "$BUILD" | python3 -c 'import json,sys;print(json.load(sys.std
 ### 9.3 清理规范
 
 - host 用 pidfile/setsid pid 管理：`kill -TERM` → 轮询退出 → 必要时 `kill -KILL`。
-- worker 按实例隔离前缀回收：`ps -eo pid=,args= | grep -F "clevis-worker --socket $D/run/bridge-" | grep -v grep | awk '{print $1}' | xargs -r kill -TERM`。
-- 禁止 `pkill -x clevis-host` / `pkill clevis-worker`（同机可能有其他实例/其他 agent 的进程）。
+- worker 按实例隔离前缀回收：`ps -eo pid=,args= | grep -F "plugin-process" | grep -F "--socket $D/run/bridge-" | grep -v grep | awk '{print $1}' | xargs -r kill -TERM`。
+- 禁止 `pkill -x clevis-host`（同机可能有其他实例/其他 agent 的进程）；无独立 `clevis-worker` 进程名。
 - 官方 verify 脚本（`scripts/verify-extended.sh`、`verify-vkernel-bridge.sh`、`verify-storage.sh`）会硬编码短 socket 名并在仓库根创建 `.clevis-*` 运行目录：不要在只读 worktree 或深层路径直接跑；复制到 `/tmp/<短名>` 可写副本并 `CLEVIS_SKIP_BUILD=1`/复用构建产物。

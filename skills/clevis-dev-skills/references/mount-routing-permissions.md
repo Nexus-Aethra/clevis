@@ -1,6 +1,6 @@
 # 挂载路径、命名空间、权限与声明式 Apply
 
-> 基线：仓库 `e1819b9`。源码：`crates/foundation/clevis-manifest/src/{path.rs,manifest.rs,bundle.rs}`、`crates/foundation/clevis-rpc/src/lib.rs`、`crates/runtime/clevis-core/src/runtime/{routing.rs,permissions.rs,invoke.rs}`、`crates/app/clevis-host/src/{system/discovery.rs,system/startup.rs,apply/*.rs,config.rs,control/*.rs}`。
+> 基线：2026-12-29 `main`。源码：`crates/foundation/clevis-manifest/src/{path.rs,manifest.rs,bundle.rs}`、`crates/foundation/clevis-rpc/src/lib.rs`、`crates/runtime/clevis-core/src/runtime/{routing.rs,permissions.rs,invoke.rs}`、`crates/app/clevis-host/src/{system/discovery.rs,system/startup.rs,apply/*.rs,config.rs,control/*.rs}`。
 
 ## 目录
 1. 路径规范化与段边界
@@ -70,7 +70,7 @@ Runtime 同时维护 `routes`（key=effective path）与 `logical_routes`（key=
 
 **受保护路径**：
 - `/system/**`：固定系统根。普通插件不能 mount/provide；只有 `trust_class=system` 插件或宿主内置可提供。普通插件即使有（错误写入的）grant，`PermissionStore.allows` 仍拒绝（caller 必须是 `host`/`cli` 或 system 插件）。
-- `/common/**`：共享系统服务命名空间（`/common/storage`、`/common/registry`、`/common/clevis-gateway`）。普通插件不能 mount/provide `/common/**`；例外是自己 id 的 `/common/initial/<id>`、`/common/close/<id>`。普通插件通过 `import` + grant 调用这些服务。`plugins/common/**` 目录下的插件是系统来源。
+- `/common/**`：共享系统服务命名空间（`/common/storage`、`/common/registry`、`/common/clevis-gateway`、`/common/plugins-repo`、`/common/cicd`）。普通插件不能 mount/provide `/common/**`；例外是自己 id 的 `/common/initial/<id>`、`/common/close/<id>`。普通插件通过 `import` + grant 调用这些服务。`plugins/common/**` 目录下的插件是系统来源。
 - `/initial/**`、`/close/**`：遗留保留根，普通插件不可注册。
 - `/ui`：**不是** manifest/runtime 保留根；只是 UI 约定。`ui-bridge` 用可选 `import /ui 1` 聚合 `/ui/<plugin-id>` 回调。
 - apply 的 `validate_mount` 拒绝 `/system`、`/common`、`/initial`、`/close` 前缀。
@@ -107,7 +107,7 @@ Runtime 同时维护 `routes`（key=effective path）与 `logical_routes`（key=
 - `/system/**` 额外身份限制（见 §4）。
 - 管理：`clevis grant <caller> <path>` / `revoke`（`revoke` 只删直接 grant，响应给 `effective`）；`clevis scope list|get|set|remove`。
   - `scope set <path> --default-grant <p>... [--trust ordinary|system]`：`--trust` 是**信任类别**不是 `trust_policy`；普通作用域必须 `ordinary`，`/system` 作用域必须 `system`；scope 必须匹配 `/system` 或某个现存插件 mount；system scope 不能把 `/system/cli/grant|revoke` 放进默认 grant。
-  - 内部 bootstrap 默认授权（不是普通插件的权限）：`cli` 拥有 `/system/cli/{grant,revoke,reload,status,snapshot}`、`/ui/bridge`、`/ui/render`、`/common/initial`、`/common/registry`、`/common/storage`、`/system/plugin-bridge/control`；`host` 拥有 `/common/registry`、`/common/storage`、`/system/plugin-bridge/control`、`/system/nexusdb/{host,control,record,kv,admin}`；`storage` 拥有 `/system/nexusdb/record`；`registry` 拥有 `/common/storage`；`cli-control` 同 `cli` 拥有五个 `/system/cli/*` 精确服务。
+  - 内部 bootstrap 默认授权（不是普通插件的权限）：`cli` 拥有 `/system/cli/{grant,revoke,reload,status,snapshot}`、`/ui/bridge`、`/ui/render`、`/common/initial`、`/common/registry`、`/common/storage`、`/system/plugin-bridge/control`；`host` 拥有 `/common/registry`、`/common/storage`、`/system/plugin-bridge/control`、`/system/nexusdb/{host,control,record,kv,admin}`；`storage` 拥有 `/system/nexusdb/record`；`registry` 拥有 `/common/storage`；`cli-control` 同 `cli` 拥有五个 `/system/cli/*` 精确服务。`/common/plugins-repo`、`/common/cicd` 等内核插件需要显式给 `cli`/`cicd`/`plugins-repo` 等 caller 授权（manifest import 不自动授予）；系统插件自身 import 的 `/common/storage` 等也需显式 grant 或 scope 继承。
   - 控制面校验：非 `host`/`cli`/system 身份不能执行 grant；普通插件目标不能授予 `/system/**`；普通插件 grant 给 `/common/**` 允许但仍受第二层约束。
 
 **第二层：manifest fail-closed（仅插件 caller）→ `POLICY_DENIED`**
@@ -218,7 +218,6 @@ spec:
 | `autostart_dir` | `<data_dir>/autostart` | `CLEVIS_AUTOSTART_DIR` |
 | `control_socket` | `<base>/.clevis-control.sock` | `CLEVIS_CONTROL_SOCKET` |
 | `bridge_socket` | `<data_dir>/plugin-bridge.sock` | `CLEVIS_BRIDGE_SOCKET` |
-| `bridge_worker` | 自动找同目录 `clevis-worker` | `CLEVIS_WORKER` |
 | `db_shards` | `1` | `CLEVIS_DB_SHARDS` |
 | `trust_policy` | `permissive`（`permissive`/`strict`） | `CLEVIS_TRUST_POLICY` |
 | `trusted_keys` | 无（公钥文件路径） | `CLEVIS_TRUSTED_KEYS` |
@@ -238,5 +237,6 @@ spec:
 - `/common/registry` **v2**（`register`/`remove`/`list`/`resolve`）：普通插件 import 时版本必须写 `2`；owner 命名空间写隔离；持久化经 `/common/storage`。
 - `/common/clevis-gateway` v1：见 §6.3。
 - `/system/nexusdb/*`：系统存储后端（`host`/`control`/`record`/`kv`/`admin`），普通插件不可调用；持久化状态用 `HostContext::state_*` 或 `/common/storage`。
-- `/system/plugin-bridge/control`：worker 进程组控制面，见 `worker-vkernel.md`。
+- `/common/plugins-repo`：仓库库存/可移植包导出导入；`/common/cicd`：CI/CD 制品选择与构筑；详见 `repository-cicd-packaging.md`。
+- `/system/plugin-bridge/control`：worker 进程组控制面，见 `worker-vkernel.md`（无独立 `clevis-worker` 二进制；由 plugin-bridge 内嵌运行时启动）。
 - `/ui/*`：`ui-bridge` 通过可选 `import /ui 1` 聚合各插件在 `/ui/<plugin-id>` 的回调；`/ui` 非强制保留根，详见 `doc/ui-bridge.md`。

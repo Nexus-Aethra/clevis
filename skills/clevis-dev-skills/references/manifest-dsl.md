@@ -1,6 +1,6 @@
 # `plugin.clevis` 与 `bundle.clevis` 声明语法参考
 
-> 基线：仓库 `e1819b9`；源码：`crates/foundation/clevis-manifest/src/{parse.rs,syntax.rs,validate.rs,bundle.rs,lib.rs,manifest.rs,path.rs}`。
+> 基线：2026-12-29 `main`（含生命周期同步交接与标准 initial 自动钩子）；源码：`crates/foundation/clevis-manifest/src/{parse.rs,syntax.rs,validate.rs,bundle.rs,lib.rs,manifest.rs,path.rs}`。
 > 清单是**行式 DSL**（不是 YAML/TOML）。文件名固定 `plugin.clevis` / `bundle.clevis`。
 
 ## 目录
@@ -42,8 +42,8 @@
 | `struct` | `struct <Name> { name: Type ... }` | 可选，可多个 | 见 §4 |
 | `import` | `import <path> <u32-version> [optional] { ... }` | 可选，可多个 | 见 §5 |
 | `provide` | `provide <path> <u32-version> { ... }` | 可选，可多个 | 见 §5 |
-| `initial` | `initial { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/initial/<id>` |
-| `close` | `close { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/close/<id>` |
+| `initial` | `initial { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/initial/<id>`；标准方法 `rpc initial(bytes) -> bytes` 自动调用 |
+| `close` | `close { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/close/<id>`；必须恰好 `rpc close(bytes) -> bytes` |
 
 说明：
 - 接口 version（`import`/`provide` 路径后的数字）是 **u32 且 ≥1**；插件 version（`plugin` 行）是字符串。
@@ -124,24 +124,32 @@ provide /demo/a 1 {
   **不覆盖**：插件 version、插件顶层 description、provide/import 块的 `description`（改描述不会改变 `INTERFACE_HASH`）、mount、state schema、priority、concurrency、backend/build/artifact、layer/requires。
   loader 会把 descriptor 的 `interface_hash` 与清单计算值比对，不一致报 `ABI_MISMATCH`。
 
-## 6. `initial` / `close` 生命周期接口
+## 6. `initial` / `close` 生命周期接口与状态交接
 
 ```clevis
 initial {
-  description Initialize plugin resources
-  rpc bootstrap(bytes) -> bytes
+  description Initialize plugin resources and restore persisted state
+  rpc bootstrap(bytes) -> bytes      # 自定义：仅外部调用
+  rpc initial(bytes) -> bytes        # 标准：宿主自动调用
 }
 
 close {
-  description Release plugin resources
+  description Release plugin resources and persist in-memory state
   rpc close(bytes) -> bytes
 }
 ```
 
 - 自动生成：`initial` → `/common/initial/<plugin_id>`（version 1）；`close` → `/common/close/<plugin_id>`（version 1）。**不要手写**对应 `provide /common/...`（会冲突/被校验拒绝）。
-- `initial`：至少一个方法；方法名不限定（示例常用 `bootstrap`）。它只是被外部/控制面调用的服务（`cli` bootstrap 有 `/common/initial` 授权），**加载时不会自动执行**。
+- `initial`：至少一个方法；自定义方法名不限定（如 `bootstrap`），只由外部/控制面调用。**标准自动恢复钩子**：方法名必须为 `initial` 且签名严格为 `rpc initial(bytes) -> bytes`（kind 必须是 `rpc`，输入输出都必须是 `bytes`）；签名不符报 `standard initial hook requires rpc initial(bytes) -> bytes`。宿主在 `load_plugin`、reload 候选提交前、以及 reload 失败回滚恢复旧 generation 时自动调用它，payload 为 JSON `{plugin_id,reason,version,previous_version,timeout_ms}`，`reason` 为 `load`/`reload`/`rollback`，等待上限 `drain_timeout_ms`。
+- 自动 `initial` 与普通插件调用使用同一套权限模型；若通过 `import` 调用 `/common/storage` 等依赖，加载/启动时需已有对应 grant，否则可能加载失败。典型模式：内存中间变量在 `close` 写入 `/common/storage`，新 generation 的自动 `initial` 读回恢复。
+- 自动 `initial` 在候选路由提交前执行并会占用该 generation 的本地实例池（`concurrency` 个实例逐个调用）；回调中不要通过 RPC 调回自身 provide 路由（可能 `NOT_FOUND` 或等待实例死锁），需要初始化内部状态时直接调用内部函数或访问依赖服务。
 - `close`：必须**恰好一个**方法且精确为 `rpc close(bytes) -> bytes`，否则报 `close interface requires exactly rpc close(bytes) -> bytes`。
-- 运行时：reload/disable/unload/rollback 退役 generation 前，在活跃调用排空后宿主向 `/common/close/<plugin_id>::close` 发送关闭信号（payload 为 JSON `{plugin_id,reason,timeout_ms}`），受 `drain_timeout_ms` 限制，超时保留 `resident_retired`；`unload --force` 跳过。
+- 运行时顺序：
+  - 重载 `reload_plugin` 为**同步交接**：先阻断旧 generation 新租约并等待活跃调用排空，再同步调用旧 generation 的 `close`（payload `{plugin_id,reason:"reload",timeout_ms}`），随后迁移状态、调用候选 `initial({reason:"reload",previous_version:旧版本})`，全部成功才切换路由 commit；失败会回滚旧 generation 并（若旧代已 close）调用旧代 `initial(reason="rollback")` 恢复状态。
+  - 远端 worker generation：worker 每个插件只有一个槽位，重载时先 `close` 旧远端 generation，再加载候选覆盖槽位；候选失败恢复旧 worker 槽并调用旧代 `initial(rollback)`。
+  - `unload_plugin` 在排空后同步发送 `close`（reason `unload`）；`unload --force` 跳过。
+  - `rollback_plugin` 同样先阻断新租约、排空并同步执行当前 generation `close`（reason `rollback`），再恢复旧 generation（远端恢复 worker 槽并自动调用旧代 `initial(rollback)`）；失败恢复当前 generation，成功后旧代由 reaper 在 `retire_delay_ms` 后回收。
+  - `close`/`initial` 均有界等待 `drain_timeout_ms`；`close` 超时保留 `resident_retired`，不强行 `dlclose`。
 
 ## 7. 各标量字段要点
 
@@ -210,8 +218,9 @@ provide /demo/echo 1 {
 }
 
 initial {
-  description Initialize demo resources
+  description Initialize demo resources and restore state
   rpc bootstrap(bytes) -> bytes
+  rpc initial(bytes) -> bytes
 }
 
 close {
@@ -229,6 +238,7 @@ close {
 | 缺顶层 `description` | `plugin description is required` |
 | `provide` / `import` 块缺 `description` | 校验拒绝（描述必填） |
 | `close { description ... rpc shutdown(bytes) -> bytes }` | `close interface requires exactly rpc close(bytes) -> bytes` |
+| `initial { description ... rpc initial(string) -> bytes }`（或 `rpc_async initial(bytes) -> bytes`） | `standard initial hook requires rpc initial(bytes) -> bytes` |
 | `rpc ping(bytes) -> stream bytes` | `stream` 是方法 kind 不是类型；应写 `stream ping(bytes) -> bytes` |
 | `-> unit` / `map<string, bytes>` / `tuple<...>` | 类型不存在 |
 | 普通插件 `mount /common/evil` 或 `provide /system/demo` | manifest 可能通过，运行时/apply 拒绝：outside mount / protected path |

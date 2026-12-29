@@ -1,6 +1,6 @@
 # 代码生成、多语言 SDK、构建与安装
 
-> 基线：仓库 `e1819b9`。源码：`crates/foundation/clevis-codegen/src/*`、`crates/app/clevis-cli/src/{cli_codegen.rs,cli_ops.rs}`、`crates/runtime/clevis-build/src/*`、`crates/app/clevis-host/src/control/install.rs`、`crates/foundation/clevis-trust/src/lib.rs`。
+> 基线：2026-12-29 `main`。源码：`crates/foundation/clevis-codegen/src/*`、`crates/app/clevis-cli/src/{cli_codegen.rs,cli_ops.rs}`、`crates/runtime/clevis-build/src/*`、`crates/app/clevis-host/src/control/install.rs`、`crates/foundation/clevis-trust/src/lib.rs`。
 
 ## 目录
 1. `clevis rpc generate/check`（插件内 Rust 绑定）
@@ -239,6 +239,8 @@ $CLEVIS plugin install <dir> --socket S      # 同一安装逻辑
 - 宿主要求目录含 `plugin.clevis` 且**恰好一个 `.so`**（根目录优先，其次 `lib/`）；`artifact.json` 存在则一并复制（可选）。
 - 保留 id 不能安装：`host`、`cli`、`cli-control`、`nexusdb`、`plugin-bridge`；系统 manifest 拒绝；`trust_class=system` 插件拒绝普通 update。
 - 安装前做信任校验与 descriptor/manifest 预览；复制到 `<plugin_dir>/.clevis-packages/<plugin_id>/<version>-<sha12>/`，更新插件记录（保留 enabled/auto_load/mount override 等），随后热加载/reload。
+- 注意区分：`clevis plugin install`/`update` 把包装入 legacy 宿主的 `<plugin_dir>/.clevis-packages` 并热加载；`clevis plugin load <package-dir>` 是发布到内核级全局插件仓库供 v-kernel `install` 选择（见 `repository-cicd-packaging.md`）；`/common/plugins-repo import_archive` 则是 portable ZIP 导入外部普通插件。
+- 重载/更新带内存状态的插件时，若声明标准 `close` + `initial`，宿主同步执行 close 持久化再 initial 恢复；否则实例内存状态会在 generation 切换时丢失。
 - 成功输出形如：`{"plugin_id":"plugin-a","version":"0.1.0","artifact_hash":"...","interface_hash":"...","package_dir":"...","enabled":true,"updated":false,"reload":{"status":"committed","old_generation":4,"new_generation":5,"services":["/demo/a"],...}}`（首次安装 `updated:false`；对已存在插件执行 `install`/`update` 时 `updated:true`）。
 
 ## 8. 签名与 trust policy
