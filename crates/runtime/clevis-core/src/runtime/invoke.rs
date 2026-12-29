@@ -273,14 +273,24 @@ impl Runtime {
         loop {
             let snapshot = self.current.load_full();
             let (generation, logical_path) = resolve_provider(&snapshot, service)?;
+            let handoff = self.handoff.lock().map_err(lock_error)?;
+            if handoff.contains(&generation.id) {
+                let _guard = self
+                    .handoff_cv
+                    .wait(handoff)
+                    .map_err(|_| CoreError::Poisoned("handoff wait poisoned".into()))?;
+                continue;
+            }
             if generation.state() != GenerationState::Accepting {
                 return Err(CoreError::GenerationRetired(service.into()));
             }
             generation.active_calls.fetch_add(1, Ordering::AcqRel);
             if generation.state() != GenerationState::Accepting {
                 generation.active_calls.fetch_sub(1, Ordering::AcqRel);
+                drop(handoff);
                 continue;
             }
+            drop(handoff);
             return Ok(Lease {
                 _snapshot: snapshot,
                 generation,

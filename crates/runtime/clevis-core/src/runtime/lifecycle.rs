@@ -2,6 +2,54 @@ use super::routing::*;
 use super::*;
 
 impl Runtime {
+    fn begin_handoff(&self, generation: &Generation) -> Result<(), CoreError> {
+        // Keep the old generation in `Accepting` while it drains so existing
+        // requests and route lookup still see it; the handoff set is what
+        // blocks new leases until the reload commits or aborts.
+        let mut handoff = self.handoff.lock().map_err(lock_error)?;
+        handoff.insert(generation.id);
+        Ok(())
+    }
+
+    fn end_handoff(&self, generation_id: u64) {
+        if let Ok(mut handoff) = self.handoff.lock() {
+            handoff.remove(&generation_id);
+        }
+        self.handoff_cv.notify_all();
+    }
+
+    fn wait_generation_drained(&self, generation: &Generation, timeout: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            if generation.active_calls() == 0 {
+                return true;
+            }
+            if start.elapsed() >= timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn run_initial_hook(
+        &self,
+        generation: &Generation,
+        reason: &str,
+        previous_version: Option<&str>,
+    ) -> Result<(), CoreError> {
+        match generation.notify_initial(reason, previous_version, self.drain_timeout) {
+            InitialNotification::NotDeclared | InitialNotification::Completed => Ok(()),
+            InitialNotification::TimedOut => Err(CoreError::Timeout(format!(
+                "plugin {} initial hook timed out",
+                generation.plugin_id
+            ))),
+            InitialNotification::Failed(error) => Err(CoreError::Plugin(format!(
+                "plugin {} initial hook failed: {error}",
+                generation.plugin_id
+            ))),
+        }
+    }
+
     /// Stops accepting new calls and closes every loaded plugin (invoking the
     /// manifest `close` lifecycle hook) before releasing library references.
     pub fn shutdown(self: &Arc<Self>) -> Result<(), CoreError> {
@@ -357,6 +405,10 @@ impl Runtime {
         if let Some(from_schema) = spec.migrate_from_schema {
             self.migrate_state_for_candidate(from_schema, &spec, &generation)?;
         }
+        if let Err(error) = self.run_initial_hook(&generation, "load", None) {
+            let _ = generation.close_all();
+            return Err(error);
+        }
         generation.set_state(GenerationState::Accepting);
         self.current.store(Arc::new(snapshot));
         self.plugins.lock().map_err(lock_error)?.insert(
@@ -374,6 +426,106 @@ impl Runtime {
             self.persist_config(&spec.id, &config);
         }
         Ok(())
+    }
+
+    fn ensure_remote_generation(&self, generation: &Arc<Generation>) -> Result<(), CoreError> {
+        let GenerationExecution::Remote { client, group, .. } = &generation.execution else {
+            return Ok(());
+        };
+        let spec = clevis_bridge_protocol::RemotePluginSpec {
+            plugin_id: generation.plugin_id.clone(),
+            version: generation.version.clone(),
+            library_path: generation.artifact_path.to_string_lossy().into_owned(),
+            artifact_hash: generation.artifact_hash.clone(),
+            interface_hash: generation.interface_hash,
+            state_schema: generation.state_schema,
+            concurrency: generation.concurrency.min(u32::MAX as usize) as u32,
+            config: generation.config().to_vec(),
+            services: generation.services(),
+            logical_services: generation.logical_services.clone(),
+            imports: generation.imports.clone(),
+            interfaces: generation.interfaces(),
+            generation_id: generation.id,
+        };
+        client
+            .ensure_remote(group, spec)
+            .map(|_| ())
+            .map_err(|error| bridge_to_core_error(error, &generation.plugin_id))
+    }
+
+    /// Blocks new leases, waits for in-flight calls to drain and invokes the
+    /// old generation's `close` hook. Returns whether the hook actually ran.
+    fn close_old_for_reload(&self, old_generation: &Arc<Generation>) -> Result<bool, CoreError> {
+        self.begin_handoff(old_generation)?;
+        if !self.wait_generation_drained(old_generation, self.drain_timeout) {
+            old_generation.set_state(GenerationState::Accepting);
+            self.end_handoff(old_generation.id);
+            return Err(CoreError::Timeout(format!(
+                "plugin {} did not drain in-flight calls before reload",
+                old_generation.plugin_id
+            )));
+        }
+        match old_generation.notify_close("reload", self.drain_timeout) {
+            CloseNotification::TimedOut => {
+                old_generation.set_state(GenerationState::ResidentRetired);
+                self.end_handoff(old_generation.id);
+                Err(CoreError::Timeout(format!(
+                    "plugin {} close hook timed out during reload",
+                    old_generation.plugin_id
+                )))
+            }
+            CloseNotification::Failed(error) => {
+                old_generation.reset_close_notified();
+                old_generation.set_state(GenerationState::Accepting);
+                self.end_handoff(old_generation.id);
+                Err(CoreError::Plugin(format!(
+                    "plugin {} close hook failed during reload: {error}",
+                    old_generation.plugin_id
+                )))
+            }
+            CloseNotification::NotDeclared | CloseNotification::AlreadyNotified => Ok(false),
+            CloseNotification::Completed => Ok(true),
+        }
+    }
+
+    /// Best-effort rollback of a candidate that was never committed. Restores
+    /// the old generation (including re-loading a remote worker slot replaced
+    /// by the candidate) and asks its standard `initial` hook to reload the
+    /// state that `close` persisted before this failed reload.
+    fn abort_candidate_reload(
+        &self,
+        old_generation: &Arc<Generation>,
+        candidate: &Arc<Generation>,
+        handoff_started: bool,
+        old_close_completed: bool,
+        remote_worker_replaced: bool,
+    ) {
+        let _ = candidate.close_all();
+        if old_close_completed {
+            old_generation.reset_close_notified();
+        }
+        if remote_worker_replaced {
+            if let Err(error) = self.ensure_remote_generation(old_generation) {
+                eprintln!(
+                    "reload {}: restore remote generation {} failed: {error}",
+                    old_generation.plugin_id, old_generation.id
+                );
+            }
+        }
+        if old_close_completed || remote_worker_replaced {
+            if let Err(error) =
+                self.run_initial_hook(old_generation, "rollback", Some(&candidate.version))
+            {
+                eprintln!(
+                    "reload {}: old generation initial rollback failed: {error}",
+                    old_generation.plugin_id
+                );
+            }
+        }
+        old_generation.set_state(GenerationState::Accepting);
+        if handoff_started {
+            self.end_handoff(old_generation.id);
+        }
     }
 
     pub fn reload_plugin(
@@ -475,31 +627,126 @@ impl Runtime {
         } else {
             old_generation.config().to_vec()
         };
-        let candidate = self.load_generation_arc(&request.library_path, &spec, &config)?;
+
+        let old_is_remote = old_generation.is_remote();
+        let mut handoff_started = false;
+        let mut old_close_completed = false;
+        if old_is_remote {
+            // A worker keeps one slot per plugin, and loading the candidate
+            // replaces it. Close the old remote generation before that slot is
+            // overwritten so its in-memory state can be persisted first.
+            {
+                let plugins = self.plugins.lock().map_err(lock_error)?;
+                let snapshot = (*self.current.load_full()).clone();
+                validate_spec_against_plugins(&spec, &plugins, &snapshot)?;
+            }
+            old_close_completed = self.close_old_for_reload(&old_generation)?;
+            handoff_started = true;
+        }
+
+        let candidate = match self.load_generation_arc(&request.library_path, &spec, &config) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                if handoff_started {
+                    if old_close_completed {
+                        old_generation.reset_close_notified();
+                        let _ = self.run_initial_hook(
+                            &old_generation,
+                            "rollback",
+                            Some(&old_generation.version),
+                        );
+                    }
+                    old_generation.set_state(GenerationState::Accepting);
+                    self.end_handoff(old_generation.id);
+                }
+                return Err(error);
+            }
+        };
         let _pending_remote = candidate.is_remote().then(|| PendingRemoteGuard {
             runtime: self,
             plugin_id: spec.id.clone(),
             generation_id: candidate.id,
         });
-        candidate.health()?;
+        let remote_worker_replaced = old_is_remote && candidate.is_remote();
 
+        if let Err(error) = candidate.health() {
+            self.abort_candidate_reload(
+                &old_generation,
+                &candidate,
+                handoff_started,
+                old_close_completed,
+                remote_worker_replaced,
+            );
+            return Err(error);
+        }
         let mut snapshot = (*self.current.load_full()).clone();
         remove_plugin_routes(&mut snapshot, &spec.id);
-        {
+        if let Err(error) = {
             let plugins = self.plugins.lock().map_err(lock_error)?;
-            validate_spec_against_plugins(&spec, &plugins, &snapshot)?;
+            validate_spec_against_plugins(&spec, &plugins, &snapshot)
+        } {
+            self.abort_candidate_reload(
+                &old_generation,
+                &candidate,
+                handoff_started,
+                old_close_completed,
+                remote_worker_replaced,
+            );
+            return Err(error);
         }
-        insert_plugin_routes(
+        if let Err(error) = insert_plugin_routes(
             &mut snapshot,
             &candidate,
             &spec.services,
             &spec.logical_services,
-        )?;
-        // Migrate durable state only after validation and route construction
-        // for the candidate succeeded; the old generation remains untouched
-        // on any migration failure.
+        ) {
+            self.abort_candidate_reload(
+                &old_generation,
+                &candidate,
+                handoff_started,
+                old_close_completed,
+                remote_worker_replaced,
+            );
+            return Err(error);
+        }
+
+        if !old_is_remote {
+            old_close_completed = match self.close_old_for_reload(&old_generation) {
+                Ok(completed) => completed,
+                Err(error) => {
+                    let _ = candidate.close_all();
+                    return Err(error);
+                }
+            };
+            handoff_started = true;
+        }
+
+        // Migrate durable state only after old close succeeded and route
+        // construction for the candidate succeeded. On failure restore the
+        // old generation so the failed update remains a no-op.
         if let Some(from_schema) = spec.migrate_from_schema {
-            self.migrate_state_for_candidate(from_schema, &spec, &candidate)?;
+            if let Err(error) = self.migrate_state_for_candidate(from_schema, &spec, &candidate) {
+                self.abort_candidate_reload(
+                    &old_generation,
+                    &candidate,
+                    handoff_started,
+                    old_close_completed,
+                    remote_worker_replaced,
+                );
+                return Err(error);
+            }
+        }
+        if let Err(error) =
+            self.run_initial_hook(&candidate, "reload", Some(&old_generation.version))
+        {
+            self.abort_candidate_reload(
+                &old_generation,
+                &candidate,
+                handoff_started,
+                old_close_completed,
+                remote_worker_replaced,
+            );
+            return Err(error);
         }
         candidate.set_state(GenerationState::Accepting);
         self.current.store(Arc::new(snapshot));
@@ -520,6 +767,7 @@ impl Runtime {
             .lock()
             .map_err(lock_error)?
             .push(old_generation.clone());
+        self.end_handoff(old_generation.id);
         self.spawn_reaper(old_generation.clone(), self.retire_delay, "reload");
         if spec.persist_config && config_explicit {
             self.persist_config(&spec.id, &config);
@@ -655,5 +903,50 @@ mod tests {
             runtime.advance_remote_epoch("remote", 7, 1),
             Err(CoreError::GenerationRetired(_))
         ));
+    }
+
+    #[test]
+    fn handoff_blocks_new_leases_until_reload_finishes() {
+        let runtime = Arc::new(Runtime::with_policy(
+            PermissionStore::default(),
+            Duration::from_millis(10),
+            Duration::from_millis(50),
+        ));
+        let generation = Arc::new(Generation::test_stub(
+            1,
+            "demo",
+            vec!["/demo".into()],
+            vec!["/demo".into()],
+            Vec::new(),
+        ));
+        let mut snapshot = RegistrySnapshot::default();
+        snapshot.routes.insert(
+            "/demo".into(),
+            vec![RouteTarget {
+                generation: generation.clone(),
+                logical_path: "/demo".into(),
+            }],
+        );
+        runtime.current.store(Arc::new(snapshot));
+        runtime.begin_handoff(&generation).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = runtime.clone();
+        std::thread::spawn(move || {
+            let lease = waiter.acquire("/demo");
+            let _ = tx.send(lease.map(|lease| lease.generation.id));
+        });
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(generation.active_calls(), 0);
+
+        runtime.end_handoff(generation.id);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap(),
+            generation.id
+        );
+        assert_eq!(generation.active_calls(), 0);
     }
 }

@@ -26,15 +26,15 @@ mkdir -p "$EXT/plugins/sys/nexusdb" "$EXT/plugins/sys/cli-control" \
   "$EXT/plugins/example/storage-demo" "$EXT/data" "$EXT/keys"
 
 cp plugins/sys/nexusdb/plugin.clevis "$EXT/plugins/sys/nexusdb/"
-ln -sf "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/sys/nexusdb/"
+cp "$ROOT/target/release/libclevis_system_nexusdb.so" "$EXT/plugins/sys/nexusdb/"
 cp plugins/sys/cli-control/plugin.clevis "$EXT/plugins/sys/cli-control/"
-ln -sf "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/sys/cli-control/"
+cp "$ROOT/target/release/libclevis_cli_control.so" "$EXT/plugins/sys/cli-control/"
 cp plugins/common/storage/plugin.clevis "$EXT/plugins/common/storage/"
-ln -sf "$ROOT/target/release/libclevis_common_storage.so" "$EXT/plugins/common/storage/"
+cp "$ROOT/target/release/libclevis_common_storage.so" "$EXT/plugins/common/storage/"
 cp plugins/common/registry/plugin.clevis "$EXT/plugins/common/registry/"
-ln -sf "$ROOT/target/release/libclevis_common_registry.so" "$EXT/plugins/common/registry/"
+cp "$ROOT/target/release/libclevis_common_registry.so" "$EXT/plugins/common/registry/"
 cp plugins/common/clevis-gateway/plugin.clevis "$EXT/plugins/common/clevis-gateway/"
-ln -sf "$ROOT/target/release/libclevis_common_gateway.so" "$EXT/plugins/common/clevis-gateway/"
+cp "$ROOT/target/release/libclevis_common_gateway.so" "$EXT/plugins/common/clevis-gateway/"
 cp plugins/example/storage-demo/plugin.clevis "$EXT/plugins/example/storage-demo/"
 cp "$ROOT/target/release/libclevis_plugin_storage_demo.so" "$EXT/libclevis_plugin_storage_demo.so"
 ln -sf "$EXT/libclevis_plugin_storage_demo.so" "$EXT/plugins/example/storage-demo/"
@@ -218,9 +218,13 @@ CALL=$(./target/release/clevis call /demo/storage-demo load --hex "$INIT_HEX" --
 INIT_RESP=$(printf '%s' "$CALL" | python3 "$EXT/codec.py" load-resp)
 assert_contains "$INIT_RESP" '"value": "boot-ready"' "initial persisted through storage"
 
-echo "== storage 4: close hook runs gracefully before reload retirement =="
+echo "== storage 4: synchronized close/initial handoff preserves in-memory state =="
+REMEMBER=$(./target/release/clevis call /demo/storage-demo remember --payload handoff-secret --as cli --socket "$SOCK")
+assert_contains "$REMEMBER" 'handoff-secret' "remember in-memory value"
 RELOAD=$(./target/release/clevis plugin reload storage-demo --library "$EXT/libclevis_plugin_storage_demo.so" --manifest "$EXT/plugins/example/storage-demo/plugin.clevis" --socket "$SOCK")
 assert_contains "$RELOAD" '"status":"committed"' "reload committed"
+RECALL=$(./target/release/clevis call /demo/storage-demo recall --payload ignored --as cli --socket "$SOCK")
+assert_contains "$RECALL" 'handoff-secret' "new generation restored in-memory value via automatic initial"
 CLOSED_HEX=$(python3 "$EXT/codec.py" load-req closed)
 CLOSED_RESP=""
 for _ in $(seq 1 40); do

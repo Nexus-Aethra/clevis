@@ -723,6 +723,20 @@ impl Kernel {
             entries.insert(BRIDGE_PLUGIN_ID.to_string(), bridge.entry.clone());
             loaded.push(BRIDGE_PLUGIN_ID.to_string());
         }
+        // Existing v-kernel grants (for example a plugin's own
+        // `/common/storage` import) must be visible before plugins load so an
+        // automatic `initial` restore hook can call its dependencies during
+        // startup. The final block below still adds the standard `cli`/`host`
+        // grants for every loaded service.
+        let existing_grants = self
+            .core
+            .grants
+            .lock()
+            .map_err(lock_error)?
+            .get(vk_id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        runtime.replace_permissions(existing_grants);
         for plugin_id in order {
             // bootstrap_vkernel_bridge already loaded plugin-bridge exactly
             // once. An explicit `--plugins ...,plugin-bridge` selection must

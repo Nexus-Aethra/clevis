@@ -73,6 +73,7 @@ impl Runtime {
             &previous_logical,
         )?;
         self.current.store(Arc::new(snapshot));
+        previous.reset_close_notified();
         previous.set_state(GenerationState::Accepting);
         self.retired
             .lock()

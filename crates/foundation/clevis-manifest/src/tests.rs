@@ -190,6 +190,7 @@ initial {
   description Plugin-defined initialization interface called externally
   rpc bootstrap(bytes) -> bytes
   rpc seed(bytes) -> bytes
+  rpc initial(bytes) -> bytes
 }
 close {
   description Graceful shutdown hook called before the plugin is retired
@@ -210,8 +211,9 @@ close {
         initial.description,
         "Plugin-defined initialization interface called externally"
     );
-    assert_eq!(initial.methods.len(), 2);
+    assert_eq!(initial.methods.len(), 3);
     assert_eq!(initial.methods[0].name, "bootstrap");
+    assert_eq!(initial.methods[2].name, "initial");
     let close = &manifest.provides[1];
     assert_eq!(close.methods.len(), 1);
     assert_eq!(close.methods[0].name, "close");
@@ -258,6 +260,20 @@ initial {
     )
     .unwrap_err();
     assert!(empty_initial.to_string().contains("at least one method"));
+
+    let wrong_initial = Manifest::parse(
+        "plugin demo 0.1.0
+description Test plugin
+initial {
+  description Wrong standard initial signature
+  rpc initial(string) -> bytes
+}
+",
+    )
+    .unwrap_err();
+    assert!(wrong_initial
+        .to_string()
+        .contains("standard initial hook requires rpc initial(bytes) -> bytes"));
 
     let wrong_close = Manifest::parse(
         "plugin demo 0.1.0

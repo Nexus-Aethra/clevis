@@ -58,10 +58,11 @@ initial {
 ```
 
 - 解析为虚拟服务 `/common/initial/<plugin_id>`，所有方法由插件自行设计并在 `Plugin::invoke` 中按 `provides::common_initial_<plugin_id_sanitized>` 常量处理；
-- 至少声明一个方法；
-- 仅允许插件提供自己的 ID 路径（例如 `/common/initial/<自身 id>`），其他 `/common/initial/**` 与顶层 `/initial/**` 保留；
-- bootstrap 授权 `cli -> /common/initial`，外部可通过 `clevis call /common/initial/storage-demo bootstrap --payload ...` 触发插件定义的初始化逻辑；
-- `storage-demo` 的初始化逻辑会把传入负载通过 `/common/storage` 持久化到自己的表，之后可用 `load` 读回。
+- 至少声明一个方法；仅允许插件提供自己的 ID 路径（例如 `/common/initial/<自身 id>`），其他 `/common/initial/**` 与顶层 `/initial/**` 保留；
+- bootstrap 授权 `cli -> /common/initial`，外部可通过 `clevis call /common/initial/storage-demo bootstrap --payload ...` 触发插件定义的自定义初始化方法；`storage-demo` 的初始化逻辑会把传入负载通过 `/common/storage` 持久化到自己的表，之后可用 `load` 读回；
+- **标准自动恢复钩子**：方法名必须严格为 `rpc initial(bytes) -> bytes`（签名不符会在 manifest 校验阶段拒绝）。宿主在插件成功加载（`load_plugin`）、热重载候选提交前（`reload_plugin`）自动向该 generation 的每个实例发送 `initial`，负载为 JSON `{"plugin_id","reason","version","previous_version","timeout_ms"}`：`reason` 为 `load` / `reload` / `rollback`，`reload` 时 `previous_version` 为旧版本号，`load` 时为 `null`；等待上限为 `drain_timeout_ms`，失败或超时会中止本次加载/重载并关闭候选 generation；
+- 自动 `initial` 与普通插件调用使用同一套权限模型，通过 `import` 调用 `/common/storage` 等依赖前需已具备授权；`cli`/`host` 负责触发钩子；其他自定义 `initial` 方法不会自动调用，仍仅供外部调用；
+- 典型状态交接模式：插件把内存中间状态放在实例内，声明标准 `close` 与 `initial`；`close` 在更新前把需要保留的状态写入 `/common/storage` 等持久存储，随后新 generation 的自动 `initial` 读回并恢复。无需手动调用 `/common/initial/<id> initial`。
 
 ## 4. close 生命周期接口
 
@@ -76,10 +77,12 @@ close {
 
 - 必须恰好声明一个 `rpc close(bytes) -> bytes` 方法；
 - 生成的 `provides::common_close_<plugin_id_sanitized>` 模块包含 `PATH` 与 `CLOSE` 常量；
-- 宿主在卸载/重载/回滚导致 generation 真正退役前（`finish_generation`，此时活跃调用已排空），向该 generation 实例池中的每个实例发送 `close` 调用，负载为 JSON：`{"plugin_id","reason","timeout_ms"}`，`reason` 为 `unload` / `reload` / `rollback`；
-- 调用在独立 `clevis-close-<id>` 线程中执行，最多等待 `drain_timeout_ms`；超时后不会强行 `dlclose`，而是标记 `resident_retired`，避免插件内部线程仍在运行时卸载动态库；
-- `unload --force` 跳过 close 信号；没有 `close` 块的插件保持原行为；
-- 重载/回滚场景下旧 generation 会在 `retire_delay_ms` 回滚窗口结束后由 reaper 发送 close，再决定注销或降级为 `resident_retired`。
+- 宿主在 generation 退役或热更新交接前，向该 generation 实例池中的每个实例发送 `close` 调用，负载为 JSON：`{"plugin_id","reason","timeout_ms"}`，`reason` 为 `unload` / `reload` / `rollback`；
+- **重载同步交接**：`reload_plugin` 先阻断旧 generation 的新租约、等待活跃调用排空并同步执行旧插件的 `close`，再迁移状态、执行新 generation 的自动 `initial`，全部成功后才切换路由并提交。交接期间解析到旧 generation 的新调用会等待交接完成，而不是与 `close` 竞争；`close` 失败或超时会中止更新并保留/恢复旧 generation（超时标记 `resident_retired`，不强行 `dlclose`）；
+- **远端 worker generation**：worker 每个插件只有一个槽位，重载候选会覆盖旧槽，因此旧远端 generation 的 `close` 会在加载候选覆盖 worker 槽位之前执行；候选失败时会尽力恢复旧 worker 槽并调用旧 generation 的标准 `initial`（`reason=rollback`）恢复状态；
+- **卸载**：`unload_plugin` 在排空活跃调用后同步发送 `close`；`unload --force` 跳过 close 信号；没有 `close` 块的插件保持原行为；
+- **回滚**：`rollback_plugin` 把当前 generation 放入 retired 列表，旧 generation 的 `close` 在 `retire_delay_ms` 回滚窗口结束后由 reaper 发送；
+- 调用在独立 `clevis-close-<id>` 线程中执行，最多等待 `drain_timeout_ms`；超时后不会强行 `dlclose`，而是标记 `resident_retired`，避免插件内部线程仍在运行时卸载动态库；成功执行后本地实例返回实例池，以支持失败回滚继续提供旧 generation。
 
 `storage-demo` 的 close 处理器把关闭原因写入 `/common/storage`（key `closed`），因此可在 reload/卸载后验证优雅关闭确实执行并落盘。
 
@@ -114,4 +117,5 @@ close {
 2. storage-demo 通过 storage 完成 `store/load`；直接按同一 path 调用 `/common/storage get` 读到同一份数据，证明 path 映射透明；
 3. 挂载插件传其他路径被拒绝（路径隔离）；
 4. `/common/initial/storage-demo bootstrap` 由外部调用并持久化；
-5. `plugin reload` 与 `plugin disable` 期间 close 钩子写入持久记录（reason 分别为 `reload` / `unload`）。
+5. `plugin reload` 与 `plugin disable` 期间 close 钩子写入持久记录（reason 分别为 `reload` / `unload`）；
+6. 宿主行为单测覆盖 handoff 门会阻塞新租约直到交接完成；标准 `initial` 签名校验与自动调用契约见 `doc/rpc-v1.md` 与本节。
