@@ -1,0 +1,233 @@
+name: Release installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without leading v); defaults to 0.0.0.dev.<run_number>'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Build Linux packages
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-icccm4-dev \
+            libxcb-cursor-dev libwayland-dev libfontconfig1-dev libfreetype6-dev
+      - name: Build release workspace
+        run: cargo build --release --workspace --locked
+      - name: Compute release version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${INPUT_VERSION:-0.0.0.dev.${GITHUB_RUN_NUMBER}}"
+          fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Stage package repository and CI config
+        run: |
+          python3 scripts/stage-release-repo.py \
+            --workspace . --target-dir target/release \
+            --stage-dir .ci-release --version "$RELEASE_VERSION" \
+            --config-template cicd.example.json
+      - name: Build artifacts with /common/cicd
+        run: |
+          set -euo pipefail
+          STAGE="$PWD/.ci-release"
+          SOCK="$STAGE/control.sock"
+          CLI="$PWD/target/release/clevis"
+          HOST="$PWD/target/release/clevis-host"
+          export CLEVIS_HOST_PLUGIN_DIR="$STAGE/package-repo"
+          "$HOST" serve --config "$STAGE/clevis.conf" > "$STAGE/host.log" 2>&1 &
+          HOST_PID=$!
+          cleanup() {
+            kill "$HOST_PID" 2>/dev/null || true
+            wait "$HOST_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 150); do
+            if [ -S "$SOCK" ] && [ -f "$SOCK.token" ]; then
+              break
+            fi
+            if ! kill -0 "$HOST_PID" 2>/dev/null; then
+              cat "$STAGE/host.log"
+              exit 1
+            fi
+            sleep 0.2
+          done
+          if [ ! -S "$SOCK" ] || [ ! -f "$SOCK.token" ]; then
+            cat "$STAGE/host.log"
+            exit 1
+          fi
+          "$CLI" grant cli /common/cicd --socket "$SOCK"
+          "$CLI" grant cli /common/plugins-repo --socket "$SOCK"
+          "$CLI" grant cicd /common/plugins-repo --socket "$SOCK"
+          "$CLI" grant plugins-repo /common/storage --socket "$SOCK"
+          "$CLI" call /common/cicd status --socket "$SOCK"
+          "$CLI" call /common/cicd build --socket "$SOCK" \
+            --payload '{"workspace":".","config":".ci-release/cicd.json","profile":"core","artifacts":["clevis-core","clevis-linux","clevis-linux-rpm"],"out_dir":".ci-release/dist","overwrite":true}' \
+            > "$STAGE/build.json"
+          cat "$STAGE/build.json"
+          for pattern in '*.deb' '*.rpm' '*.zip'; do
+            if ! find "$STAGE/dist" -maxdepth 1 -type f -name "$pattern" -print -quit | grep -q .; then
+              echo "missing expected release artifact: $pattern" >&2
+              exit 1
+            fi
+          done
+          dpkg-deb --info "$STAGE/dist"/*.deb >/dev/null
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: clevis-linux-packages
+          path: .ci-release/dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install nsis -y --no-progress
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) {
+            $candidate = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+            if (Test-Path $candidate) { $makensis = $candidate }
+          }
+          if (-not $makensis) { throw 'makensis not found after NSIS installation' }
+          "CLEVIS_MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build release workspace
+        run: cargo build --release --workspace --locked
+      - name: Compute release version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          } elseif ($env:INPUT_VERSION -ne '') {
+            $version = $env:INPUT_VERSION
+          } else {
+            $version = "0.0.0.dev.$($env:GITHUB_RUN_NUMBER)"
+          }
+          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Stage package repository and CI config
+        shell: pwsh
+        run: |
+          python scripts/stage-release-repo.py --workspace . --target-dir target/release --stage-dir .ci-release --version $env:RELEASE_VERSION --config-template cicd.example.json
+          if ($LASTEXITCODE -ne 0) { throw "staging failed ($LASTEXITCODE)" }
+      - name: Build Windows installer with /common/cicd
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = (Get-Location).Path
+          $stage = Join-Path $ws '.ci-release'
+          $sock = Join-Path $stage 'control.sock'
+          $cli = Join-Path $ws 'target\release\clevis.exe'
+          $hostExe = Join-Path $ws 'target\release\clevis-host.exe'
+          $env:CLEVIS_HOST_PLUGIN_DIR = Join-Path $stage 'package-repo'
+          $hostLog = Join-Path $stage 'host.log'
+          $hostErr = Join-Path $stage 'host.err.log'
+          $proc = Start-Process -FilePath $hostExe -ArgumentList @('serve', '--config', (Join-Path $stage 'clevis.conf')) -WorkingDirectory $ws -RedirectStandardOutput $hostLog -RedirectStandardError $hostErr -PassThru -WindowStyle Hidden
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 150; $i++) {
+              if ((Test-Path "$sock.token") -and (Test-Path "$sock.port")) { $ready = $true; break }
+              if ($proc.HasExited) { break }
+              Start-Sleep -Milliseconds 200
+            }
+            if (-not $ready) {
+              Get-Content $hostLog -ErrorAction SilentlyContinue
+              Get-Content $hostErr -ErrorAction SilentlyContinue
+              throw 'clevis-host did not become ready'
+            }
+            $commands = @(
+              @('grant', 'cli', '/common/cicd', '--socket', $sock),
+              @('grant', 'cli', '/common/plugins-repo', '--socket', $sock),
+              @('grant', 'cicd', '/common/plugins-repo', '--socket', $sock),
+              @('grant', 'plugins-repo', '/common/storage', '--socket', $sock),
+              @('call', '/common/cicd', 'status', '--socket', $sock),
+              @('call', '/common/cicd', 'build', '--socket', $sock, '--payload', '{"workspace":".","config":".ci-release/cicd.json","profile":"core","artifacts":["clevis-windows"],"out_dir":".ci-release/dist","overwrite":true}')
+            )
+            foreach ($command in $commands) {
+              & $cli @command
+              if ($LASTEXITCODE -ne 0) { throw "clevis $($command -join ' ') failed ($LASTEXITCODE)" }
+            }
+            $exe = Get-ChildItem -Path (Join-Path $stage 'dist') -Filter '*.exe' -File -ErrorAction SilentlyContinue
+            if (-not $exe) { throw 'Windows installer was not produced' }
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              $proc.WaitForExit(5000) | Out-Null
+            }
+          }
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: clevis-windows-installer
+          path: .ci-release/dist/*.exe
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create checksums
+        run: |
+          cd release-assets
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create or update release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --title "Clevis $GITHUB_REF_NAME" --generate-notes
+          fi

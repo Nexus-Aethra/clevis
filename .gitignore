@@ -66,3 +66,6 @@ artifacts/
 
 # P5 kernel/UI e2e staging
 .clevis-p5/
+
+# GitHub Actions release staging
+.ci-release/

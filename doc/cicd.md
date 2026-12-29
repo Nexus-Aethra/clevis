@@ -24,7 +24,7 @@ library into `package-repo/<category>/<plugin>/` after building the workspace.
 The `clevis.conf` `plugin_dir` is the runtime plugin directory loaded by the
 legacy host. Keep only host-loadable control plugins there (`sys/nexusdb`,
 `sys/cli-control`, `common/storage`, `common/plugins-repo`, `common/cicd` for a
-minimal build) and point `CLEVIS_PLUGIN_DIR` at the full package repository so
+minimal build) and point `CLEVIS_HOST_PLUGIN_DIR` at the full package repository so
 `/common/plugins-repo` can see every selectable plugin (including
 `common/storage-data`, which legacy host discovery does not load from
 `plugin_dir`).
@@ -33,7 +33,7 @@ minimal build) and point `CLEVIS_PLUGIN_DIR` at the full package repository so
 # clevis.conf: plugin_dir /path/to/runtime-plugins, data_dir /path/to/data,
 #              control_socket /abs/path/to/control.sock, trust_policy permissive
 SOCK=/abs/path/to/control.sock
-export CLEVIS_PLUGIN_DIR=/abs/path/to/package-repo
+export CLEVIS_HOST_PLUGIN_DIR=/abs/path/to/package-repo
 clevis-host serve --config clevis.conf &
 # wait for "$SOCK" and "$SOCK.token" to appear, then:
 clevis grant cli          /common/cicd         --socket "$SOCK"
@@ -64,6 +64,29 @@ plugin.
 The plugin imports `/common/plugins-repo` (`list` and `export_bundle`). It does
 not write plugin files itself for bundles; `plugins-repo` remains the single
 owner of the portable plugin/bundle archive format and transaction rules.
+
+## GitHub Actions release workflow
+
+`.github/workflows/release.yml` runs on `v*` tag pushes (and manually via
+`workflow_dispatch` with an optional `version` input):
+
+- `linux` job builds the release workspace, stages the minimal runtime plugin
+  directory plus the full `package-repo`, starts legacy `clevis-host serve`
+  (with `CLEVIS_HOST_PLUGIN_DIR` pointing at `package-repo`), grants the CI
+  callers, and invokes `cicd build` for `clevis-core`, `clevis-linux` and
+  `clevis-linux-rpm`.
+- `windows` job builds on `windows-latest`, installs NSIS, stages the same
+  package repository with `.dll` artifacts (rewriting manifest `artifact`
+  filenames to the built library name), starts the legacy host, and invokes
+  `cicd build` for `clevis-windows`.
+- On tag pushes a final job downloads both jobs' artifacts, writes
+  `SHA256SUMS`, creates/updates the GitHub Release and uploads all assets.
+
+`scripts/stage-release-repo.py` is the cross-platform staging helper used by
+both jobs. It also normalizes `-` and `_` in the release tag version to `.`
+(for example `v0.9.9-test` -> `0.9.9.test`) so every artifact uses an RPM-safe
+version and consistent asset filename. `workflow_dispatch` runs build and
+uploads GitHub Actions workflow artifacts without creating a GitHub Release.
 
 ## Artifact kinds and installer formats
 

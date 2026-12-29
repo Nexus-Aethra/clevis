@@ -52,8 +52,15 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     // host's authenticated control socket without a second IPC channel.
     std::env::set_var("CLEVIS_HOST_CONTROL_SOCKET", socket.as_os_str());
     // Repository-managing plugins resolve the plugin storage root from this
-    // variable instead of guessing relative to the host binary.
-    std::env::set_var("CLEVIS_HOST_PLUGIN_DIR", config.plugin_dir.as_os_str());
+    // variable instead of guessing relative to the host binary. Respect an
+    // explicit CLEVIS_HOST_PLUGIN_DIR override so a build host can load a
+    // minimal runtime plugin_dir while /common/plugins-repo scans a separate
+    // full package-repository tree; otherwise use the host's effective
+    // plugin_dir (which already gives config/CLI precedence over
+    // CLEVIS_PLUGIN_DIR).
+    if std::env::var_os("CLEVIS_HOST_PLUGIN_DIR").is_none() {
+        std::env::set_var("CLEVIS_HOST_PLUGIN_DIR", config.plugin_dir.as_os_str());
+    }
     let mut system = HostSystem::start(config)?;
     system.run_startup_autostart();
 
