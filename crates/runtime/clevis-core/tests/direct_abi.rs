@@ -12,7 +12,7 @@ use clevis_trust::{artifact_hash_hex, TrustMode};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, Barrier, OnceLock};
 
 const PROVIDER_ID: &str = "direct-calc-provider";
 const CONSUMER_ID: &str = "direct-calc-consumer";
@@ -25,6 +25,7 @@ plugin direct-calc-provider 0.1.0
 description Direct ABI test provider
 layer v-kernel
 backend native
+mount /test/direct
 provide /test/direct/calc 1 {
   description Test direct calc service
   rpc add(bytes) -> bytes
@@ -39,6 +40,7 @@ plugin direct-calc-consumer 0.1.0
 description Direct ABI test consumer
 layer v-kernel
 backend native
+mount /test/direct
 import /test/direct/calc 1 {
   description Test direct calc import
   rpc add(bytes) -> bytes
@@ -171,8 +173,18 @@ fn consumer_manifest() -> Manifest {
 fn native_options(path: &Path) -> DirectLoadOptions {
     DirectLoadOptions {
         expected_artifact_hash: Some(artifact_hash_hex(path).expect("hash fixture")),
+        trust_mode: TrustMode::Permissive,
         ..DirectLoadOptions::default()
     }
+}
+
+fn cxx_available() -> bool {
+    let cxx = std::env::var("CXX").unwrap_or_else(|_| "g++".to_string());
+    Command::new(&cxx)
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
 }
 
 #[repr(C)]
@@ -201,8 +213,16 @@ struct TestConsumerVtable {
     legacy_invoke_count: unsafe extern "C" fn() -> u64,
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "direct ABI fixtures build Linux .so files"
+)]
 #[test]
 fn direct_two_cpp_cdylibs_bypass_routed_path_and_follow_lifecycle() {
+    if !cxx_available() {
+        eprintln!("skipping direct ABI integration test: C++ compiler unavailable");
+        return;
+    }
     assert_eq!(std::mem::size_of::<TestDirectVtable>(), 72);
     assert_eq!(std::mem::size_of::<TestConsumerVtable>(), 56);
     let fixtures = fixtures();
@@ -396,6 +416,14 @@ fn direct_two_cpp_cdylibs_bypass_routed_path_and_follow_lifecycle() {
     drop(consumer_handle);
     drop(import_handle);
     registry.unload(CONSUMER_ID).expect("unload consumer");
+    assert!(matches!(
+        consumer.service(CONSUMER_SERVICE),
+        Err(DirectError::NotFound(_))
+    ));
+    assert!(matches!(
+        consumer.import(PROVIDER_SERVICE),
+        Err(DirectError::NotFound(_))
+    ));
     // Dropping the consumer wrapper releases its resolved import handle on the
     // provider; the caller still holds one provider service handle.
     drop(consumer);
@@ -448,8 +476,16 @@ fn direct_two_cpp_cdylibs_bypass_routed_path_and_follow_lifecycle() {
     assert_eq!(registry.metrics().loaded_plugins(), 0);
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "direct ABI fixtures build Linux .so files"
+)]
 #[test]
 fn rejects_hash_abi_interface_dependency_trust_and_execution_mismatches() {
+    if !cxx_available() {
+        eprintln!("skipping direct ABI integration test: C++ compiler unavailable");
+        return;
+    }
     let fixtures = fixtures();
     let provider_manifest = provider_manifest();
     let consumer_manifest = consumer_manifest();
@@ -493,6 +529,7 @@ plugin direct-calc-provider 0.1.0
 description Direct ABI test provider
 layer v-kernel
 backend native
+mount /test/direct
 provide /test/direct/calc 1 {
   description Test direct calc service
   rpc add(bytes) -> bytes
@@ -532,8 +569,9 @@ plugin direct-calc-provider 0.1.0
 description Direct ABI test provider
 layer v-kernel
 backend native
+mount /test/direct
 provide /test/direct/calc 1 {
-  description Test direct calc service
+  description Direct calc service
   rpc add(bytes) -> bytes
 }
 direct provide /test/direct/calc 1 abi 1 trust trusted-native symbol missing_direct_symbol
@@ -622,5 +660,105 @@ direct provide /test/direct/calc 1 abi 1 trust trusted-native symbol missing_dir
     let error = validate_direct_policy(&process_manifest, &DirectExecution::NativeLocal)
         .expect_err("process manifest policy");
     assert!(matches!(error, DirectError::PolicyDenied(_)));
+
+    // Direct provide ABI must match the host ABI, not only descriptor ABI.
+    let mut wrong_provide_abi = provider_manifest.clone();
+    wrong_provide_abi.direct_provides[0].direct_abi_version = 2;
+    let error = validate_direct_policy(&wrong_provide_abi, &DirectExecution::NativeLocal)
+        .expect_err("direct provide ABI mismatch");
+    assert!(matches!(error, DirectError::AbiMismatch(_)));
+    let error = registry
+        .load_plugin(
+            &fixtures.provider,
+            &wrong_provide_abi,
+            native_options(&fixtures.provider),
+        )
+        .expect_err("direct provide ABI mismatch on load");
+    assert!(matches!(error, DirectError::AbiMismatch(_)));
+
+    // Ordinary direct plugins require a mount and cannot claim protected paths.
+    let mut missing_mount = provider_manifest.clone();
+    missing_mount.plugin.mount = None;
+    assert!(matches!(
+        validate_direct_policy(&missing_mount, &DirectExecution::NativeLocal),
+        Err(DirectError::PolicyDenied(_))
+    ));
+    let mut protected_mount = provider_manifest.clone();
+    protected_mount.plugin.mount = Some("/system/direct".into());
+    assert!(matches!(
+        validate_direct_policy(&protected_mount, &DirectExecution::NativeLocal),
+        Err(DirectError::PolicyDenied(_))
+    ));
+    let mut protected_service = provider_manifest.clone();
+    protected_service.plugin.mount = Some("/test/direct".into());
+    protected_service.provides[0].path = "/system/secret".into();
+    protected_service.direct_provides[0].path = "/system/secret".into();
+    assert!(matches!(
+        validate_direct_policy(&protected_service, &DirectExecution::NativeLocal),
+        Err(DirectError::PolicyDenied(_))
+    ));
+
+    // Default options are fail-closed (Strict without a trust store rejects
+    // unsigned fixtures); tests explicitly opt into Permissive above.
+    let mut strict_default = DirectLoadOptions::default();
+    strict_default.expected_artifact_hash = Some(provider_hash);
+    let error = registry
+        .load_plugin(&fixtures.provider, &provider_manifest, strict_default)
+        .expect_err("default strict policy must reject unsigned fixture");
+    assert!(matches!(error, DirectError::TrustDenied(_)));
+    assert_eq!(registry.metrics().loaded_plugins(), 0);
+}
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "direct ABI fixtures build Linux .so files"
+)]
+#[test]
+fn service_acquisition_and_unload_are_serialized() {
+    if !cxx_available() {
+        eprintln!("skipping direct ABI integration test: C++ compiler unavailable");
+        return;
+    }
+    let fixtures = fixtures();
+    let manifest = provider_manifest();
+    let registry = Arc::new(DirectRegistry::new());
+    for _ in 0..32 {
+        let plugin = registry
+            .load_plugin(
+                &fixtures.provider,
+                &manifest,
+                native_options(&fixtures.provider),
+            )
+            .expect("load provider for race test");
+        let registry_bg = registry.clone();
+        let plugin_bg = plugin.clone();
+        let barrier = Arc::new(Barrier::new(2));
+        let barrier_bg = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            barrier_bg.wait();
+            plugin_bg.service(PROVIDER_SERVICE)
+        });
+        barrier.wait();
+        let unload = registry_bg.unload(PROVIDER_ID);
+        match worker.join().unwrap() {
+            Ok(handle) => {
+                assert!(
+                    matches!(unload, Err(DirectError::Busy(_))),
+                    "unload must be blocked when a service handle was acquired: {unload:?}"
+                );
+                assert!(!plugin.is_retired());
+                drop(handle);
+                registry.unload(PROVIDER_ID).expect("unload after drain");
+            }
+            Err(error) => {
+                assert!(
+                    matches!(error, DirectError::NotFound(_)),
+                    "only retired acquisition may fail: {error:?}"
+                );
+                unload.expect("unload succeeds when service acquisition lost the race");
+            }
+        }
+        assert!(plugin.is_retired());
+    }
     assert_eq!(registry.metrics().loaded_plugins(), 0);
 }

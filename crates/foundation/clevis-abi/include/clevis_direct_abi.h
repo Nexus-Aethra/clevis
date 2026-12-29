@@ -29,10 +29,18 @@ enum ClevisDirectStatus {
     CLEVIS_DIRECT_STATUS_INTERNAL = 10
 };
 
+#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(__cplusplus)
+#define CLEVIS_DIRECT_EXPORT extern "C" __declspec(dllexport)
+#else
+#define CLEVIS_DIRECT_EXPORT __declspec(dllexport)
+#endif
+#else
 #if defined(__cplusplus)
 #define CLEVIS_DIRECT_EXPORT extern "C" __attribute__((visibility("default")))
 #else
 #define CLEVIS_DIRECT_EXPORT __attribute__((visibility("default")))
+#endif
 #endif
 
 typedef struct ClevisDirectService {

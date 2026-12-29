@@ -587,6 +587,7 @@ clevis-host serve --config .clevis/clevis.conf
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` 共享命名空间、storage path 映射与 `initial`/`close` 生命周期交接契约 |
 | [doc/cicd.md](doc/cicd.md) | `/common/cicd` 配置、profile、制品类型与安装包布局 |
+| [doc/direct-abi-prototype.md](doc/direct-abi-prototype.md) | 实验性同进程 direct C ABI v1 原型：清单声明、`DirectRegistry` 校验/生命周期与 Linux C++ fixture 结果 |
 | [doc/plugins-repo.md](doc/plugins-repo.md) | `/common/plugins-repo` 可移植插件包/bundle 导出导入格式、策略与事务规则 |
 | [doc/clevis-gateway.md](doc/clevis-gateway.md) | `/common/clevis-gateway` 受控网关契约、权限模型、JSON↔bincode/schema、审计与限制 |
 | [doc/rpc-v1.md](doc/rpc-v1.md) | RPC 协议、编码与权限说明 |

@@ -82,9 +82,9 @@ impl DirectExecution {
     }
 }
 
-/// Trust/policy options for one direct load. `trust_mode` defaults to
-/// `Permissive` for the minimal prototype; production policy should keep a
-/// trust store and `Strict` mode enabled.
+/// Trust/policy options for one direct load. Defaults are fail-closed:
+/// `Strict` trust policy is required unless a caller explicitly opts into
+/// `Permissive` for test fixtures.
 #[derive(Debug, Clone)]
 pub struct DirectLoadOptions {
     pub expected_artifact_hash: Option<String>,
@@ -99,7 +99,7 @@ impl Default for DirectLoadOptions {
         Self {
             expected_artifact_hash: None,
             trust_store: None,
-            trust_mode: TrustMode::Permissive,
+            trust_mode: TrustMode::Strict,
             is_system: false,
             execution: DirectExecution::NativeLocal,
         }
@@ -209,6 +209,7 @@ pub(super) struct PluginInner {
     pub(super) generation: u64,
     pub(super) retired: AtomicBool,
     pub(super) active_handles: AtomicU64,
+    pub(super) lifecycle_lock: Mutex<()>,
     pub(super) services: Vec<ServiceRecord>,
     pub(super) metrics: Arc<DirectMetrics>,
     pub(super) _library: Mutex<Option<Library>>,
@@ -229,6 +230,10 @@ impl PluginInner {
         self: &Arc<Self>,
         index: usize,
     ) -> Result<DirectServiceHandle, DirectError> {
+        let _lifecycle = self
+            .lifecycle_lock
+            .lock()
+            .map_err(|_| DirectError::LockPoisoned)?;
         if self.retired.load(Ordering::Acquire) {
             return Err(DirectError::NotFound(format!(
                 "{} generation {} is retired",
@@ -258,6 +263,23 @@ impl PluginInner {
             path_cstr,
             ffi,
         })
+    }
+
+    pub(super) fn clone_import_handle(
+        &self,
+        handle: &DirectServiceHandle,
+    ) -> Result<DirectServiceHandle, DirectError> {
+        let _lifecycle = self
+            .lifecycle_lock
+            .lock()
+            .map_err(|_| DirectError::LockPoisoned)?;
+        if self.retired.load(Ordering::Acquire) {
+            return Err(DirectError::NotFound(format!(
+                "{} generation {} is retired",
+                self.plugin_id, self.generation
+            )));
+        }
+        Ok(handle.clone())
     }
 }
 
@@ -467,16 +489,17 @@ impl DirectPlugin {
         self.inner.make_handle(index)
     }
     pub fn import(&self, path: &str) -> Result<DirectServiceHandle, DirectError> {
-        self.imports
+        let import = self
+            .imports
             .iter()
             .find(|import| import.path == path)
-            .map(ResolvedImport::handle_clone)
             .ok_or_else(|| {
                 DirectError::NotFound(format!(
                     "no resolved direct import {path} for {}",
                     self.plugin_id()
                 ))
-            })
+            })?;
+        self.inner.clone_import_handle(&import.handle)
     }
     /// C host services pointer injected into this generation's plugin. The
     /// address is stable for the lifetime of `DirectPlugin` handles.

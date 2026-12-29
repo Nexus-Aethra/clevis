@@ -3,9 +3,8 @@ use super::types::{
     DirectServiceHandle, PluginInner, ResolvedImport,
 };
 use super::validation::{
-    decode_id_version, descriptor_symbol, validate_descriptor, validate_direct_policy,
+    decode_id_version, descriptor_symbol, validate_descriptor, validate_direct_policy_with_options,
 };
-use clevis_abi::DIRECT_ABI_VERSION;
 use clevis_manifest::Manifest;
 use clevis_trust::{artifact_hash_hex, verify_library, TrustMode};
 use std::collections::HashMap;
@@ -53,18 +52,10 @@ impl DirectRegistry {
         manifest: &Manifest,
         options: DirectLoadOptions,
     ) -> Result<Arc<DirectPlugin>, DirectError> {
-        validate_direct_policy(manifest, &options.execution)?;
         manifest
             .validate()
             .map_err(|error| DirectError::Load(format!("manifest validation failed: {error}")))?;
-        for import in &manifest.direct_imports {
-            if import.direct_abi_version != DIRECT_ABI_VERSION {
-                return Err(DirectError::AbiMismatch(format!(
-                    "import {} requests direct ABI {}, host supports {}",
-                    import.path, import.direct_abi_version, DIRECT_ABI_VERSION
-                )));
-            }
-        }
+        validate_direct_policy_with_options(manifest, &options.execution, options.is_system)?;
         let artifact_hash =
             artifact_hash_hex(path).map_err(|error| DirectError::Io(error.to_string()))?;
         if let Some(expected) = options.expected_artifact_hash.as_deref() {
@@ -163,6 +154,7 @@ impl DirectRegistry {
             generation,
             retired: AtomicBool::new(false),
             active_handles: AtomicU64::new(0),
+            lifecycle_lock: Mutex::new(()),
             services,
             metrics: self.metrics.clone(),
             _library: Mutex::new(Some(library)),
@@ -212,14 +204,21 @@ impl DirectRegistry {
                 "plugin {plugin_id} is not loaded"
             )));
         };
-        let active = plugin.inner.active_handles.load(Ordering::Acquire);
-        if active != 0 {
-            return Err(DirectError::Busy(format!(
-                "plugin {plugin_id} generation {} has {active} active handle(s)",
-                plugin.inner.generation
-            )));
+        {
+            let _lifecycle = plugin
+                .inner
+                .lifecycle_lock
+                .lock()
+                .map_err(|_| DirectError::LockPoisoned)?;
+            let active = plugin.inner.active_handles.load(Ordering::Acquire);
+            if active != 0 {
+                return Err(DirectError::Busy(format!(
+                    "plugin {plugin_id} generation {} has {active} active handle(s)",
+                    plugin.inner.generation
+                )));
+            }
+            plugin.inner.retired.store(true, Ordering::Release);
         }
-        plugin.inner.retired.store(true, Ordering::Release);
         guard.plugins.remove(plugin_id);
         self.metrics.loaded_plugins.fetch_sub(1, Ordering::AcqRel);
         drop(guard);

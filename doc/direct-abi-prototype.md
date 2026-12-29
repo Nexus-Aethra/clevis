@@ -1,6 +1,7 @@
 # Clevis Direct ABI Minimal Prototype (design 07)
 
-Branch: `feat/direct-abi-prototype` (isolated worktree off clevis `main@1b65220`).
+Branch: `feat/direct-abi-prototype` (prototype originally developed off
+`main@1b65220`, merged onto current `main` via PR #28).
 This is a standalone minimal prototype of the direct same-process C ABI from
 `shallow-infra/docs/design/07_CLEVIS_DIRECT_ABI_AND_MEMORY_SERVICE.md`. It does
 not modify or replace the existing routed ABI v6 / HostApi v11 path and does
@@ -49,9 +50,10 @@ Validation rules:
 - each direct provide/import must pair with a regular `provide`/`import` with
   the same path and api version; import `required` must equal regular import
   non-optional;
-- duplicate direct paths rejected; direct declarations are folded into
-  `Manifest::interface_hash()` (existing manifests without direct declarations
-  keep the same hash).
+- duplicate direct paths rejected; direct declarations cannot be combined with
+  `initial`/`close` lifecycle interfaces in v0;
+- direct declarations are folded into `Manifest::interface_hash()` (existing
+  manifests without direct declarations keep the same hash).
 
 ### 3. Loader/registry (`crates/runtime/clevis-core/src/direct/{mod,types,registry,validation}.rs`)
 
@@ -59,9 +61,18 @@ Validation rules:
 
 - Load-time one-shot validation: artifact SHA-256 (expected hash and non-zero
   embedded descriptor hash), manifest/descriptor identity, interface hash,
-  direct ABI version, struct sizes, service paths/api versions exactly matching
-  manifest, vtable header/ABI/size, optional strict signature verification via
-  `clevis-trust::verify_library`, descriptor symbol from manifest.
+  direct ABI version (both manifest provide/import declarations and descriptor
+  must equal host ABI 1), struct sizes, service paths/api versions exactly
+  matching manifest, vtable header/ABI/size, strict signature verification via
+  `clevis-trust::verify_library` by default (`DirectLoadOptions::default()`
+  uses `TrustMode::Strict`; unsigned fixtures explicitly opt into
+  `Permissive`), descriptor symbol from manifest.
+- Path policy: ordinary direct plugins require a `mount` grant, direct
+  provide/import paths must stay under that mount and cannot touch
+  `/system/**`, `/common/**` or reserved lifecycle paths; system direct plugins
+  require a `/system` or `/common` mount and system services. Direct calls
+  bypass routed HostApi per-call grants, so only trusted-native local plugins
+  are accepted.
 - Execution-domain policy: only `DirectExecution::NativeLocal` (same process,
   native backend, v-kernel, trusted-native). `Process`, `Wasm`, `Worker`,
   `PluginBridge`, `RemoteGroup(_)` are rejected with `DirectError::PolicyDenied`.
@@ -75,11 +86,15 @@ Validation rules:
   pointers. No `HostApi.invoke`, bincode, per-call routing, or per-call
   authorization is used. HostServices callbacks (`log`/`metric`/`report_error`)
   and `plugin_generation` are injected directly.
-- Lifecycle: service/import handles increment refcounts; `unload` returns
-  `DirectError::Busy` while any handle (including dependent plugin imports)
-  exists; after drain the library is closed; old handles cannot be looked up;
-  reload creates a new monotonically increasing generation and old-generation
-  plugin checks return `STALE_GENERATION`.
+- Lifecycle: service/import handles increment refcounts under a per-plugin
+  lifecycle lock; `unload` returns `DirectError::Busy` while any handle
+  (including dependent plugin imports) exists; after drain the library is
+  closed; retired generations reject new `service()` / `import()` handle
+  acquisition; old handles cannot be looked up; reload creates a new
+  monotonically increasing generation and old-generation plugin checks return
+  `STALE_GENERATION`. `DirectRegistry` does not execute routed `initial`/`close`
+  hooks in this prototype (and manifests combining direct declarations with
+  lifecycle blocks are rejected in v0).
 
 ### 4. Two C++ cdylib fixtures (`crates/runtime/clevis-core/tests/fixtures`)
 
@@ -97,44 +112,33 @@ Integration test `crates/runtime/clevis-core/tests/direct_abi.rs` compiles the
 fixtures at test time with `g++ -std=c++17 -O2 -shared -fPIC -fvisibility=hidden`
 and passes the manifest-computed interface hash via `-DTEST_INTERFACE_HASH`.
 
-## Test log (2026-12-28, wpp-To-be-filled-by-O-E-M)
+## Test log (2026-12-29, wpp-To-be-filled-by-O-E-M)
 
-Toolchain used: `/home/wpp/.rustup/toolchains/1.101.0-x86_64-unknown-linux-gnu/bin`
-(prefix `PATH`; default stable shim unavailable), `g++ 15.2.0`.
+Toolchain used: `cargo +1.101.0` (stable shim had no cargo binary in this
+environment), `g++ 15.2.0` on Linux x86_64.
 
 Commands and results:
 
-- `cargo check -p clevis-abi -p clevis-manifest -p clevis-core` — pass.
-- `cargo test -p clevis-abi -p clevis-manifest` — abi 3 passed; manifest 25
-  passed (including 2 new direct parse/validation/hash tests).
-- `cargo test -p clevis-core --test direct_abi` — 2 passed:
-  - `direct_two_cpp_cdylibs_bypass_routed_path_and_follow_lifecycle`:
-    two C++ `.so` direct calls (add/divide/error code), HostServices callback
-    counts, legacy `inspect_library` still succeeds, zero HostApi/bincode/legacy
-    invoke counters, 8-thread atomic direct calls (16,000 calls), Busy drain
-    lifecycle, unload/reload generation 3 + stale generation check.
-  - `rejects_hash_abi_interface_dependency_trust_and_execution_mismatches`:
-    expected/embedded artifact hash, direct ABI, interface hash, missing
-    dependency, missing/wrong symbol, strict unsigned trust, all non-native
-    execution domains, process manifest policy rejection.
-- `cargo test -p clevis-core` — full package: unit 27 passed; direct_abi 2;
-  kernel_p3 6; kernel_p4 4 (existing tests took ~149s); kernel_p5 3;
-  remote_generation 2; all passed (old RPC/v-kernel/worker paths compatible).
-  After splitting the module into `direct/{mod,types,registry,validation}.rs`
-  (each file < 600 lines), `cargo check -p clevis-core` and the direct_abi
-  integration tests were re-run and passed.
-- `cargo check --workspace` — pass.
-- `cargo fmt --all -- --check` — pass after `cargo fmt --all`.
+- `cargo +1.101.0 check -p clevis-abi -p clevis-manifest -p clevis-core --all-targets --locked` — pass.
+- `cargo +1.101.0 test -p clevis-abi -p clevis-manifest --locked` — abi 3 passed; manifest 25 passed (direct parse/validation/hash cases included).
+- `cargo +1.101.0 test -p clevis-core --test direct_abi --locked` — 3 passed (two C++ direct fixtures, HostServices callbacks, direct calls bypassing routed counters, 8-thread calls, Busy drain/unload/reload generation checks, direct provide ABI/mount/protected-path policies, default strict trust, retired-generation handle rejection, and a 32-iteration service-acquire vs unload race test). The integration tests skip with a log message when `g++`/`$CXX` is unavailable and are ignored on non-Linux hosts.
+- `cargo +1.101.0 test -p clevis-core --lib --locked` — 30 passed.
+- `cargo +1.101.0 check --workspace --all-targets --exclude clevis-ui-renderer --exclude clevis-ui-gpui --locked` — pass.
+- `cargo +1.101.0 fmt --all -- --check` — pass.
 
 ## Limitations / open questions
 
 - The prototype is a standalone `DirectRegistry` API and is not yet wired into
   `Runtime::load_plugin`/`PluginSpec` manifest ingestion or host CLI config; a
   future change must call `validate_direct_policy` from the runtime load path.
-- Signature verification uses existing `clevis-trust::verify_library` when a
-  trust store is supplied or `TrustMode::Strict`; default `DirectLoadOptions`
-  is permissive for unsigned test fixtures. Production must default to strict
-  signed/trusted-native policy and ensure system-plugin signing flow.
+- `DirectRegistry` does not execute routed `initial`/`close` hooks; v0 rejects
+  manifests that combine direct declarations with lifecycle blocks. Direct
+  calls bypass routed HostApi permissions/grants and only accept trusted-native
+  same-process native plugins.
+- `DirectLoadOptions::default()` defaults to fail-closed `TrustMode::Strict`.
+  Tests explicitly pass `TrustMode::Permissive` for unsigned fixtures;
+  production requires signed/trusted-native artifacts and a trust store or
+  expected artifact hash.
 - Only `layer v-kernel` direct declarations are accepted in v0; other layers
   remain rejected by manifest validation and loader policy.
 - The vtable internal layout is a service contract (only header struct_size +
@@ -142,7 +146,9 @@ Commands and results:
   generator exists yet.
 - Optional direct imports are parsed/validated and skipped when missing, but
   only the required-dependency path is covered by the core integration test.
-- Focused on Linux x86_64 in this worktree; Windows dll loading/ABI tests and
-  cross-platform pointer-width layouts are untested.
+- Focused on Linux x86_64 in this worktree; Windows DLL loading/ABI tests and
+  cross-platform pointer-width layouts are untested. The C header provides an
+  MSVC `__declspec(dllexport)` path, while the C++ fixture integration tests
+  are Linux-only and auto-skip when no C++ compiler is available.
 - No memory service (`ClevisMemoryService`), engine/model/backend plugin
   reorg, or v-kernel host integration changes were made, per scope freeze.

@@ -945,4 +945,39 @@ direct import /demo/direct 1 abi 1 trust trusted-native required
 "#;
     let error = Manifest::parse(mismatch).expect_err("expected flag mismatch");
     assert!(error.to_string().contains("required flag must match"));
+
+    let duplicate_provide = r#"
+plugin demo-direct 0.1.0
+description Direct ABI plugin
+layer v-kernel
+backend native
+provide /demo/direct 1 {
+  description Direct service
+  rpc call(bytes) -> bytes
+}
+direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1
+direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1
+"#;
+    let error = Manifest::parse(duplicate_provide).expect_err("duplicate direct provide");
+    assert!(error.to_string().contains("duplicate direct provide"));
+
+    let direct_lifecycle = r#"
+plugin demo-direct 0.1.0
+description Direct lifecycle conflict
+layer v-kernel
+backend native
+provide /demo/direct 1 {
+  description Direct service
+  rpc call(bytes) -> bytes
+}
+direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1
+initial {
+  description Init
+  rpc initial(bytes) -> bytes
+}
+"#;
+    let error = Manifest::parse(direct_lifecycle).expect_err("direct + lifecycle");
+    assert!(error
+        .to_string()
+        .contains("cannot be combined with initial/close"));
 }

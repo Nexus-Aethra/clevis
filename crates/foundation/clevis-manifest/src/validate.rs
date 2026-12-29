@@ -76,9 +76,16 @@ impl Manifest {
                 });
             }
         }
+        let mut direct_provides = HashSet::new();
         let mut direct_imports = HashSet::new();
         for spec in &self.direct_provides {
             validate_path(&spec.path, line)?;
+            if !direct_provides.insert(spec.path.clone()) {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: format!("duplicate direct provide: {}", spec.path),
+                });
+            }
             if spec.trust != DIRECT_TRUST_TRUSTED_NATIVE {
                 return Err(ManifestError::Invalid {
                     line,
@@ -246,6 +253,14 @@ impl Manifest {
             validate_path(&service.path, line)?;
             let is_initial = service.path == initial_path;
             let is_close = service.path == close_path;
+            if (is_initial || is_close)
+                && (!self.direct_provides.is_empty() || !self.direct_imports.is_empty())
+            {
+                return Err(ManifestError::Invalid {
+                    line,
+                    message: "direct declarations cannot be combined with initial/close lifecycle interfaces in v0".into(),
+                });
+            }
             let is_lifecycle_candidate = is_path_within("/initial", &service.path)
                 || is_path_within("/common/initial", &service.path);
             let is_close_candidate = is_path_within("/close", &service.path)

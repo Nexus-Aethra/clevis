@@ -3,15 +3,26 @@ use clevis_abi::{
     ClevisDirectDescriptor, ClevisDirectService, DirectDescriptorFn, DIRECT_ABI_VERSION,
     DIRECT_HOST_SERVICES_ABI_VERSION, DIRECT_STATUS_INVALID_ARGUMENT, DIRECT_STATUS_OK,
 };
-use clevis_manifest::{DirectProvideSpec, Manifest, DIRECT_TRUST_TRUSTED_NATIVE};
+use clevis_manifest::{
+    is_path_within, normalize_path, DirectProvideSpec, Manifest, DIRECT_TRUST_TRUSTED_NATIVE,
+};
 use clevis_trust::hex_encode;
 use libloading::Library;
 
 /// Shared policy check usable by a future Runtime hook: only native same
 /// process plugins with trusted-native direct declarations may use direct ABI.
+/// This entry point applies ordinary-plugin (non-system) path boundaries.
 pub fn validate_direct_policy(
     manifest: &Manifest,
     execution: &DirectExecution,
+) -> Result<(), DirectError> {
+    validate_direct_policy_with_options(manifest, execution, false)
+}
+
+pub(crate) fn validate_direct_policy_with_options(
+    manifest: &Manifest,
+    execution: &DirectExecution,
+    is_system: bool,
 ) -> Result<(), DirectError> {
     execution.validate()?;
     if manifest.plugin.backend != "native" {
@@ -32,12 +43,107 @@ pub fn validate_direct_policy(
                 spec.path, spec.trust
             )));
         }
+        if spec.direct_abi_version != DIRECT_ABI_VERSION {
+            return Err(DirectError::AbiMismatch(format!(
+                "provide {} requests direct ABI {}, host supports {}",
+                spec.path, spec.direct_abi_version, DIRECT_ABI_VERSION
+            )));
+        }
     }
     for spec in &manifest.direct_imports {
         if spec.trust != DIRECT_TRUST_TRUSTED_NATIVE {
             return Err(DirectError::PolicyDenied(format!(
                 "direct import {} trust {} is not trusted-native",
                 spec.path, spec.trust
+            )));
+        }
+        if spec.direct_abi_version != DIRECT_ABI_VERSION {
+            return Err(DirectError::AbiMismatch(format!(
+                "import {} requests direct ABI {}, host supports {}",
+                spec.path, spec.direct_abi_version, DIRECT_ABI_VERSION
+            )));
+        }
+    }
+    validate_direct_paths(manifest, is_system)
+}
+
+fn validate_direct_paths(manifest: &Manifest, is_system: bool) -> Result<(), DirectError> {
+    let mount = manifest
+        .plugin
+        .mount
+        .as_deref()
+        .map(|mount| {
+            let normalized = normalize_path(mount)
+                .ok_or_else(|| DirectError::PolicyDenied(format!("invalid mount path: {mount}")))?;
+            if clevis_rpc::is_lifecycle_namespace(&normalized) {
+                return Err(DirectError::PolicyDenied(format!(
+                    "direct plugin cannot mount reserved lifecycle path {normalized}"
+                )));
+            }
+            let trusted_mount = normalized == "/system"
+                || normalized.starts_with("/system/")
+                || normalized == "/common"
+                || normalized.starts_with("/common/");
+            if is_system && !trusted_mount {
+                return Err(DirectError::PolicyDenied(format!(
+                    "system direct plugin requires a /system or /common mount, got {normalized}"
+                )));
+            }
+            if !is_system && clevis_rpc::is_protected_shared_path(&normalized) {
+                return Err(DirectError::PolicyDenied(format!(
+                    "ordinary direct plugin cannot mount protected shared path {normalized}"
+                )));
+            }
+            Ok(normalized)
+        })
+        .transpose()?;
+    if mount.is_none() && !is_system && !manifest.direct_provides.is_empty() {
+        return Err(DirectError::PolicyDenied(
+            "ordinary direct plugin requires a mount grant for its direct services".into(),
+        ));
+    }
+    for spec in &manifest.direct_provides {
+        let path = normalize_path(&spec.path).ok_or_else(|| {
+            DirectError::PolicyDenied(format!("invalid direct path: {}", spec.path))
+        })?;
+        if clevis_rpc::is_lifecycle_namespace(&path) {
+            return Err(DirectError::PolicyDenied(format!(
+                "direct provide cannot use reserved lifecycle path {path}"
+            )));
+        }
+        if is_system {
+            if !(clevis_rpc::is_system_path(&path) || clevis_rpc::is_common_path(&path)) {
+                return Err(DirectError::PolicyDenied(format!(
+                    "system direct plugin service outside /system or /common: {path}"
+                )));
+            }
+        } else {
+            if clevis_rpc::is_protected_shared_path(&path) {
+                return Err(DirectError::PolicyDenied(format!(
+                    "ordinary direct plugin cannot provide protected shared service {path}"
+                )));
+            }
+            if let Some(mount) = &mount {
+                if !is_path_within(mount, &path) {
+                    return Err(DirectError::PolicyDenied(format!(
+                        "direct provide {path} is outside mount grant {mount}"
+                    )));
+                }
+            }
+        }
+    }
+    for spec in &manifest.direct_imports {
+        let path = normalize_path(&spec.path).ok_or_else(|| {
+            DirectError::PolicyDenied(format!("invalid direct path: {}", spec.path))
+        })?;
+        if clevis_rpc::is_lifecycle_namespace(&path) {
+            return Err(DirectError::PolicyDenied(format!(
+                "direct import cannot use reserved lifecycle path {path}"
+            )));
+        }
+        if !is_system && clevis_rpc::is_protected_shared_path(&path) {
+            return Err(DirectError::PolicyDenied(format!(
+                "ordinary direct plugin cannot import protected shared service {path}"
             )));
         }
     }

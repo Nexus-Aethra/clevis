@@ -598,6 +598,7 @@ clevis-host serve --config .clevis/clevis.conf
 | [doc/clevis-design.md](doc/clevis-design.md) | Overall design document |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` shared namespace, registry v2/migration, storage path mapping and `initial`/`close` lifecycle handoff contract |
 | [doc/cicd.md](doc/cicd.md) | `/common/cicd` configuration, profiles, artifact kinds and installer layouts |
+| [doc/direct-abi-prototype.md](doc/direct-abi-prototype.md) | Experimental direct same-process C ABI v1 prototype: manifest declarations, `DirectRegistry` validation/lifecycle and Linux C++ fixture results |
 | [doc/plugins-repo.md](doc/plugins-repo.md) | `/common/plugins-repo` portable plugin/bundle export/import format, policies and transaction rules |
 | [doc/clevis-gateway.md](doc/clevis-gateway.md) | `/common/clevis-gateway` contract, permission model, JSON↔bincode/schema, audit and limits |
 | [doc/desktop-packaging.md](doc/desktop-packaging.md) | Registry-driven launch, DEB/RPM/Windows/portable packaging, autostart registration/startup cycle, Launch Guides UI and localization |
