@@ -235,9 +235,24 @@ fn ensure_default_vkernel(kernel: &Arc<Kernel>, plugins: &[String]) -> Result<VK
         .vkernel_info(&id)
         .map_err(|error| format!("read v-kernel {id}: {error}"))?;
     if info.enabled && !info.running {
-        kernel
-            .start_vkernel(&id)
-            .map_err(|error| format!("start v-kernel {id}: {error}"))?;
+        if let Err(first_error) = kernel.start_vkernel(&id) {
+            // Upgrades in place change plugin DLL hashes while the persisted
+            // default instance still pins the previous release's hashes.
+            // Re-pin against the current catalog and retry once.
+            if matches!(
+                first_error.kernel_code(),
+                Some("PIN_MISMATCH") | Some("ARTIFACT_MISSING")
+            ) {
+                kernel.rebind_catalog_pins(&id).map_err(|error| {
+                    format!("rebind default v-kernel pins ({first_error}): {error}")
+                })?;
+                kernel.start_vkernel(&id).map_err(|error| {
+                    format!("start v-kernel {id} after refreshing pins ({first_error}): {error}")
+                })?;
+            } else {
+                return Err(format!("start v-kernel {id}: {first_error}"));
+            }
+        }
     }
     Ok(id)
 }

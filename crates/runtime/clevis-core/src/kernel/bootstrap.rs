@@ -9,6 +9,8 @@
 //! stopped, the updated record is preflight-loaded before it is persisted so a
 //! bad artifact cannot leave behind an unloadable selection.
 
+use std::collections::BTreeMap;
+
 use clevis_bridge_protocol::BRIDGE_PLUGIN_ID;
 use clevis_kernel_api::VKernelId;
 use clevis_manifest::{normalize_path, Layer, Manifest};
@@ -188,6 +190,72 @@ impl Kernel {
             updated,
             "vkernel.plugin_install",
             plugin_id,
+        )?;
+        self.vkernel_info(vk_id)
+    }
+
+    /// Rebind all installed plugins of a stopped v-kernel to their current
+    /// install/catalog pins in a single record update. Unlike calling
+    /// `install_plugin` in a loop, every pin is refreshed together before the
+    /// preflight `validate_record_loadable` checks all of them, so upgrades
+    /// that change several plugin binaries at once do not fail halfway.
+    pub fn rebind_catalog_pins(&self, vk_id: &VKernelId) -> Result<VKernelInfo, CoreError> {
+        let _lifecycle = self.lifecycle_lock.lock().map_err(lock_error)?;
+        let record = self.core.vk_record(vk_id).ok_or_else(|| {
+            CoreError::kernel(
+                "VKERNEL_NOT_FOUND",
+                format!("v-kernel {vk_id} does not exist"),
+            )
+        })?;
+        if self.runtime_for(vk_id).is_some() {
+            return Err(CoreError::kernel(
+                "VKERNEL_RUNNING",
+                format!("v-kernel {vk_id} is running; stop it before rebinding pins"),
+            ));
+        }
+        let meta = self.core.meta.lock().map_err(lock_error)?.clone();
+        let available = self.core.available_kernel_service_versions();
+        let mut plugins = Vec::new();
+        let mut pins = BTreeMap::new();
+        let mut repo_revision = record.repo_revision;
+        for plugin_id in &record.plugins {
+            let Ok((entry, rev)) = self.resolve_install_entry(plugin_id) else {
+                continue;
+            };
+            if entry.layer != Layer::VKernel {
+                continue;
+            }
+            validate_requirements(
+                &entry,
+                &record.kernel_services,
+                &meta.kernel_services,
+                &available,
+            )?;
+            if rev.is_some() {
+                repo_revision = rev;
+            }
+            plugins.push(plugin_id.clone());
+            pins.insert(plugin_id.clone(), entry.pin()?);
+        }
+        let updated = VKernelRecord {
+            format_version: VKERNEL_RECORD_FORMAT_VERSION,
+            id: record.id.clone(),
+            display_name: record.display_name.clone(),
+            enabled: record.enabled,
+            kernel_base_revision: record.kernel_base_revision,
+            kernel_services: record.kernel_services.clone(),
+            plugins: normalize_plugins(&plugins)?,
+            pins,
+            store_binding: record.store_binding.clone(),
+            repo_revision,
+            rollback: None,
+        };
+        self.apply_instance_record_change(
+            vk_id,
+            record,
+            updated,
+            "vkernel.pin_rebind",
+            vk_id.as_str(),
         )?;
         self.vkernel_info(vk_id)
     }
