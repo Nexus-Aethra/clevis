@@ -2317,7 +2317,7 @@ impl ClevisUi {
             .into_any_element()
     }
 
-    fn render_titlebar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         // Blend into the window canvas: no contrasting background strip and no
         // button color blocks, keeping only a subtle hover highlight.
@@ -2332,6 +2332,25 @@ impl ClevisUi {
                 .items_center()
                 .justify_center()
         };
+        let mut drag_area = div().flex_1().h_full().flex().items_center().px(px(8.));
+        #[cfg(target_os = "windows")]
+        {
+            // Windows GPUI relies on HTCAPTION from WM_NCHITTEST (start_window_move
+            // is a no-op on Windows). No on_mouse_down here so WM_NCLBUTTONDOWN
+            // reaches DefWindowProcW and starts native drag / double-click toggle.
+            drag_area = drag_area.window_control_area(gpui::WindowControlArea::Drag);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            drag_area = drag_area.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _event, window, cx| {
+                    window.start_window_move();
+                    cx.stop_propagation();
+                }),
+            );
+        }
+
         let mut titlebar = div()
             .id("clevis-window-titlebar")
             .w_full()
@@ -2341,21 +2360,7 @@ impl ClevisUi {
             .gap(px(0.))
             .px(px(0.))
             .bg(theme.base_bg())
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .px(px(8.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_this, _event, window, cx| {
-                            window.start_window_move();
-                            cx.stop_propagation();
-                        }),
-                    ),
-            );
+            .child(drag_area);
         if self.multi_window {
             titlebar = titlebar.child(
                 div()
@@ -2367,46 +2372,80 @@ impl ClevisUi {
                     .child(SharedString::from(self.window_title.clone())),
             );
         }
+
+        let maximized = window.is_maximized();
         let max_icon = div()
+            .relative()
             .w(px(10.))
             .h(px(10.))
-            .border_1()
-            .border_color(theme.text_primary());
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .left(if maximized { px(2.) } else { px(0.) })
+                    .w(px(if maximized { 8. } else { 10. }))
+                    .h(px(if maximized { 8. } else { 10. }))
+                    .border_1()
+                    .border_color(theme.text_primary()),
+            )
+            .when(maximized, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(0.))
+                        .w(px(8.))
+                        .h(px(8.))
+                        .bg(theme.base_bg())
+                        .border_1()
+                        .border_color(theme.text_primary()),
+                )
+            });
+
+        let min_btn = button_style()
+            .id("clevis-window-minimize")
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover()))
+            .child(div().w(px(10.)).h(px(1.)).bg(theme.text_primary()))
+            .on_click(cx.listener(|_this, _event, window, _cx| {
+                window.minimize_window();
+            }));
+
+        let mut max_btn = button_style()
+            .id("clevis-window-maximize")
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover()))
+            .child(max_icon);
+        #[cfg(target_os = "windows")]
+        {
+            // HTMAXBUTTON on Windows toggles SW_MAXIMIZE / SW_NORMAL natively
+            // (zoom_window only maximizes). Avoid on_click swallowing the click.
+            max_btn = max_btn.window_control_area(gpui::WindowControlArea::Max);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            max_btn = max_btn.on_click(cx.listener(|_this, _event, window, _cx| {
+                window.zoom_window();
+            }));
+        }
+
+        let close_btn = button_style()
+            .id("clevis-window-close")
+            .cursor_pointer()
+            .hover(|style| style.bg(gpui::rgb(0xe81123)))
+            .child("×")
+            .on_click(cx.listener(|this, _event, window, cx| {
+                if this.multi_window {
+                    window.remove_window();
+                } else {
+                    cx.quit();
+                }
+            }));
+
         titlebar
-            .child(
-                button_style()
-                    .id("clevis-window-minimize")
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover()))
-                    .child(div().w(px(10.)).h(px(1.)).bg(theme.text_primary()))
-                    .on_click(cx.listener(|_this, _event, window, _cx| {
-                        window.minimize_window();
-                    })),
-            )
-            .child(
-                button_style()
-                    .id("clevis-window-maximize")
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface_hover()))
-                    .child(max_icon)
-                    .on_click(cx.listener(|_this, _event, window, _cx| {
-                        window.zoom_window();
-                    })),
-            )
-            .child(
-                button_style()
-                    .id("clevis-window-close")
-                    .cursor_pointer()
-                    .hover(|style| style.bg(gpui::rgb(0xe81123)))
-                    .child("×")
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        if this.multi_window {
-                            window.remove_window();
-                        } else {
-                            cx.quit();
-                        }
-                    })),
-            )
+            .child(min_btn)
+            .child(max_btn)
+            .child(close_btn)
             .into_any_element()
     }
 }
