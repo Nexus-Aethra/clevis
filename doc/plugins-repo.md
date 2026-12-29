@@ -44,4 +44,4 @@
 
 `set_enabled` 除了把 `desired_enabled` 写入仓库元数据，还会原子写入 `<repo_root>/.clevis-repo/enabled.json`（格式 `{"format_version":1,"entries":{"<plugin_id>":true|false}}`）。`trust_class=system` 的插件会被 `FORBIDDEN` 拒绝，不能从仓库禁用；保留身份另由导入/discovery 校验拒绝。
 
-legacy `clevis-host serve` 下次启动时会读取该文件并覆盖普通插件的 `enabled` 状态（system/reserved 身份不覆盖；缺失、损坏或未知 `format_version` 的文件记录日志后忽略）；控制面 `plugin.enable`、`plugin.disable`、`plugin.unload` 及历史恢复触发的启停也会同步写入同一文件（先写启用意图，操作失败时回滚到操作前状态并记录错误审计）。`CLEVIS_HOST_PLUGIN_DIR` 仅由 legacy `clevis-host serve` 导出给仓库插件定位 `<plugin_dir>`；`serve --headless` 不使用该变量。
+legacy `clevis-host serve` 下次启动时会读取该文件并覆盖普通插件的 `enabled` 状态（system/reserved 身份不覆盖；缺失、损坏或未知 `format_version` 的文件记录日志后忽略）；控制面 `plugin.enable`、`plugin.disable`、`plugin.unload` 及历史恢复触发的启停也会同步写入同一文件（先写启用意图，后续操作失败时把启用意图回滚到操作前值并记录错误审计）。`CLEVIS_HOST_PLUGIN_DIR` 仅由 legacy `clevis-host serve` 导出给仓库插件定位 `<plugin_dir>`；`serve --headless` 不使用该变量。
