@@ -456,31 +456,23 @@ Semantics:
 | --- | --- |
 | `clevis rpc generate <plugin-dir|bundle-dir>` | Generate Rust types and clients from `.clevis` (all plugins for a bundle) |
 | `clevis rpc check <plugin-dir|bundle-dir>` | Verify generated bindings are up to date (all plugins for a bundle) |
-| `clevis grant <id> <path> --socket PATH` | Grant a node/subtree (segment boundary) online and persist to SQL |
-| `clevis revoke <id> <path> --socket PATH` | Revoke a direct grant and report remaining effective access |
-| `clevis scope list|get|set|remove` | Manage aggregate-node scope policies and inherited default grants |
-| `clevis plugin admit <id> --mount /system/<path>` | Verify signature/hash, promote to `trust_class=system`, relabel routes and audit |
 | `clevis plugin load <package-dir>` / `plugin catalog` | Publish plugin package into kernel-global catalog / list selectable plugins |
 | `clevis vkernel install\|uninstall <id> <plugin>` | Pin/unpin kernel catalog plugins into a v-kernel instance |
 | `clevis vkernel list\|status\|start\|stop <id>` | List/control v-kernel instances |
-| `clevis plugin status --socket PATH` | Kernel-native alias of `snapshot.current` (lists catalog plugins) |
-| `clevis snapshot [list|show|diff|replay|restore]` | Query, diff, dry-run replay or restore control snapshots |
-| `clevis audit [--limit N] [--plugin-id ID] [--action NAME]` | Query SQL audit events |
-| `clevis vkernel config get\|set <id> <plugin-id>` | Read/write plugin config for a v-kernel instance |
+| `clevis plugin status --socket PATH` | Kernel catalog snapshot (`backend: kernel`); per-plugin `enabled` means installed in current v-kernel and `state` is instance-derived (`running`/`installed`/`available`) |
+| `clevis audit [--limit N] [--plugin-id ID] [--action NAME]` | Query Kernel audit log (filtered by object/plugin and operation) |
+| `clevis vkernel grant\|revoke <id> <plugin-id> <service>` | Grant/revoke service path access for a plugin inside one v-kernel |
+| `clevis vkernel config get\|set <id> <plugin-id>` | Read/write persisted plugin config KV for a v-kernel instance (applied on next instance start) |
 | `clevis build <source> [--backend cargo|npm|git|local]` | Build immutable signed-ready artifact package with provenance |
-| `clevis install|update <package-dir>` | Install/update immutable plugin package and hot reload |
 | `clevis trust keygen|sign|verify` | Ed25519 key generation, detached library signing, trust inspection |
 | `clevis idl export`, `clevis sdk list|generate|check|pack` | Stable IR JSON and multi-language SDK generation |
-| `clevis migrate status` | Show SQL schema version and plugin state schemas |
 | `clevis backend list|info|capabilities` | Inspect build backends and plugin backend/capability-token matrix |
 | `clevis call <service> <method>` | Direct routed RPC call via authenticated host control |
 | `clevis-desktop [--compact]` | Bootstraps Kernel host + `default` v-kernel and opens GPUI desktop/micro window |
 | `clevis-packager --workspace DIR --config FILE --profile core --artifacts ...` | Independent release installer builder (DEB/RPM/NSIS) |
 | `clevis-host serve [--config-root DIR] [--plugin-dir DIR] ...` | Single cross-platform Kernel host; auto-creates/starts default v-kernel |
-| `clevis tui attach --socket PATH` | Open the actionable console |
 
 | Windows preview | See [doc/windows-support.md](doc/windows-support.md) for Phase 0 Windows compatibility scope, verification and remaining gaps |
-| `clevis-host bench` | Run synchronous/parallel/async/stream/event/shared-region checks |
 
 ### 08.2 TUI Preview
 
@@ -558,7 +550,7 @@ clevis-host serve --plugin-dir .clevis/plugins --default-plugins ui-bridge,ui-re
 | Plugin repo & CI/CD | `clevis plugin load`/`catalog` and `clevis vkernel install` manage the kernel-global repository; `/common/plugins-repo` exports/imports portable single/bundle ZIPs with SHA-256/transaction checks; `/common/cicd` plans/builds selected `plugin_bundle` and `installer` targets (portable, DEB, RPM, Windows NSIS) |
 | Shared registry | `./scripts/verify-registry.sh` passes: owner isolation, privileged overrides, localized metadata, automatic v1→v2 migration, launch conflict/resolution and restart persistence |
 | Controlled gateway | `./scripts/verify-gateway.sh` ran and passed this round: `/common/clevis-gateway` trust classification, grant/import and system-boundary denials, `discover/describe` (including `input_schema`), typed/optional/bytes calls, real caller and mount propagation, error paths, large-payload audit redaction and scope-inherited grants all behave as documented |
-| Desktop packaging | `scripts/verify-p4.sh` / `verify-p5.sh` / `verify-vkernel.sh` cover Kernel repository, v-kernel lifecycle and GPUI; `clevis-packager` builds installers from staged repo. Legacy package/autostart scripts describe old HostSystem flows. |
+| Desktop packaging | `scripts/verify-vkernel.sh` covers the Kernel host end-to-end; `scripts/verify-p4.sh` / `verify-p5.sh` cover Kernel repository and GPUI; `clevis-packager` builds installers from staged repo. Other legacy `verify-*.sh` / `demo*.sh` scripts still exercise removed HostSystem flows and are marked legacy at the top of each script (not run by CI/release). |
 | GPUI desktop entry | `clevis-desktop` opens the default v-kernel window (1640×920) and `--compact`/`window_mode=compact` switches an already-running Kernel to 900×640; verified under Xvfb with release host + `ui-renderer` |
 | Startup autostart compatibility | Registry v2 schema/entries stay unchanged; autostart records are versioned JSON files under `autostart_dir` (`--autostart-dir` > config `autostart_dir` > `CLEVIS_AUTOSTART_DIR` > `<data_dir>/autostart`), corrupt/unknown records are skipped with logs/audit rather than corrupting registry state |
 | Config & env vars | literal / `$VAR` / `${VAR}` all resolve; missing env var fails startup |

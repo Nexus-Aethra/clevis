@@ -1,6 +1,6 @@
 # 挂载路径、命名空间、权限与声明式 Apply
 
-> 基线：2026-12-29 `main`。源码：`crates/foundation/clevis-manifest/src/{path.rs,manifest.rs,bundle.rs}`、`crates/foundation/clevis-rpc/src/lib.rs`、`crates/runtime/clevis-core/src/runtime/{routing.rs,permissions.rs,invoke.rs}`、`crates/app/clevis-host/src/{system/discovery.rs,system/startup.rs,apply/*.rs,config.rs,control/*.rs}`。
+相关源码：`crates/app/clevis-host/src/commands/serve.rs`（Kernel 宿主与控制 socket）、`crates/runtime/clevis-core/src/kernel/control.rs`（`kernel.*`/`vkernel.*` 控制方法）与 `crates/runtime/clevis-core/src/vkernel/lifecycle.rs`（实例生命周期）。
 
 ## 目录
 1. 路径规范化与段边界

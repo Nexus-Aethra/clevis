@@ -176,7 +176,7 @@ Request fields (`BuildInput`):
   "workspace": ".",
   "config": "cicd.json",
   "profile": "core",
-  "artifacts": ["clevis-core", "clevis-linux"],
+  "artifacts": ["clevis-linux", "clevis-linux-rpm"],
   "kinds": ["installer"],
   "out_dir": "dist",
   "overwrite": false,
@@ -190,7 +190,7 @@ Request fields (`BuildInput`):
   `plugin_bundle`) are filters applied in order and intersected; each filter
   must be a non-empty array without duplicates. A profile can therefore build
   any number of artifacts at once: omit filters for the whole profile, pass
-  multiple names such as `["clevis-core", "clevis-linux", "clevis-linux-rpm"]`,
+  multiple names such as `["clevis-linux", "clevis-linux-rpm"]`,
   or pass `kinds: ["plugin_bundle"]` / `["installer"]` to build just those
   artifact classes. Inline `artifacts` is also an array, so multiple inline
   specs (for example several bundles plus an installer) are planned and built

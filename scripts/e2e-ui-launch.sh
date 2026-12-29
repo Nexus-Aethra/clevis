@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# LEGACY: exercises removed HostSystem control flows; not yet migrated to Kernel-only serve (not run by CI/release).
 # Real GPUI acceptance for the Launch Guides settings category:
 # category discovery, empty state, launch entry metadata, UI package generation
 # through host control, error feedback on a disabled entry, and autostart toggle.

@@ -67,9 +67,20 @@ fn run() -> Result<(), String> {
         // The Kernel is already running (possibly from CLI): restart only the
         // default v-kernel so its GPUI renderer plugin reopens the window.
         let token = read_token(&socket)?;
-        let _ = send_control(&socket, &token, Some("default"), "vkernel.stop", "{}");
-        std::thread::sleep(Duration::from_millis(120));
-        let mode_update = update_ui_window_mode(&socket, &token, args.compact);
+        let exists = send_control(
+            &socket,
+            &token,
+            None,
+            "vkernel.status",
+            "{\"id\":\"default\"}",
+        )
+        .is_ok();
+        if exists {
+            send_control(&socket, &token, Some("default"), "vkernel.stop", "{}")
+                .map_err(|error| format!("stop default v-kernel: {error}"))?;
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        update_ui_window_mode(&socket, &token, args.compact)?;
         if send_control(&socket, &token, Some("default"), "vkernel.start", "{}").is_err() {
             let create_payload = serde_json::json!({
                 "id": "default",
@@ -86,8 +97,6 @@ fn run() -> Result<(), String> {
             update_ui_window_mode(&socket, &token, args.compact)?;
             send_control(&socket, &token, Some("default"), "vkernel.start", "{}")
                 .map_err(|error| format!("start default v-kernel: {error}"))?;
-        } else {
-            mode_update?;
         }
         return Ok(());
     }
@@ -338,6 +347,12 @@ fn send_control_payload(
 ) -> Result<Vec<u8>, String> {
     let mut stream = ControlStream::connect(socket)
         .map_err(|error| format!("connect {}: {error}", socket.display()))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(45)))
+        .map_err(|error| format!("set read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(15)))
+        .map_err(|error| format!("set write timeout: {error}"))?;
     let envelope = ControlEnvelopeV2 {
         protocol: CONTROL_PROTOCOL_VERSION_V2,
         token: token.to_string(),

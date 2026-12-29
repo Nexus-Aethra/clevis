@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# LEGACY: exercises removed HostSystem control flows; not yet migrated to Kernel-only serve (not run by CI/release).
 # Real GPUI acceptance for text_input rendering, keyboard/IME input, Enter submit,
 # blur change_action and /ui/render/r-gpui type_text.
 #

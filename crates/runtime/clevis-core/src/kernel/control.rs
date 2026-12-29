@@ -638,7 +638,10 @@ pub fn handle_control(
                     .ok()
                     .and_then(|value| value.as_str().map(str::to_string))
                     .unwrap_or_else(|| "ordinary".to_string());
-                let enabled = enabled_plugins.contains(&entry.plugin_id);
+                // plugin-bridge is kernel-bootstrapped into every instance and
+                // is not part of the persisted user plugin list.
+                let enabled = enabled_plugins.contains(&entry.plugin_id)
+                    || entry.plugin_id == "plugin-bridge";
                 plugins.push(json!({
                     "plugin_id": entry.plugin_id,
                     "version": entry.manifest.plugin.version,
@@ -678,10 +681,31 @@ pub fn handle_control(
                 .and_then(|limit| limit.as_u64())
                 .unwrap_or(40)
                 .min(500) as usize;
+            let plugin_filter = value
+                .get("plugin_id")
+                .and_then(|item| item.as_str())
+                .filter(|item| !item.is_empty())
+                .map(str::to_string);
+            let action_filter = value
+                .get("action")
+                .and_then(|item| item.as_str())
+                .filter(|item| !item.is_empty())
+                .map(str::to_string);
             let mut entries = kernel.audit_entries()?;
             entries.reverse();
             let events: Vec<_> = entries
                 .into_iter()
+                .filter(|entry| {
+                    let plugin_ok = plugin_filter.as_deref().map(|needle| {
+                        entry.object == needle
+                            || entry.actor == needle
+                            || entry.object.ends_with(&format!("/{needle}"))
+                    }).unwrap_or(true);
+                    let action_ok = action_filter.as_deref().map(|needle| {
+                        entry.op == needle || entry.op.starts_with(&format!("{needle}."))
+                    }).unwrap_or(true);
+                    plugin_ok && action_ok
+                })
                 .take(limit)
                 .map(|entry| {
                     json!({
@@ -864,9 +888,11 @@ pub fn handle_control(
 
 #[cfg(test)]
 mod tests {
-    use super::migrate_data_dir_for_profile;
+    use super::{handle_control, migrate_data_dir_for_profile};
+    use clevis_kernel_api::VKernelId;
     use clevis_repo::profile::try_lock_data_dir;
     use clevis_repo::profile::{init_profile, open_profile};
+    use serde_json::json;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -887,6 +913,121 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    fn compat_harness() -> (PathBuf, std::sync::Arc<crate::Kernel>) {
+        let root = temp_root("kernel-compat");
+        let harness = crate::KernelHarness::init_profile(root.join("cfg"), root.join("data"))
+            .expect("init kernel harness");
+        (root, harness.kernel().clone())
+    }
+
+    #[test]
+    fn kernel_compat_snapshot_audit_config_and_unsupported_methods() {
+        let (root, kernel) = compat_harness();
+        let default_id = VKernelId::parse("default").unwrap();
+        let alpha_id = VKernelId::parse("alpha").unwrap();
+        for (id, name) in [(&default_id, "Default"), (&alpha_id, "Alpha")] {
+            handle_control(
+                &kernel,
+                None,
+                "cli",
+                "vkernel.create",
+                serde_json::to_string(&json!({"id": id.as_str(), "display_name": name}))
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        }
+
+        // With target_hint=None (V1 frames after switch) config targets current v-kernel.
+        handle_control(
+            &kernel,
+            None,
+            "cli",
+            "vkernel.switch",
+            b"{\"id\":\"alpha\"}",
+        )
+        .unwrap();
+        let set_out = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "config.set",
+            b"{\"plugin_id\":\"demo-plugin\",\"config\":\"{\\\"k\\\":1}\"}",
+        )
+        .unwrap();
+        let set_val: serde_json::Value = serde_json::from_slice(&set_out).unwrap();
+        assert_eq!(set_val["ok"], json!(true));
+
+        let get_alpha = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "config.get",
+            b"{\"plugin_id\":\"demo-plugin\"}",
+        )
+        .unwrap();
+        let get_alpha: serde_json::Value = serde_json::from_slice(&get_alpha).unwrap();
+        assert_eq!(get_alpha["found"], json!(true));
+        assert_eq!(get_alpha["config"], json!("{\"k\":1}"));
+
+        // Default instance does not see alpha's config.
+        handle_control(
+            &kernel,
+            None,
+            "cli",
+            "vkernel.switch",
+            b"{\"id\":\"default\"}",
+        )
+        .unwrap();
+        let get_default = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "config.get",
+            b"{\"plugin_id\":\"demo-plugin\"}",
+        )
+        .unwrap();
+        let get_default: serde_json::Value = serde_json::from_slice(&get_default).unwrap();
+        assert_eq!(get_default["found"], json!(false));
+
+        for method in ["snapshot.current", "status"] {
+            let snap = handle_control(&kernel, None, "cli", method, b"{}").unwrap();
+            let snap: serde_json::Value = serde_json::from_slice(&snap).unwrap();
+            assert_eq!(snap["backend"], json!("kernel"));
+            assert!(snap["plugins"].is_array());
+        }
+
+        let audit = handle_control(&kernel, None, "cli", "audit.list", b"{\"limit\":10}").unwrap();
+        let audit: serde_json::Value = serde_json::from_slice(&audit).unwrap();
+        assert!(audit["events"].is_array());
+        let filtered = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "audit.list",
+            b"{\"limit\":10,\"action\":\"no-such-action-xyz\"}",
+        )
+        .unwrap();
+        let filtered: serde_json::Value = serde_json::from_slice(&filtered).unwrap();
+        assert_eq!(filtered["events"].as_array().map(Vec::len), Some(0));
+
+        let launch = handle_control(&kernel, None, "cli", "launch.entries", b"{}").unwrap();
+        let launch: serde_json::Value = serde_json::from_slice(&launch).unwrap();
+        assert_eq!(launch["entries"].as_array().map(Vec::len), Some(0));
+
+        let err = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "plugin.disable",
+            b"{\"plugin_id\":\"x\"}",
+        )
+        .unwrap_err();
+        assert_eq!(err.kernel_code(), Some("NOT_SUPPORTED"));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

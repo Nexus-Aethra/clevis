@@ -1855,7 +1855,6 @@ fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
         .as_ref()
         .map(|manifest| manifest.description.clone())
         .unwrap_or_else(|| "No manifest description".into());
-    let plugin_id = plugin.plugin_id.clone();
     let state = plugin_state(plugin);
     let mut header_children = vec![
         text(
@@ -1897,36 +1896,10 @@ fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
     }
     let header = row("admin.detail.header", 2, header_children);
 
-    let action_buttons = if plugin.enabled {
-        vec![
-            button(
-                "admin.action.reload",
-                "Reload Instance",
-                "plugin.reload",
-                Some(json!({"plugin_id": plugin_id})),
-                UiTone::Info,
-                false,
-            ),
-            button(
-                "admin.action.uninstall",
-                "Remove from Instance",
-                "plugin.unload",
-                Some(json!({"plugin_id": plugin_id})),
-                UiTone::Danger,
-                false,
-            ),
-        ]
-    } else {
-        vec![button(
-            "admin.action.install",
-            "Install to Instance",
-            "plugin.enable",
-            Some(json!({"plugin_id": plugin_id})),
-            UiTone::Success,
-            false,
-        )]
-    };
-
+    // Instance lifecycle operations restart the target v-kernel and can stop
+    // this very UI plugin from inside its own worker. Keep detail view
+    // read-only; lifecycle changes go through `clevis vkernel` from the CLI.
+    let action_buttons: Vec<UiNode> = Vec::new();
     let mut body: Vec<UiNode> = vec![
         row(
             "admin.detail.back.row",
@@ -1965,7 +1938,9 @@ fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
             ],
         ));
     }
-    body.push(row("admin.detail.actions", 2, action_buttons));
+    if !action_buttons.is_empty() {
+        body.push(row("admin.detail.actions", 2, action_buttons));
+    }
     if let Some(pending) = view.pending {
         let message = format!("{}? This changes the live control plane.", pending.label);
         body.push(panel(

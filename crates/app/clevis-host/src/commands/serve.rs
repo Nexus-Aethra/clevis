@@ -166,11 +166,21 @@ pub fn serve(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("set control listener nonblocking: {error}"))?;
     loop {
         match listener.accept() {
-            Ok(mut stream) => {
+            Ok(stream) => {
                 let _ = stream.set_nonblocking(false);
-                if let Err(error) = handle_connection(&kernel, &mut stream, &token) {
-                    eprintln!("control connection error: {error}");
-                }
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                let kernel = Arc::clone(&kernel);
+                let token = token.clone();
+                std::thread::Builder::new()
+                    .name("clevis-control-conn".into())
+                    .spawn(move || {
+                        let mut stream = stream;
+                        if let Err(error) = handle_connection(&kernel, &mut stream, &token) {
+                            eprintln!("control connection error: {error}");
+                        }
+                    })
+                    .ok();
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 if HOST_SHUTDOWN.load(Ordering::SeqCst) {
@@ -294,7 +304,10 @@ fn read_envelope(
         ));
     }
     let target_hint = match &frame {
-        ControlFrame::V1(_) => Some(VKernelId::parse("default").unwrap()),
+        // V1 frames carry no explicit target v-kernel: resolve against the
+        // kernel's current v-kernel (after `vkernel switch`) like non-control
+        // RPC dispatch below, rather than pinning every request to default.
+        ControlFrame::V1(_) => None,
         ControlFrame::V2(envelope) => match envelope.vkernel.as_deref() {
             Some(raw) => match VKernelId::parse(raw) {
                 Ok(id) => Some(id),

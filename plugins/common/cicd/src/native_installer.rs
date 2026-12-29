@@ -633,7 +633,6 @@ Section "Install"
   FileWrite $0 "plugin_repo=$INSTDIR\plugins$\r$\n"
   FileWrite $0 "framework_version=@VERSION@$\r$\n"
   FileClose $0
-  WriteRegStr HKCU "Environment" "CLEVISHOME" "$INSTDIR"
   IfFileExists "$INSTDIR\bin\clevis-desktop.exe" 0 clevis_no_desktop
     CreateShortCut "$DESKTOP\Clevis.lnk" "$INSTDIR\bin\clevis-desktop.exe" "" "$INSTDIR\share\icons\clevis.ico" 0
     CreateDirectory "$SMPROGRAMS\Clevis"

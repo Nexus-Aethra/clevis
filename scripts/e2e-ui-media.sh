@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# LEGACY: exercises removed HostSystem control flows; not yet migrated to Kernel-only serve (not run by CI/release).
 # Real GPUI acceptance for the media fixture: three-column home layout, embedded
 # PNG/SVG rasterization, scroll container, overlay pet anchoring/motion and
 # real X11 mouse interaction with the overlay.

@@ -387,12 +387,9 @@ db_shards 1
 - 内部身份 `host` 获得全部 `/system/nexusdb/*`；`cli`、`cli-control` 获得 `/system/cli/*`；`cli` 另获 `/ui/bridge`、`/ui/render` 与 `/common/initial`；`storage` 获 `/system/nexusdb/record`；bootstrap 权限只存在内存中，除 `storage` 系统授权外不写入 SQL `grants`；
 - 显式授权以 SQL `grants` 表为权威：`(plugin_id, service)`；授权按段边界覆盖节点自身与后代（`/team/alpha` 匹配 `/team/alpha/a`，不匹配 `/team/alpha2`）；
 - 聚合节点 `scope_policies` 定义 `default_grants`，由挂载在该作用域下的插件继承；有效授权 = 显式授权 + 祖先策略默认值；scope 写入使用显式 SQL 事务保证崩溃后持久；
-- `clevis scope list|get|set|remove` 管理聚合策略；`/system` 预置 `required_trust=system` 且默认授权为空（最小权限）；默认模板禁止覆盖 `/system/cli/grant`、`/system/cli/revoke`；
 - `trust_class`（`ordinary`/`system`）显式持久化于 `plugins`，绝不由声明或挂载路径推断；`<plugin_dir>/system/**` 是宿主受管系统来源，其他插件必须经签名校验后准入；
-- `clevis plugin admit <id> --mount /system/<path>` 是已认证管理员操作：重新校验 manifest/hash/签名，以 `system=true` 重载，持久化 `trust_class` 并写快照/审计；插件没有准入或 remount 的宿主回调；
 - 普通插件不能挂载到 `/system`、不能获得 `/system/**` 授权；即使权限表被错误写入，运行时也会拒绝普通身份调用 `/system/**`；拒绝 `/` 授权和通配符；
 - 受控网关 `/common/clevis-gateway`（`plugins/common/clevis-gateway`，v1）提供 `discover/describe/invoke`：真实调用方需对网关有显式或 scope 继承 grant，且插件 manifest `import` 必须覆盖该路径；`invoke` 目标按真实调用方 `runtime.allows` 校验（含 `/system/**` 系统边界，普通插件即使误写 grant 也不能调用系统服务），目标以真实调用方的 `caller_id`/`caller_mount` 执行，网关不能调用自身；`gateway.discover/describe/invoke` 审计由宿主强制 actor 写入，详见 `doc/clevis-gateway.md`；
-- 在线 `clevis grant / revoke` 规范化路径、立即更新 Runtime 显式授权（`ArcSwap`），返回考虑祖先继承后的 `effective`，并持久化显式授权（系统显式授权只对系统调用方保留）；
 - 快照输出包含 `trust_class`、直接 `grants`、`inherited_grants`、`effective_grants` 与 `scope_policies`；快照恢复不会回退系统插件/信任，重启时被篡改的系统制品直接拒绝。TUI 通过认证控制 socket 读取可见有效授权。
 
 ### 07.2 YAML Apply
@@ -448,30 +445,21 @@ spec:
 | --- | --- |
 | `clevis rpc generate <plugin-dir|bundle-dir>` | 从 `.clevis` 生成 Rust 类型与客户端（bundle 根目录处理全部插件） |
 | `clevis rpc check <plugin-dir|bundle-dir>` | 校验生成绑定是否最新（bundle 根目录处理全部插件） |
-| `clevis grant <id> <path> --socket PATH` | 在线授予节点/子树访问权（段边界）并写入 SQL |
-| `clevis revoke <id> <path> --socket PATH` | 撤销直接授权并返回剩余有效权限 |
-| `clevis scope list|get|set|remove` | 管理聚合节点 scope policy 与继承默认授权 |
-| `clevis plugin admit <id> --mount /system/<path>` | 校验签名/hash，提升为 `trust_class=system`，重映射路由并审计 |
 | `clevis plugin load <package-dir>` / `plugin catalog` | 发布插件包到 kernel 全局目录 / 列出可选插件 |
 | `clevis vkernel install\|uninstall <id> <plugin>` | 向 v-kernel 实例 pin/unpin 插件 |
-| `clevis plugin rollback|unload|disable|enable <id>` | 在线生命周期操作并写审计 |
-| `clevis plugin status --socket PATH` | 输出 generation/task/stream 状态 |
-| `clevis snapshot [list|show|diff|replay|restore]` | 查询、对比、演练或恢复控制面快照 |
-| `clevis audit [--limit N] [--plugin-id ID] [--action NAME]` | 查询 SQL 审计事件 |
-| `clevis config get|set|reload` | 读写插件配置（热应用）与宿主配置热加载 |
+| `clevis plugin reload` / `enable` / `unload` | CLI 侧映射为目标 v-kernel 重启 / 安装 / 移除插件（会重启运行中的目标实例）；`rollback`/`disable` 返回 `NOT_SUPPORTED` |
+| `clevis plugin status --socket PATH` | Kernel 插件目录快照（`backend: kernel`）；`enabled` 表示已安装到当前 v-kernel，`state` 为实例级派生状态（`running`/`installed`/`available`） |
+| `clevis audit [--limit N] [--plugin-id ID] [--action NAME]` | 查询 Kernel 审计日志（支持条数/对象与操作过滤） |
+| `clevis config get\|set` | 读写当前 v-kernel 插件配置 KV（重启实例后加载生效） |
 | `clevis build <source> [--backend cargo|npm|git|local]` | 构建带 provenance 的不可变制品包 |
-| `clevis install|update <package-dir>` | 安装/更新不可变插件包并热重载 |
 | `clevis trust keygen|sign|verify` | Ed25519 密钥生成、动态库签名、信任校验 |
 | `clevis idl export`、`clevis sdk list|generate|check|pack` | 稳定 IR JSON 与多语言 SDK 生成 |
-| `clevis migrate status` | 查看 SQL schema 版本与插件 state schema |
 | `clevis backend list|info|capabilities` | 查看构建后端与插件后端/capability token 矩阵 |
 | `clevis call <service> <method>` | 通过认证宿主控制面发起路由 RPC |
 | `clevis registry list|show|register|package|desktop` | 管理本地化 launch 入口并构建 DEB/RPM/Windows/portable 安装包（含自动启动登记脚本） |
 | `clevis-desktop [--compact]` | 初始化 Kernel 宿主与 default v-kernel 并打开 GPUI 桌面/小窗 |
 | `clevis-packager --workspace DIR --config FILE --profile core --artifacts ...` | 独立安装包构建器（DEB/RPM/NSIS） |
-| `clevis tui attach --socket PATH` | 打开可操作控制台 |
 | `clevis-host serve [--config-root DIR] [--plugin-dir DIR] ...` | 唯一跨平台 Kernel 宿主，自动创建/启动 default v-kernel |
-| `clevis-host bench` | 运行同步/并行/async/stream/event/共享内存检查 |
 
 ### 08.2 TUI 预览
 
@@ -559,7 +547,6 @@ clevis-host serve --plugin-dir .clevis/plugins --default-plugins ui-bridge,ui-re
 | 快照恢复 | `clevis snapshot restore <seq>` 恢复目标路由/配置；`replay` 只输出计划 |
 | 状态迁移 | 插件 state schema 1→2 reload 通过 `migrate_state` 保留数据 |
 | 安装 | `clevis build` + `plugin install` 写入不可变包；重启从 `.clevis-packages` 加载 |
-| 基准 | `clevis-host bench` 通过并行实例池、async/stream/event/shm 检查 |
 | UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）提供 Core 默认分类的设置中心边栏/内容区、按 `category` 分组的多 surface 布局与统一打开/关闭壳层动画，其中内置本地“启动引导”分类（`shell.settings.category.launch`）列出所有 launch 入口并以稳定 ID 暴露打包/自动启动按钮，`./scripts/e2e-ui-launch.sh` 在真实 GPUI 窗口验证；同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click|type_text` 支持自截屏、Agent 交互与 `text_input` 单行文本注入（Enter 提交与可选失焦 `change_action`）；`xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-media.sh` 在 `CLEVIS_UI_DEMO_FIXTURE=media` 下断言：elements 含三栏（left `list_item` / center `text_input` / right `image`+`svg` / `overlay`）、`type_text`、点击图片更新 `last_media`、点击 overlay 递增计数、截图 `codex.png`/`pet-a.png`/`pet-b.png` 的像素断言（PNG 四象限色、SVG 紫/青渐变、洋红桌宠 bbox 位于右下且两帧中心位移 > 1px），并用真实 X11 鼠标点击 overlay；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome（含启动引导）为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
 
 ---
