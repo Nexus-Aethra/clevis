@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
+# LEGACY: exercises removed HostSystem control flows; not yet migrated to Kernel-only serve (not run by CI/release).
 # Real GPUI acceptance for the Launch Guides settings category:
 # category discovery, empty state, launch entry metadata, UI package generation
 # through host control, error feedback on a disabled entry, and autostart toggle.
 #
-# Requires X11 display (run with xvfb-run in headless environments):
+# Requires X11 display (run with xvfb-run in display-less environments):
 #   xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 #
 # Artifacts land in ${OUT_DIR:-artifacts/ui-launch}: launch-empty.png, launch.png,

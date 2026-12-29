@@ -58,7 +58,7 @@ pub fn kernel_surface(view: &AdminView<'_>) -> UiSurface {
                     raw_text("clevis.kernel.unavailable.error", error, UiTextStyle::Small),
                     text(
                         "clevis.kernel.unavailable.hint",
-                        "Connect this UI to a kernel host (headless socket) to manage v-kernels.",
+                        "Connect this UI to a kernel host control socket to manage v-kernels.",
                         UiTextStyle::Small,
                     ),
                 ],

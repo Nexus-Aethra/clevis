@@ -40,6 +40,11 @@ fn lock_error<T>(_: T) -> CoreError {
 }
 
 impl Kernel {
+    /// Returns whether the kernel plugin catalog currently contains `plugin_id`.
+    pub fn catalog_contains_plugin(&self, plugin_id: &str) -> bool {
+        self.core.catalog_entry(plugin_id).is_some()
+    }
+
     pub fn create_vkernel(&self, spec: VKernelSpec) -> Result<VKernelId, CoreError> {
         let _lifecycle = self.lifecycle_lock.lock().map_err(lock_error)?;
         let vk_id = VKernelId::parse(&spec.id).map_err(|error| {
@@ -839,7 +844,7 @@ impl Kernel {
     /// directory and its own random host token, so bridge
     /// policy and plugin-owned worker processes never cross
     /// v-kernel boundaries. Returns `None` when no `plugin-bridge` artifact is
-    /// cataloged (the common headless/unit-test setup).
+    /// cataloged (the common kernel-host/unit-test setup).
     fn bootstrap_vkernel_bridge(
         &self,
         runtime: &Arc<Runtime>,

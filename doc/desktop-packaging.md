@@ -126,7 +126,7 @@ clevis launch system.status --socket .clevis-ui/control.sock
 3. 对 `/ui/render/r-gpui info` 先调用 `activate`，让已有窗口回到前台；
 4. 调用目标 RPC，并记录审计事件（actor `cli`、action `launch`、target entry id、outcome `ok`/`denied`）。
 
-**host 启动自动拉起**：`clevis-host serve` 在 `HostSystem::start` 完成（系统插件、registry/storage、runtime 与权限就绪）之后、绑定控制 socket 之前执行一次 `run_startup_autostart()`；同一 host 进程周期通过 `AtomicBool` 保证幂等，反复调用不会重复触发，host 重启后开启新的周期：
+**Kernel 宿主启动流程（现行）**：旧 HostSystem 的 `HostSystem::start` / `run_startup_autostart()` 已删除。现在安装包提供 `clevis-desktop` 引导程序：首次运行初始化 profile，拉起 `clevis-host serve --plugin-dir <install_root>/plugins --default-plugins ui-bridge,ui-renderer`，宿主自动创建并启动 `default` v-kernel，其中 `ui-renderer` 插件打开 GPUI 窗口；`--compact` 通过该 v-kernel 的 `ui-renderer` 配置项 `window_mode` 切换 900×640 小窗。已有 Kernel 进程时只设置配置并重启 `default` 实例。以下旧自动启动记录格式与 `clevis launch` 链路仅作为历史设计保留，当前 Kernel 宿主不执行 host autostart 且 `launch.entries` 返回空列表：
 
 1. 扫描 `<autostart_dir>/*.json`（按文件名稳定排序），解析并校验 `AutostartRecord`；
 2. 以已认证的 `cli` 身份 `/common/registry resolve` 对应 `entry_id`；

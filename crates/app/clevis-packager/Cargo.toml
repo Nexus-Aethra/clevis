@@ -1,0 +1,15 @@
+[package]
+name = "clevis-packager"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "clevis-packager"
+path = "src/main.rs"
+
+[dependencies]
+clevis-common-cicd = { path = "../../../plugins/common/cicd" }
+clevis-manifest = { path = "../../foundation/clevis-manifest" }
+clevis-trust = { path = "../../foundation/clevis-trust" }
+clevis-rpc = { path = "../../foundation/clevis-rpc" }
+serde_json = "1"

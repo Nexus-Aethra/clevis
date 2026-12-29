@@ -43,7 +43,7 @@
 
 ## 3. `/common/cicd` 制品选择与构筑
 
-`plugins/common/cicd`（mount `/common/cicd`，layer `kernel-internal`）由 **legacy** `clevis-host serve --config <clevis.conf>` 加载；`serve --headless` 的 v-kernel 控制面不暴露 `/common/cicd`，CI 中必须启动普通宿主。
+`plugins/common/cicd`（mount `/common/cicd`，layer `kernel-internal`）由独立的 `clevis-packager` 打包器复用其安装包构建库，不再需要启动宿主或向 `/common/cicd` 授权。
 
 ### 3.1 配置与调用
 

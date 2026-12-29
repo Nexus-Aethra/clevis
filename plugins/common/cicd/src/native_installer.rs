@@ -9,6 +9,32 @@ use std::process::Command;
 
 const LINUX_INSTALL_ROOT: &str = "/opt/clevis";
 
+pub(crate) const DESKTOP_ICON_ICO: &[u8] = include_bytes!("../../../../assets/branding/clevis.ico");
+pub(crate) const DESKTOP_ICON_PNG: &[u8] =
+    include_bytes!("../../../../assets/branding/clevis-icon-256.png");
+
+const LINUX_DESKTOP_ENTRY: &str = r#"[Desktop Entry]
+Type=Application
+Name=Clevis
+Comment=Clevis Kernel desktop entry
+Exec=/opt/clevis/bin/clevis-desktop
+Icon=/opt/clevis/share/icons/clevis.png
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+"#;
+
+const LINUX_COMPACT_DESKTOP_ENTRY: &str = r#"[Desktop Entry]
+Type=Application
+Name=Clevis (Compact)
+Comment=Clevis Kernel compact window
+Exec=/opt/clevis/bin/clevis-desktop --compact
+Icon=/opt/clevis/share/icons/clevis.png
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+"#;
+
 pub(crate) fn build(
     plan: &PlannedArtifact,
     entries: &[ArchiveEntry],
@@ -223,6 +249,27 @@ fn build_deb(plan: &PlannedArtifact, entries: &[ArchiveEntry], out: &Path) -> Re
         &root.join("usr/bin/clevis-host"),
         &format!("{LINUX_INSTALL_ROOT}/bin/clevis-host"),
     )?;
+    if installer.clevis_desktop_binary.is_some() {
+        create_symlink(
+            &root.join("usr/bin/clevis-desktop"),
+            &format!("{LINUX_INSTALL_ROOT}/bin/clevis-desktop"),
+        )?;
+        write_bytes_file(
+            &root.join("usr/share/applications/clevis.desktop"),
+            LINUX_DESKTOP_ENTRY.as_bytes(),
+            0o644,
+        )?;
+        write_bytes_file(
+            &root.join("usr/share/applications/clevis-compact.desktop"),
+            LINUX_COMPACT_DESKTOP_ENTRY.as_bytes(),
+            0o644,
+        )?;
+        write_bytes_file(
+            &root.join("usr/share/icons/hicolor/256x256/apps/clevis.png"),
+            DESKTOP_ICON_PNG,
+            0o644,
+        )?;
+    }
     let control = format!(
         "Package: {}\nVersion: {}\nSection: utils\nPriority: optional\nArchitecture: {}\nMaintainer: Clevis <noreply@clevis.local>\nDepends: libc6\nDescription: {}\n Clevis framework installation with the selected plugins.\n",
         plan.name, installer.version, architecture, plan.description
@@ -327,7 +374,7 @@ fn build_rpm(plan: &PlannedArtifact, entries: &[ArchiveEntry], out: &Path) -> Re
             FileOptions::new(format!("{LINUX_INSTALL_ROOT}/.config")).permissions(0o644),
         )
         .map_err(|error| RpcError::new("IO", format!("rpm add .config: {error}")))?;
-    for (link, target) in [
+    let links = [
         (
             "/usr/bin/clevis",
             format!("{LINUX_INSTALL_ROOT}/bin/clevis"),
@@ -336,11 +383,48 @@ fn build_rpm(plan: &PlannedArtifact, entries: &[ArchiveEntry], out: &Path) -> Re
             "/usr/bin/clevis-host",
             format!("{LINUX_INSTALL_ROOT}/bin/clevis-host"),
         ),
-    ] {
+    ];
+    let desktop_links = if installer.clevis_desktop_binary.is_some() {
+        vec![(
+            "/usr/bin/clevis-desktop",
+            format!("{LINUX_INSTALL_ROOT}/bin/clevis-desktop"),
+        )]
+    } else {
+        Vec::new()
+    };
+    for (link, target) in links.into_iter().chain(desktop_links) {
         builder
             .with_symlink(FileOptions::symlink(link, target))
             .map_err(|error| RpcError::new("IO", format!("rpm add symlink {link}: {error}")))?;
     }
+    let desktop_files = [
+        (
+            "/usr/share/applications/clevis.desktop",
+            LINUX_DESKTOP_ENTRY.as_bytes(),
+            0o644,
+        ),
+        (
+            "/usr/share/applications/clevis-compact.desktop",
+            LINUX_COMPACT_DESKTOP_ENTRY.as_bytes(),
+            0o644,
+        ),
+        (
+            "/usr/share/icons/hicolor/256x256/apps/clevis.png",
+            DESKTOP_ICON_PNG,
+            0o644,
+        ),
+    ];
+    let desktop_files_iter = if installer.clevis_desktop_binary.is_some() {
+        desktop_files.into_iter().take(3)
+    } else {
+        desktop_files.into_iter().take(0)
+    };
+    for (path, bytes, mode) in desktop_files_iter {
+        builder
+            .with_file_contents(bytes.to_vec(), FileOptions::new(path).permissions(mode))
+            .map_err(|error| RpcError::new("IO", format!("rpm add {path}: {error}")))?;
+    }
+
     let package = builder
         .build()
         .map_err(|error| RpcError::new("IO", format!("rpm build: {error}")))?;
@@ -516,6 +600,8 @@ fn nsis_string(value: &str) -> String {
 
 const WIN_NSIS_TEMPLATE: &str = r#"Unicode true
 !include "MUI2.nsh"
+!define MUI_ICON "payload\share\icons\clevis.ico"
+!define MUI_UNICON "payload\share\icons\clevis.ico"
 
 Name "Clevis @VERSION@"
 OutFile "@OUT_FILE@"
@@ -547,8 +633,12 @@ Section "Install"
   FileWrite $0 "plugin_repo=$INSTDIR\plugins$\r$\n"
   FileWrite $0 "framework_version=@VERSION@$\r$\n"
   FileClose $0
-  WriteRegStr HKCU "Environment" "CLEVISHOME" "$INSTDIR"
-  WriteRegStr HKCU "Environment" "CLEVIS_PLUGIN_DIR" "$INSTDIR\plugins"
+  IfFileExists "$INSTDIR\bin\clevis-desktop.exe" 0 clevis_no_desktop
+    CreateShortCut "$DESKTOP\Clevis.lnk" "$INSTDIR\bin\clevis-desktop.exe" "" "$INSTDIR\share\icons\clevis.ico" 0
+    CreateDirectory "$SMPROGRAMS\Clevis"
+    CreateShortCut "$SMPROGRAMS\Clevis\Clevis.lnk" "$INSTDIR\bin\clevis-desktop.exe" "" "$INSTDIR\share\icons\clevis.ico" 0
+    CreateShortCut "$SMPROGRAMS\Clevis\Clevis Compact.lnk" "$INSTDIR\bin\clevis-desktop.exe" "--compact" "$INSTDIR\share\icons\clevis.ico" 0
+  clevis_no_desktop:
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\@PACKAGE_KEY@" "DisplayName" "Clevis"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\@PACKAGE_KEY@" "DisplayVersion" "@VERSION@"
@@ -560,6 +650,7 @@ SectionEnd
 Section "Uninstall"
   RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\plugins"
+  RMDir /r "$INSTDIR\share"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\clevis-installer.json"
   Delete "$INSTDIR\.config"
@@ -569,10 +660,8 @@ Section "Uninstall"
   StrCmp $0 "$INSTDIR" 0 clevis_keep_home
     DeleteRegValue HKCU "Environment" "CLEVISHOME"
   clevis_keep_home:
-  ReadRegStr $0 HKCU "Environment" "CLEVIS_PLUGIN_DIR"
-  StrCmp $0 "$INSTDIR\plugins" 0 clevis_keep_plugin_dir
-    DeleteRegValue HKCU "Environment" "CLEVIS_PLUGIN_DIR"
-  clevis_keep_plugin_dir:
+  Delete "$DESKTOP\Clevis.lnk"
+  RMDir /r "$SMPROGRAMS\Clevis"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\@PACKAGE_KEY@"
 SectionEnd
 "#;

@@ -102,7 +102,7 @@ assert_json "$SHOW_OUT" 'd["data_dir"] == "'"$DATA_DIR"'" and d["root_kind"] == 
 
 expect_fail "init without data-dir" "$CLEVIS" init --config-root "$EXT/bad-config"
 assert_contains "$OUT" "--data-dir" "init requires explicit data dir"
-expect_fail "missing data_dir config" "$HOST" headless --config-root "$EXT/bad-config"
+expect_fail "missing data_dir config" "$HOST" serve --config-root "$EXT/bad-config"
 assert_contains "$OUT" "DATA_DIR_REQUIRED" "missing data_dir fail-closed"
 expect_fail "data_dir inside config root" "$CLEVIS" init --config-root "$EXT/bad-config" --data-dir "$EXT/bad-config/inside"
 assert_contains "$OUT" "DATA_DIR_INSIDE_CONFIG_ROOT" "overlap fail-closed"
@@ -129,8 +129,8 @@ mkdir -p "$EXT/migrate-occupied" && printf 'x' > "$EXT/migrate-occupied/junk"
 expect_fail "migrate non-empty target" "$CLEVIS" data-dir migrate "$EXT/migrate-occupied" --config-root "$EXT/migrate-config"
 assert_contains "$OUT" "DATA_DIR_NOT_EMPTY" "non-empty migration target rejected"
 
-echo "== vkernel 3: headless socket + v2 control create/start/list without UI =="
-"$HOST" serve --headless --config-root "$CONFIG_ROOT" --plugin-dir "$EXT/plugins" > "$EXT/host.log" 2>&1 &
+echo "== vkernel 3: kernel control socket + v2 control create/start/list without UI =="
+"$HOST" serve --config-root "$CONFIG_ROOT" --plugin-dir "$EXT/plugins" --default-plugins plugin-a,plugin-b,vkernel-fixture > "$EXT/host.log" 2>&1 &
 HOST_PID=$!
 cleanup() {
   if [ -n "${HOST_PID:-}" ]; then
@@ -142,13 +142,13 @@ trap cleanup EXIT
 for _ in $(seq 1 100); do
   [ -S "$SOCK" ] && [ -f "$SOCK.token" ] && break
   if ! kill -0 "$HOST_PID" 2>/dev/null; then
-    echo "headless host exited early" >&2
+    echo "kernel host exited early" >&2
     cat "$EXT/host.log" >&2
     exit 1
   fi
   sleep 0.1
 done
-[ -S "$SOCK" ] || { echo "headless control socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
+[ -S "$SOCK" ] || { echo "kernel control socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
 
 vk() { "$CLEVIS" vkernel "$@" --config-root "$CONFIG_ROOT"; }
 
@@ -160,8 +160,8 @@ assert_not_contains "$CREATE_ALPHA" "store_binding" "control response hides stor
 assert_not_contains "$CREATE_ALPHA" "data_dir" "control response hides data_dir"
 CREATE_BETA="$(vk create beta --display-name Beta --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,vkernel-fixture)"
 assert_json "$CREATE_BETA" 'd["ok"] is True and d["vkernel"] == "beta"' "create beta"
-CREATE_DEFAULT="$(vk create default --kernel-services nexusdb,storage-data --plugins plugin-a,plugin-b,vkernel-fixture)"
-assert_json "$CREATE_DEFAULT" 'd["ok"] is True and d["vkernel"] == "default"' "create default"
+VK_LIST_PRE="$(vk list)"
+assert_json "$VK_LIST_PRE" 'any(v["id"] == "default" and v["running"] is True for v in d["vkernels"])' "host auto-created default vkernel"
 expect_fail "duplicate create" vk create alpha
 assert_contains "$OUT" "VKERNEL_EXISTS" "duplicate vkernel rejected"
 
@@ -319,7 +319,7 @@ assert_json "$CALL_ALPHA_BOOT2" 'd["payload"] == "{\"fixture\":false}"' "updated
 RECALL_ALPHA2="$(vk call alpha /demo/vkernel recall)"
 assert_json "$RECALL_ALPHA2" 'd["payload"] == "alpha-state-secret"' "restart preserves legacy state"
 CONTROL_TEXT="$(cat "$CONFIG_ROOT/clevis.conf" "$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/mapping.json" "$DATA_DIR"/kernel/meta/vkernels/*.json)"
-for marker in alpha-state-secret beta-state-secret alpha-plugin-state-secret beta-plugin-state-secret alpha-row-secret beta-row-secret alpha-path-secret plugin-alpha-row fixture; do
+for marker in alpha-state-secret beta-state-secret alpha-plugin-state-secret beta-plugin-state-secret alpha-row-secret beta-row-secret alpha-path-secret plugin-alpha-row '"fixture"'; do
   assert_not_contains "$CONTROL_TEXT" "$marker" "control JSON contains $marker"
 done
 assert_eq "$(ls -A "$CONFIG_ROOT")" "clevis.conf" "config root still only clevis.conf"
@@ -329,7 +329,7 @@ grep -rl "alpha-state-secret" "$DATA_DIR/stores" >/dev/null || { echo "state val
 BAD_DIRS="$(find "$DATA_DIR" -type d \( -name alpha -o -name beta -o -name default -o -name .clevis \))"
 assert_eq "$BAD_DIRS" "" "no v-kernel-named or .clevis dirs under data_dir"
 
-echo "== vkernel 8: headless process restart preserves v-kernel data =="
+echo "== vkernel 8: kernel host process restart preserves v-kernel data =="
 vk stop alpha >/dev/null
 vk stop beta >/dev/null
 vk stop default >/dev/null
@@ -337,12 +337,12 @@ kill "$HOST_PID" 2>/dev/null || true
 wait "$HOST_PID" 2>/dev/null || true
 HOST_PID=""
 rm -f "$SOCK" "$SOCK.token"
-"$HOST" serve --headless --config-root "$CONFIG_ROOT" --plugin-dir "$EXT/plugins" >> "$EXT/host.log" 2>&1 &
+"$HOST" serve --config-root "$CONFIG_ROOT" --plugin-dir "$EXT/plugins" --default-plugins plugin-a,plugin-b,vkernel-fixture >> "$EXT/host.log" 2>&1 &
 HOST_PID=$!
 for _ in $(seq 1 100); do
   [ -S "$SOCK" ] && [ -f "$SOCK.token" ] && break
   if ! kill -0 "$HOST_PID" 2>/dev/null; then
-    echo "restarted headless host exited early" >&2
+    echo "restarted kernel host exited early" >&2
     cat "$EXT/host.log" >&2
     exit 1
   fi
@@ -351,12 +351,12 @@ done
 vk start alpha >/dev/null
 vk start beta >/dev/null
 vk start default >/dev/null
-assert_eq "$(table_get alpha same-key)" "alpha-row-secret" "table persists across headless restart"
-assert_eq "$(table_get beta same-key)" "beta-row-secret" "beta table persists across headless restart"
+assert_eq "$(table_get alpha same-key)" "alpha-row-secret" "table persists across kernel host restart"
+assert_eq "$(table_get beta same-key)" "beta-row-secret" "beta table persists across kernel host restart"
 RECALL_ALPHA3="$(vk call alpha /demo/vkernel recall)"
-assert_json "$RECALL_ALPHA3" 'd["payload"] == "alpha-state-secret"' "state persists across headless restart"
+assert_json "$RECALL_ALPHA3" 'd["payload"] == "alpha-state-secret"' "state persists across kernel host restart"
 CALL_BOOT3="$(vk call alpha /demo/vkernel boot_config)"
-assert_json "$CALL_BOOT3" 'd["payload"] == "{\"fixture\":false}"' "config persists across headless restart"
+assert_json "$CALL_BOOT3" 'd["payload"] == "{\"fixture\":false}"' "config persists across kernel host restart"
 
 echo "== vkernel 9: enable/disable/switch/current/delete/purge =="
 DISABLE_BETA="$(vk disable beta)"

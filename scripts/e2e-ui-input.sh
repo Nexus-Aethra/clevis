@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
+# LEGACY: exercises removed HostSystem control flows; not yet migrated to Kernel-only serve (not run by CI/release).
 # Real GPUI acceptance for text_input rendering, keyboard/IME input, Enter submit,
 # blur change_action and /ui/render/r-gpui type_text.
 #
-# Requires an X11 DISPLAY (use Xvfb in headless environments), xdotool, python3 and
+# Requires an X11 DISPLAY (use Xvfb in display-less environments), xdotool, python3 and
 # built release binaries:
 #   cargo build --release -p clevis-cli -p clevis-host -p clevis-system-nexusdb \
 #     -p clevis-ui-bridge -p clevis-ui-demo -p clevis-ui-renderer

@@ -300,9 +300,7 @@ fn resolve_artifact_path(dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("lib")
-                && (name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".dll"))
-            {
+            if name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".dll") {
                 found.push(path);
             }
         }

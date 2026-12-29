@@ -6,26 +6,6 @@
       "out_dir": "dist",
       "artifacts": [
         {
-          "name": "clevis-core",
-          "kind": "plugin_bundle",
-          "description": "Clevis core plugin bundle for release packaging",
-          "plugins": [
-            "nexusdb",
-            "plugin-bridge",
-            "cli-control",
-            "storage",
-            "storage-data",
-            "plugins-repo",
-            "clevis-gateway",
-            "registry",
-            "cicd",
-            "ui-bridge",
-            "ui-renderer"
-          ],
-          "bundle_id": "clevis-core",
-          "version": "0.1.0"
-        },
-        {
           "name": "clevis-linux",
           "kind": "installer",
           "description": "Clevis framework Debian package for Linux",

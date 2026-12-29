@@ -1,0 +1,18 @@
+[package]
+name = "clevis-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "clevis-desktop"
+path = "src/main.rs"
+
+[dependencies]
+clevis-repo = { path = "../../foundation/clevis-repo" }
+clevis-platform = { path = "../../foundation/clevis-platform" }
+clevis-rpc = { path = "../../foundation/clevis-rpc" }
+serde_json = "1"
+bincode = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

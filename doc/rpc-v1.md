@@ -187,7 +187,7 @@ v11 是多实例/v-kernel 与 plugin-bridge/worker 两条分支合并后的唯�
 
 ## 8. v-kernel × plugin-bridge worker 进程插件共存
 
-同一个 `clevis-host serve --headless` 进程可以同时承载多个 v-kernel 与 worker-host 进程插件，隔离边界如下：
+同一个 `clevis-host serve` 进程可以同时承载多个 v-kernel 与 worker-host 进程插件，隔离边界如下：
 
 - **私有 bridge 实例**：每个运行中的 v-kernel 在其 `data_dir/run/` 下拥有独立本地端点 `bridge-<vk_id>.sock`（Unix 为 `0600` Unix socket、`run/` 目录 `0700`；Windows 为当前用户私有 DACL 的命名管道）、独立的 32 字节随机 token（`clevis_platform::random::token_hex(32)`，64 位小写 hex）与独立 worker 子进程；不同 v-kernel 的端点、token、worker 子进程与策略组互不共享。Unix socket 路径长度在 bind 前按 `sun_path` 上限（路径 ≤107 字节）预检，超长返回 `BRIDGE_INIT`。
 - **worker 启动（插件自治）**：不存在独立的 `clevis-worker` 二进制，也不再有 `CLEVIS_WORKER` 环境变量、配置项或 core/host worker 路径解析。`plugin-bridge` 内嵌 worker 运行时库并导出通用进程入口 `clevis_plugin_process_entry`；需要子进程时由插件自身以当前宿主可执行文件（`std::env::current_exe()`）执行 `clevis-host plugin-process <plugin-bridge-library> --socket <sock> --group <g> --token <token>`（插件通过 `clevis_platform::library::current_module_path` 解析自身 library 路径），PPID 为 `clevis-host`。子进程的启动、参数、重启、回收与 token 均由 `plugin-bridge` 负责，宿主只提供与具体插件无关的 `plugin-process` 通用加载入口。

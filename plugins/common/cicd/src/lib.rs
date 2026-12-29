@@ -1,10 +1,10 @@
 #[rustfmt::skip]
 #[path = "generated/rpc/mod.rs"]
 mod rpc;
-mod installer;
-mod model;
-mod native_installer;
-mod resolve;
+pub mod installer;
+pub mod model;
+pub mod native_installer;
+pub mod resolve;
 
 use crate::model::*;
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};

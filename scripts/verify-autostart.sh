@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# LEGACY: exercises removed HostSystem control flows; not yet migrated to Kernel-only serve (not run by CI/release).
 # End-to-end verification for persisted launch autostart:
 # register launch entries -> enable autostart -> restart host (triggers target via
 # authenticated cli chain and audits) -> restart again (triggers again) ->

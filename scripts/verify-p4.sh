@@ -177,7 +177,7 @@ trap cleanup EXIT
 start_host() {
   local cfg="$1"
   local extra_plugins="${2:-}"
-  local args=(serve --headless --config-root "$cfg")
+  local args=(serve --config-root "$cfg")
   if [ -n "$extra_plugins" ]; then
     args+=(--plugin-dir "$extra_plugins")
   fi
@@ -191,13 +191,13 @@ start_host() {
   for _ in $(seq 1 120); do
     [ -S "$sock" ] && [ -f "$sock.token" ] && break
     if ! kill -0 "$HOST_PID" 2>/dev/null; then
-      echo "headless host exited early" >&2
+      echo "kernel host exited early" >&2
       cat "$EXT/host.log" >&2
       exit 1
     fi
     sleep 0.1
   done
-  [ -S "$sock" ] || { echo "headless control socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
+  [ -S "$sock" ] || { echo "kernel control socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
 }
 stop_host() {
   if [ -n "${HOST_PID:-}" ]; then

@@ -1,0 +1,429 @@
+//! Clevis desktop entry: opens the Kernel host if needed and activates the
+//! default v-kernel instance that owns the GPUI window. Pass `--compact` to
+//! launch the compact (small-window) layout.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use clevis_platform::ipc::{token_path, ControlStream};
+use clevis_rpc::{
+    encode_control_v2, ControlEnvelopeV2, RpcRequest, CONTROL_PROTOCOL_VERSION_V2, RPC_VERSION,
+};
+
+const DEFAULT_PLUGINS: &str = "ui-bridge,ui-renderer";
+
+fn main() {
+    if let Err(error) = run() {
+        write_log_line(&format!("clevis-desktop failed: {error}"));
+        #[cfg(windows)]
+        show_windows_error(&error);
+        #[cfg(not(windows))]
+        eprintln!("clevis-desktop: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LaunchArgs {
+    compact: bool,
+    root_override: Option<PathBuf>,
+}
+
+fn parse_args() -> Result<LaunchArgs, String> {
+    let mut parsed = LaunchArgs {
+        compact: false,
+        root_override: std::env::var_os("CLEVIS_INSTALL_ROOT").map(PathBuf::from),
+    };
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--compact" | "--small" => parsed.compact = true,
+            "--root" => {
+                return Err("--root requires a value; set CLEVIS_INSTALL_ROOT instead".into());
+            }
+            other => return Err(format!("unknown desktop option: {other}")),
+        }
+    }
+    Ok(parsed)
+}
+
+fn run() -> Result<(), String> {
+    let args = parse_args()?;
+    let install_root = resolve_install_root(args.root_override.as_deref())?;
+    let host = host_binary(&install_root)?;
+    let plugin_dir = install_root.join("plugins");
+    if !plugin_dir.is_dir() {
+        return Err(format!(
+            "plugin directory missing: {} (expected an installed Clevis layout)",
+            plugin_dir.display()
+        ));
+    }
+    let profile = ensure_profile()?;
+    let socket = profile.control_socket.clone();
+    if control_connect(&socket).is_ok() {
+        // The Kernel is already running (possibly from CLI): restart only the
+        // default v-kernel so its GPUI renderer plugin reopens the window.
+        let token = read_token(&socket)?;
+        let exists = send_control(
+            &socket,
+            &token,
+            None,
+            "vkernel.status",
+            "{\"id\":\"default\"}",
+        )
+        .is_ok();
+        if exists {
+            send_control(&socket, &token, Some("default"), "vkernel.stop", "{}")
+                .map_err(|error| format!("stop default v-kernel: {error}"))?;
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        update_ui_window_mode(&socket, &token, args.compact)?;
+        if send_control(&socket, &token, Some("default"), "vkernel.start", "{}").is_err() {
+            let create_payload = serde_json::json!({
+                "id": "default",
+                "display_name": "Default",
+                "plugins": ["ui-bridge", "ui-renderer"],
+            });
+            let _ = send_control(
+                &socket,
+                &token,
+                None,
+                "vkernel.create",
+                &create_payload.to_string(),
+            );
+            update_ui_window_mode(&socket, &token, args.compact)?;
+            send_control(&socket, &token, Some("default"), "vkernel.start", "{}")
+                .map_err(|error| format!("start default v-kernel: {error}"))?;
+        }
+        return Ok(());
+    }
+    spawn_host(&host, &plugin_dir, &profile, args.compact)
+}
+
+fn resolve_install_root(override_root: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(root) = override_root {
+        return Ok(root.to_path_buf());
+    }
+    let exe = std::env::current_exe().map_err(|error| format!("current exe: {error}"))?;
+    let exe_dir = exe
+        .parent()
+        .ok_or_else(|| "desktop executable has no parent directory".to_string())?;
+    if exe_dir.file_name().and_then(|name| name.to_str()) == Some("bin") {
+        if let Some(root) = exe_dir.parent() {
+            return Ok(root.to_path_buf());
+        }
+    }
+    if host_exists(exe_dir) {
+        return Ok(exe_dir.to_path_buf());
+    }
+    if let Some(root) = exe_dir.parent() {
+        if host_exists(&root.join("bin")) {
+            return Ok(root.to_path_buf());
+        }
+    }
+    Err(format!(
+        "cannot locate clevis-host relative to {}; set CLEVIS_INSTALL_ROOT",
+        exe.display()
+    ))
+}
+
+fn host_exists(dir: &Path) -> bool {
+    dir.join(host_file_name()).is_file()
+}
+
+fn host_file_name() -> &'static str {
+    if cfg!(windows) {
+        "clevis-host.exe"
+    } else {
+        "clevis-host"
+    }
+}
+
+fn host_binary(root: &Path) -> Result<PathBuf, String> {
+    let candidates = [
+        root.join("bin").join(host_file_name()),
+        root.join(host_file_name()),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            format!(
+                "clevis-host not found under {} (looked for bin/{} and {})",
+                root.display(),
+                host_file_name(),
+                host_file_name()
+            )
+        })
+}
+
+fn ensure_profile() -> Result<clevis_repo::profile::Profile, String> {
+    match clevis_repo::profile::open_profile(None, None) {
+        Ok(profile) => Ok(profile),
+        Err(open_error) => {
+            let data_dir = default_data_dir();
+            clevis_repo::profile::init_profile(None, None, &data_dir)
+                .map_err(|error| format!("initialize profile ({open_error}): {error}"))
+        }
+    }
+}
+
+fn default_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("Clevis").join("data");
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(xdg).join("clevis");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("clevis");
+    }
+    std::env::temp_dir().join("clevis-data")
+}
+
+fn spawn_host(
+    host: &Path,
+    plugin_dir: &Path,
+    profile: &clevis_repo::profile::Profile,
+    compact: bool,
+) -> Result<(), String> {
+    let log_dir = profile.data_dir.join("log");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join("desktop.log");
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .ok();
+    let mut command = Command::new(host);
+    command
+        .arg("serve")
+        .arg("--plugin-dir")
+        .arg(plugin_dir)
+        .arg("--default-plugins")
+        .arg(DEFAULT_PLUGINS);
+    command.env(
+        "CLEVIS_UI_WINDOW_MODE",
+        if compact { "compact" } else { "standard" },
+    );
+    if let Some(file) = log.as_ref() {
+        if let Ok(stderr) = file.try_clone() {
+            command.stdout(Stdio::from(
+                file.try_clone().map_err(|error| error.to_string())?,
+            ));
+            command.stderr(Stdio::from(stderr));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("spawn {}: {error}", host.display()))?;
+    // Wait until the host is accepting authenticated control connections, and
+    // surface an immediate exit (bad profile/plugin) instead of reporting success.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let token_file = token_path(&profile.control_socket);
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "{} exited during startup with {status}; see {}",
+                host.display(),
+                log_path.display()
+            ));
+        }
+        if token_file.is_file() && control_connect(&profile.control_socket).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for Kernel host control socket {}; see {}",
+                profile.control_socket.display(),
+                log_path.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn control_connect(socket: &Path) -> Result<ControlStream, std::io::Error> {
+    ControlStream::connect(socket)
+}
+
+fn read_token(socket: &Path) -> Result<String, String> {
+    let path = token_path(socket);
+    std::fs::read_to_string(&path)
+        .map(|text| text.trim().to_string())
+        .map_err(|error| format!("read control token {}: {error}", path.display()))
+}
+
+fn update_ui_window_mode(socket: &Path, token: &str, compact: bool) -> Result<(), String> {
+    let raw = send_control_payload(
+        socket,
+        token,
+        Some("default"),
+        "vkernel.config_get",
+        &serde_json::json!({"plugin_id": "ui-renderer"}).to_string(),
+    )?;
+    let current: serde_json::Value = if raw.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_slice(&raw)
+            .map_err(|error| format!("decode ui-renderer config: {error}"))?
+    };
+    let mut config = if current.get("found").and_then(serde_json::Value::as_bool) == Some(true) {
+        let text = current
+            .get("value")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if text.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({}))
+        }
+    } else {
+        serde_json::json!({})
+    };
+    config["window_mode"] = serde_json::json!(if compact { "compact" } else { "standard" });
+    let text = serde_json::to_string(&config).map_err(|error| error.to_string())?;
+    let payload = serde_json::json!({
+        "plugin_id": "ui-renderer",
+        "value": text,
+    });
+    send_control(
+        socket,
+        token,
+        Some("default"),
+        "vkernel.config_set",
+        &payload.to_string(),
+    )
+}
+
+fn send_control(
+    socket: &Path,
+    token: &str,
+    vkernel: Option<&str>,
+    method: &str,
+    payload: &str,
+) -> Result<(), String> {
+    send_control_payload(socket, token, vkernel, method, payload).map(|_| ())
+}
+
+fn send_control_payload(
+    socket: &Path,
+    token: &str,
+    vkernel: Option<&str>,
+    method: &str,
+    payload: &str,
+) -> Result<Vec<u8>, String> {
+    let mut stream = ControlStream::connect(socket)
+        .map_err(|error| format!("connect {}: {error}", socket.display()))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(45)))
+        .map_err(|error| format!("set read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(15)))
+        .map_err(|error| format!("set write timeout: {error}"))?;
+    let envelope = ControlEnvelopeV2 {
+        protocol: CONTROL_PROTOCOL_VERSION_V2,
+        token: token.to_string(),
+        vkernel: vkernel.map(str::to_string),
+        request: RpcRequest {
+            version: RPC_VERSION,
+            id: 1,
+            service: "/system/host/control".into(),
+            method: method.into(),
+            payload: payload.as_bytes().to_vec(),
+        },
+    };
+    let bytes = encode_control_v2(&envelope).map_err(|error| error.to_string())?;
+    stream
+        .write_all(&(bytes.len() as u64).to_be_bytes())
+        .and_then(|_| stream.write_all(&bytes))
+        .map_err(|error| format!("send {method}: {error}"))?;
+    let mut len_bytes = [0u8; 8];
+    stream
+        .read_exact(&mut len_bytes)
+        .map_err(|error| format!("read {method} length: {error}"))?;
+    let len = u64::from_be_bytes(len_bytes);
+    if len == 0 || len > 16 * 1024 * 1024 {
+        return Err(format!("invalid response length for {method}: {len}"));
+    }
+    let mut body = vec![0u8; len as usize];
+    stream
+        .read_exact(&mut body)
+        .map_err(|error| format!("read {method} response: {error}"))?;
+    let response: clevis_rpc::RpcResponse = bincode::deserialize(&body)
+        .map_err(|error| format!("decode {method} response: {error}"))?;
+    if !response.ok {
+        let detail = response
+            .error
+            .map(|error| format!("{}: {}", error.code, error.message))
+            .unwrap_or_else(|| "unknown control error".into());
+        return Err(format!("{method} failed: {detail}"));
+    }
+    Ok(response.payload)
+}
+
+fn write_log_line(line: &str) {
+    let data_dir = default_data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
+    let path = data_dir.join("desktop-error.log");
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+#[cfg(windows)]
+fn show_windows_error(message: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    let title: Vec<u16> = std::ffi::OsStr::new("Clevis")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let text: Vec<u16> = std::ffi::OsStr::new(message)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut std::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            utype: u32,
+        ) -> i32;
+    }
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10);
+    }
+}

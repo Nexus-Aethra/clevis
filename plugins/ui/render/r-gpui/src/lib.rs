@@ -5,8 +5,8 @@ mod rpc;
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 use clevis_ui_gpui::{
-    capture_window, spawn_ui, window_geometry, AccentColor, AppearanceRuntime, AppearanceSettings,
-    Theme, ThemeMode, UiHandle,
+    capture_window, spawn_ui, spawn_ui_with_mode, window_geometry, AccentColor, AppearanceRuntime,
+    AppearanceSettings, Theme, ThemeMode, UiHandle,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -23,6 +23,8 @@ struct Config {
     accent: Option<String>,
     #[serde(default)]
     control_socket: Option<String>,
+    #[serde(default)]
+    window_mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +98,24 @@ impl UiRenderer {
             .control_socket
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("CLEVIS_HOST_CONTROL_SOCKET").map(PathBuf::from));
+        let compact = match config.window_mode.as_deref().map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("compact") => true,
+            Some(value)
+                if value.eq_ignore_ascii_case("standard")
+                    || value.eq_ignore_ascii_case("normal") =>
+            {
+                false
+            }
+            Some(other) => {
+                return Err(RpcError::new(
+                    "CONFIG",
+                    format!("invalid ui-renderer window_mode: {other}"),
+                ))
+            }
+            None => std::env::var("CLEVIS_UI_WINDOW_MODE")
+                .map(|value| value.trim().eq_ignore_ascii_case("compact"))
+                .unwrap_or(false),
+        };
         let mut runtime = None;
         let mut start_error = None;
         match &control_socket {
@@ -105,7 +125,12 @@ impl UiRenderer {
                         "embedded UI not started: no interactive desktop session available".into(),
                     );
                 } else {
-                    match spawn_ui(socket.clone(), None, appearance) {
+                    let result = if config.window_mode.is_some() {
+                        spawn_ui_with_mode(socket.clone(), None, appearance, compact)
+                    } else {
+                        spawn_ui(socket.clone(), None, appearance)
+                    };
+                    match result {
                         Ok(handle) => runtime = Some(handle),
                         Err(error) => start_error = Some(error),
                     }

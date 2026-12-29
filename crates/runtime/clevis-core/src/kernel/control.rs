@@ -15,7 +15,7 @@ mod support;
 use support::*;
 
 /// Handles kernel/v-kernel control methods (JSON payloads). The same handler
-/// is used by the headless control socket and direct tests.
+/// is used by the kernel control socket and direct tests.
 pub fn handle_control(
     kernel: &Arc<Kernel>,
     target_hint: Option<&VKernelId>,
@@ -23,9 +23,15 @@ pub fn handle_control(
     method: &str,
     payload: &[u8],
 ) -> Result<Vec<u8>, CoreError> {
-    let normalized_method = method
-        .strip_prefix("instance.")
-        .map(|rest| format!("vkernel.{rest}"));
+    let normalized_method = if method == "grant" {
+        Some("vkernel.grant".to_string())
+    } else if method == "revoke" {
+        Some("vkernel.revoke".to_string())
+    } else {
+        method
+            .strip_prefix("instance.")
+            .map(|rest| format!("vkernel.{rest}"))
+    };
     let method = normalized_method.as_deref().unwrap_or(method);
 
     match method {
@@ -594,6 +600,250 @@ pub fn handle_control(
             serde_json::to_vec(&response)
                 .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
         }
+        // Kernel-native compatibility surface used by the GPUI shell and CLI.
+        // These are real v-kernel operations or explicit empty views, never a
+        // second HostSystem control runtime.
+        "snapshot.current" | "status" => {
+            let target = resolve_target(None, None, target_hint, kernel).ok();
+            let info = target
+                .as_ref()
+                .and_then(|id| kernel.vkernel_info(id).ok());
+            let enabled_plugins: std::collections::BTreeSet<String> = info
+                .as_ref()
+                .map(|info| info.plugins.iter().cloned().collect())
+                .unwrap_or_default();
+            let running = info.as_ref().map(|info| info.running).unwrap_or(false);
+            let catalog = kernel
+                .core
+                .catalog
+                .read()
+                .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel catalog lock poisoned"))?;
+            let mut plugins = Vec::new();
+            for entry in catalog.entries.values() {
+                if entry.layer != clevis_manifest::Layer::VKernel {
+                    continue;
+                }
+                let library_path = entry
+                    .library_path
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+                let services = entry
+                    .manifest
+                    .effective_services(None)
+                    .into_iter()
+                    .map(|service| service.effective_path)
+                    .collect::<Vec<_>>();
+                let trust_class = serde_json::to_value(&entry.trust_class)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "ordinary".to_string());
+                // plugin-bridge is kernel-bootstrapped into every instance and
+                // is not part of the persisted user plugin list.
+                let enabled = enabled_plugins.contains(&entry.plugin_id)
+                    || entry.plugin_id == "plugin-bridge";
+                plugins.push(json!({
+                    "plugin_id": entry.plugin_id,
+                    "version": entry.manifest.plugin.version,
+                    "path": library_path,
+                    "generation": 1,
+                    "state": if enabled { if running { "running" } else { "installed" } } else { "available" },
+                    "active_calls": 0,
+                    "services": services,
+                    "manifest": null,
+                    "grants": [],
+                    "inherited_grants": [],
+                    "effective_grants": [],
+                    "retired": [],
+                    "trust_class": trust_class,
+                    "enabled": enabled,
+                    "auto_load": false,
+                    "artifact_hash": entry.artifact_sha256.clone().unwrap_or_default(),
+                    "library_path": library_path,
+                    "manifest_path": "",
+                    "state_schema": entry.manifest.plugin.state_schema,
+                    "priority": entry.manifest.plugin.priority,
+                    "declared_mount": entry.manifest.plugin.mount,
+                }));
+            }
+            serde_json::to_vec(&json!({
+                "backend": "kernel",
+                "plugins": plugins,
+                "scope_policies": [],
+                "snapshot_seq": 0,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "audit.list" => {
+            let value = parse_value(payload)?;
+            let limit = value
+                .get("limit")
+                .and_then(|limit| limit.as_u64())
+                .unwrap_or(40)
+                .min(500) as usize;
+            let plugin_filter = value
+                .get("plugin_id")
+                .and_then(|item| item.as_str())
+                .filter(|item| !item.is_empty())
+                .map(str::to_string);
+            let action_filter = value
+                .get("action")
+                .and_then(|item| item.as_str())
+                .filter(|item| !item.is_empty())
+                .map(str::to_string);
+            let mut entries = kernel.audit_entries()?;
+            entries.reverse();
+            let events: Vec<_> = entries
+                .into_iter()
+                .filter(|entry| {
+                    let plugin_ok = plugin_filter.as_deref().map(|needle| {
+                        entry.object == needle
+                            || entry.actor == needle
+                            || entry.object.ends_with(&format!("/{needle}"))
+                    }).unwrap_or(true);
+                    let action_ok = action_filter.as_deref().map(|needle| {
+                        entry.op == needle || entry.op.starts_with(&format!("{needle}."))
+                    }).unwrap_or(true);
+                    plugin_ok && action_ok
+                })
+                .take(limit)
+                .map(|entry| {
+                    json!({
+                        "seq": entry.seq,
+                        "timestamp_ms": entry.ts_ms,
+                        "actor": entry.actor,
+                        "action": entry.op,
+                        "target": format!("{}/{}", entry.vkernel, entry.object),
+                        "outcome": entry.outcome,
+                        "detail": entry.detail,
+                    })
+                })
+                .collect();
+            serde_json::to_vec(&json!({ "events": events }))
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "config.get" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "config.get requires plugin_id"))?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            let response =
+                match execute_in_caller(kernel, &id, &plugin_id, KernelDataOp::ConfigGet, None) {
+                    Ok(Some(bytes)) => json!({
+                        "plugin_id": plugin_id,
+                        "found": true,
+                        "config": String::from_utf8_lossy(&bytes),
+                        "value": String::from_utf8_lossy(&bytes),
+                        "value_hex": hex_encode(&bytes),
+                        "bytes": bytes.len(),
+                    }),
+                    Ok(None) => json!({
+                        "plugin_id": plugin_id,
+                        "found": false,
+                        "config": "",
+                        "value": "",
+                        "value_hex": "",
+                        "bytes": 0,
+                    }),
+                    Err(error) if error.kernel_code() == Some("DATA_NOT_FOUND") => json!({
+                        "plugin_id": plugin_id,
+                        "found": false,
+                        "config": "",
+                        "value": "",
+                        "value_hex": "",
+                        "bytes": 0,
+                    }),
+                    Err(error) => return Err(error),
+                };
+            serde_json::to_vec(&response)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "config.set" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "config.set requires plugin_id"))?;
+            let text = object_field_string(&value, &["config", "value"])?.unwrap_or_default();
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            let bytes = text.into_bytes();
+            execute_in_caller(
+                kernel,
+                &id,
+                &plugin_id,
+                KernelDataOp::ConfigSet {
+                    value: bytes.clone(),
+                },
+                None,
+            )?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "bytes": bytes.len(),
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "config.reload" => serde_json::to_vec(&json!({ "ok": true }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string())),
+        "launch.entries" => serde_json::to_vec(&json!({
+            "autostart_dir": "",
+            "entries": [],
+        }))
+        .map_err(|error| CoreError::kernel("ENCODE", error.to_string())),
+        "autostart.list" => serde_json::to_vec(&json!({ "entries": [] }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string())),
+        "plugin.reload" => {
+            parse_value(payload)?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            let was_running = kernel
+                .vkernel_info(&id)
+                .map(|info| info.running)
+                .unwrap_or(false);
+            if was_running {
+                kernel.stop_vkernel(&id)?;
+            }
+            kernel.start_vkernel(&id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "reloaded": true,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "plugin.enable" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "plugin.enable requires plugin_id"))?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            kernel.install_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "installed": true,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "plugin.unload" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "plugin.unload requires plugin_id"))?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            kernel.uninstall_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "installed": false,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "plugin.disable" | "plugin.rollback" | "launch.package" | "launch.autostart.enable"
+        | "launch.autostart.disable" | "autostart.enable" | "autostart.disable" => {
+            Err(CoreError::kernel(
+                "NOT_SUPPORTED",
+                format!("{method} is a legacy HostSystem operation; use kernel.*/vkernel.* commands or clevis-packager"),
+            ))
+        }
         "vkernel.call" | "call" => {
             let value = parse_value(payload)?;
             let request: CallPayload = serde_json::from_value(value).map_err(|error| {
@@ -638,9 +888,11 @@ pub fn handle_control(
 
 #[cfg(test)]
 mod tests {
-    use super::migrate_data_dir_for_profile;
+    use super::{handle_control, migrate_data_dir_for_profile};
+    use clevis_kernel_api::VKernelId;
     use clevis_repo::profile::try_lock_data_dir;
     use clevis_repo::profile::{init_profile, open_profile};
+    use serde_json::json;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -661,6 +913,121 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    fn compat_harness() -> (PathBuf, std::sync::Arc<crate::Kernel>) {
+        let root = temp_root("kernel-compat");
+        let harness = crate::KernelHarness::init_profile(root.join("cfg"), root.join("data"))
+            .expect("init kernel harness");
+        (root, harness.kernel().clone())
+    }
+
+    #[test]
+    fn kernel_compat_snapshot_audit_config_and_unsupported_methods() {
+        let (root, kernel) = compat_harness();
+        let default_id = VKernelId::parse("default").unwrap();
+        let alpha_id = VKernelId::parse("alpha").unwrap();
+        for (id, name) in [(&default_id, "Default"), (&alpha_id, "Alpha")] {
+            handle_control(
+                &kernel,
+                None,
+                "cli",
+                "vkernel.create",
+                serde_json::to_string(&json!({"id": id.as_str(), "display_name": name}))
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        }
+
+        // With target_hint=None (V1 frames after switch) config targets current v-kernel.
+        handle_control(
+            &kernel,
+            None,
+            "cli",
+            "vkernel.switch",
+            b"{\"id\":\"alpha\"}",
+        )
+        .unwrap();
+        let set_out = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "config.set",
+            b"{\"plugin_id\":\"demo-plugin\",\"config\":\"{\\\"k\\\":1}\"}",
+        )
+        .unwrap();
+        let set_val: serde_json::Value = serde_json::from_slice(&set_out).unwrap();
+        assert_eq!(set_val["ok"], json!(true));
+
+        let get_alpha = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "config.get",
+            b"{\"plugin_id\":\"demo-plugin\"}",
+        )
+        .unwrap();
+        let get_alpha: serde_json::Value = serde_json::from_slice(&get_alpha).unwrap();
+        assert_eq!(get_alpha["found"], json!(true));
+        assert_eq!(get_alpha["config"], json!("{\"k\":1}"));
+
+        // Default instance does not see alpha's config.
+        handle_control(
+            &kernel,
+            None,
+            "cli",
+            "vkernel.switch",
+            b"{\"id\":\"default\"}",
+        )
+        .unwrap();
+        let get_default = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "config.get",
+            b"{\"plugin_id\":\"demo-plugin\"}",
+        )
+        .unwrap();
+        let get_default: serde_json::Value = serde_json::from_slice(&get_default).unwrap();
+        assert_eq!(get_default["found"], json!(false));
+
+        for method in ["snapshot.current", "status"] {
+            let snap = handle_control(&kernel, None, "cli", method, b"{}").unwrap();
+            let snap: serde_json::Value = serde_json::from_slice(&snap).unwrap();
+            assert_eq!(snap["backend"], json!("kernel"));
+            assert!(snap["plugins"].is_array());
+        }
+
+        let audit = handle_control(&kernel, None, "cli", "audit.list", b"{\"limit\":10}").unwrap();
+        let audit: serde_json::Value = serde_json::from_slice(&audit).unwrap();
+        assert!(audit["events"].is_array());
+        let filtered = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "audit.list",
+            b"{\"limit\":10,\"action\":\"no-such-action-xyz\"}",
+        )
+        .unwrap();
+        let filtered: serde_json::Value = serde_json::from_slice(&filtered).unwrap();
+        assert_eq!(filtered["events"].as_array().map(Vec::len), Some(0));
+
+        let launch = handle_control(&kernel, None, "cli", "launch.entries", b"{}").unwrap();
+        let launch: serde_json::Value = serde_json::from_slice(&launch).unwrap();
+        assert_eq!(launch["entries"].as_array().map(Vec::len), Some(0));
+
+        let err = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "plugin.disable",
+            b"{\"plugin_id\":\"x\"}",
+        )
+        .unwrap_err();
+        assert_eq!(err.kernel_code(), Some("NOT_SUPPORTED"));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

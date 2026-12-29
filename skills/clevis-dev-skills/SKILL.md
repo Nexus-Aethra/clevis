@@ -144,18 +144,17 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 | 导出 IDL IR | `$CLEVIS idl export <plugin-dir> [--out FILE]` |
 | 生成多语言 SDK | `$CLEVIS sdk generate <dir> --lang rust\|c\|cpp\|typescript\|python\|go --mode client\|server\|both\|types\|docs --out DIR [--package P] [--transport T]`；`sdk check` 同参数；`sdk pack` 只落盘并标 `packed:true` |
 | 构建/安装插件 | `$CLEVIS build <src> --backend cargo --out DIR` → `<out>/<id>/<version>-<sha12>/`；`$CLEVIS install <artifactDir> --socket S`（或 `update` / `plugin install`） |
-| 启动宿主 | 普通：`$HOST serve --config clevis.conf`（**必须**有 `sys/nexusdb`）；vkernel：`$HOST serve --headless --config-root CFG --plugin-dir DIR` |
-| 授权 | `$CLEVIS grant <id> <path> --socket S`；`revoke`；`scope list\|get\|set\|remove` |
-| 声明式部署 | `$CLEVIS apply -f res.yaml [--dry-run] [--prune] [--namespace NS] --socket S` |
+| 启动宿主 | `$HOST serve --config-root CFG --plugin-dir DIR [--data-dir DIR] [--default-plugins A,B]`（唯一 Kernel 宿主，自动创建/启动 `default` v-kernel） |
+| 授权 | `$CLEVIS vkernel grant <id> <plugin-id> <path> --config-root CFG`；`vkernel revoke` |
 | 调接口 | `$CLEVIS call <service> <method> [--payload TEXT\|--hex HEX] [--as CALLER] --socket S` |
-| 生命周期/排错 | `plugin status\|reload\|rollback\|enable\|disable\|unload`；`config get\|set\|reload`；`snapshot [list\|show\|diff\|replay\|restore]`；`audit` |
+| 生命周期/排错 | `vkernel list\|status\|start\|stop\|config get\|set <id> <plugin-id>`；`plugin status` / `plugin catalog`；`config get\|set`（当前 v-kernel）；`audit` |
 | 内核仓库与 CI/CD | `plugin load <package-dir>` / `plugin catalog`；`vkernel install\|uninstall <id> <plugin_id>`；`call /common/plugins-repo list\|export_bundle\|import_archive ...`；`call /common/cicd profiles\|plan\|build ...`（见 [references/repository-cicd-packaging.md](references/repository-cicd-packaging.md)） |
 
 全局规则：
 - 控制命令默认 socket 是 **CWD 下的 `.clevis-control.sock`**；始终显式传 `--socket <绝对短路径>`。token 默认自动读 `<socket>.token`（也可 `--token`/`--token-file`/`CLEVIS_CONTROL_TOKEN`）。
 - socket 路径受 `SUN_LEN` 限制（≤ ~107 字节）：运行目录用 `/tmp/<短名>`。
-- 两套配置不要混：`clevis-host serve --config` 用 **host conf（11 键**：`plugin_dir/data_dir/autostart_dir/control_socket/bridge_socket/db_shards/trust_policy/trusted_keys/retire_delay_ms/drain_timeout_ms/default_concurrency`，支持 `${ENV}`，相对路径相对 conf 目录；已无 `bridge_worker`）；`clevis init/repo/vkernel` 用 **profile conf（9 键**，`data_dir` 必须是绝对路径且在 config-root 之外，默认 socket `<data_dir>/run/clevis-host.sock`）。
-- 普通开发宿主需要暂存 `<plugin_dir>/sys/nexusdb`（强制）和 `sys/cli-control`；其余按需。等待启动：轮询 `[ -S "$SOCK" ] && [ -f "$SOCK.token" ]`，并检查 pid 未早退。清理用 pidfile + 按本实例 socket 前缀作用域 `ps | grep -F`，不要全局 `pkill clevis-host/worker`。
+- 只有一套 profile conf（默认 `$HOME/.clevis/clevis.conf`，9 键：`data_dir`（必须绝对路径且在 config-root 之外）、`control_socket`、`default_kernel_services`、`default_public_plugins`、`trust_policy`、`trusted_keys`、`retire_delay_ms`、`drain_timeout_ms`、`db_shards`）；默认 socket `<data_dir>/run/clevis-host.sock`。旧 HostSystem 的 11 键 host conf 已删除。
+- Kernel 宿主按 `--plugin-dir DIR`（或安装布局 `<install_root>/plugins`）发现插件；默认实例需要 kernel-public 服务 `nexusdb`、`storage-data`；UI 实例默认插件集 `ui-bridge,ui-renderer`（安装包不再包含 `ui-demo`）。等待启动：轮询 socket/token 或查看 `kernel ready; v-kernels: N` 日志，并检查 pid 未早退。清理用 pidfile + 按本实例 socket 前缀作用域 `ps | grep -F`，不要全局 `pkill clevis-host/worker`。
 
 ## 6. 制作一个新插件的标准流程
 
@@ -165,10 +164,10 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 4. **写实现**：`#[path = "generated/rpc/mod.rs"] mod rpc;`；实现 `clevis_plugin_sdk::Plugin`（`INTERFACE_HASH = rpc::INTERFACE_HASH`、`STATE_SCHEMA`、`new`、`invoke` 按 `provides::<svc>::PATH/METHOD` 分发，未知返回 `RpcError::new("NOT_FOUND", ...)`；按需 `stream`/`migrate_state`/`health`/`deactivate` 与 `CAPABILITIES`）；`export_plugin!(MyPlugin, "id", "0.1.0")`。业务 payload 用 `decode_typed/encode_typed`。
 5. **编译**：`cargo build --release -p <crate>` 或 `$CLEVIS build <plugin-dir> --backend cargo --out DIR`。
 6. **暂存/安装**：把 `plugin.clevis` + 唯一 `.so` 放进 `<plugin_dir>/<...>/`（或 `$CLEVIS install <artifactDir> --socket S` 安装到 `<plugin_dir>/.clevis-packages/...` 并热加载）。
-7. **启动/重载并验证**：`$HOST serve --config ...` → `$CLEVIS plugin status` → `$CLEVIS grant cli <service>` → `$CLEVIS call <service> <method> ...`；更新库用 `$CLEVIS plugin reload <id> --library <new.so> --manifest <plugin.clevis> --socket S`。若插件在内存保存状态并声明了标准 `initial` 与 `close`，重载会同步执行旧 `close` → 新 `initial` 完成交接；否则内存状态会丢失。
+7. **启动并验证**：`$CLEVIS plugin load <package-dir>`（写入 kernel 全局仓库）→ `$CLEVIS vkernel install default <plugin-id>` → `$CLEVIS vkernel start default` → `$CLEVIS vkernel grant default cli <service>` → `$CLEVIS vkernel call default <service> <method> --payload ...`。修改插件后重新 `plugin load` 并用 `vkernel stop/start` 重启实例使新 pin 生效。
 8. **（多插件仓库）Bundle**：仓库根写 `bundle.clevis`（`bundle <id> <version>` + `description` + `plugins { 相对目录... }`）；`clevis rpc generate <bundle-dir>` 会处理全部成员。
 
-签名（strict 模式）：`clevis trust keygen --out key`（生成 `key` 与 `key.pub`）→ `clevis trust sign <lib.so> --key key`（写 `<lib.so>.sig`）→ host conf `trusted_keys <key.pub>` + `trust_policy strict`。permissive 模式下未签名可加载，但库里带有**不受信** `.sig` 反而会被拒。
+签名（strict 模式）：`clevis trust keygen --out key`（生成 `key` 与 `key.pub`）→ `clevis trust sign <lib.so> --key key`（写 `<lib.so>.sig`）→ profile conf `trusted_keys <key.pub>` + `trust_policy strict`。permissive 模式下未签名可加载，但库里带有**不受信** `.sig` 反而会被拒。
 
 ## 7. 常见坑（高频）
 
@@ -178,10 +177,10 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 - `clevis build --backend cargo` 会 spawn 裸 `cargo`/`rustc`：本机若默认 `stable` 工具链损坏，先 `export PATH=<1.100.1 toolchain>/bin:$PATH RUSTC=... RUSTUP_TOOLCHAIN=1.100.1`。
 - `clevis install` 的参数是 **artifactDir**（含 `plugin.clevis` 的目录，即 `<out>/<id>/<version>-<sha12>/`），不是 `--out` 根；保留 id（`host`、`cli`、`cli-control`、`nexusdb`、`plugin-bridge`）与系统清单不能由普通 CLI 安装。
 - `sdk pack` 不生成归档；C/C++ SDK 只给原始 bytes 的 `Transport`/`Client`/`ServerHandler` 骨架，没有 bincode codec、没有 CMake；Rust 生成的 import client 只有同步方法，async/stream 直接用 `HostContext`。
-- `clevis config set <id> --json '<文本>'` 中 `--json` 的值就是配置**字符串本身**（原样保存），也可 `--file`；`--no-reload` 可跳过热应用。
+- `clevis vkernel config set <id> <plugin-id> --value '<文本>'`（或 `--file`）把配置写入该 v-kernel 的插件配置；`clevis config set` 对当前 v-kernel 提供兼容映射。
 - apply 用 `apiVersion: clevis/v1`，kind 仅 `Plugin`/`Grant`/`Delete`；`Plugin.spec.manifest` 是**路径**不是内联 DSL；`Grant` 以 `metadata.name` 为被授权插件并**整组替换**其直接 grant；`Delete.spec.targetKind` 为 `Plugin|Grant`；`--dry-run`/`--prune` 是 CLI 参数。
-- 报错速查：`AUTH_FAILED` → token/socket 不匹配；`PERMISSION_DENIED` → 缺 grant/scope 或 `/system` 边界；`POLICY_DENIED` → 插件 `import` 未声明目标路径；`NOT_FOUND` → 无路由/mount 改了/未启用；`mount conflict` / `provider conflict` → 路径冲突；`service ... is outside mount` → provide 不在 mount 下。完整表见 [references/cli-workflows.md](references/cli-workflows.md)。
+- 报错速查：`AUTH_FAILED` → token/socket 不匹配；`PERMISSION_DENIED` → 缺 vkernel grant 或 `/system`/`/common` 边界；`NOT_SUPPORTED` → 旧 HostSystem 控制方法已删除（使用 `kernel.*`/`vkernel.*`）；`NOT_FOUND` → 插件未安装到实例或未启动；`PIN_MISMATCH` / `ARTIFACT_MISSING` → 仓储插件与实例 pin 不一致。完整表见 [references/cli-workflows.md](references/cli-workflows.md)。
 - worker（plugin-bridge）进程内插件可用普通 RPC/state/event/async/stream/caller，但 `shm_*`、gateway、kernel data/service 返回 `NOT_SUPPORTED`，`grant/revoke` 与 `bridge_call` 被拒；不要把这些插件放进 worker。没有独立 `clevis-worker` 二进制，也没有 `CLEVIS_WORKER`/`bridge_worker` 配置；worker 由 `plugin-bridge` 内嵌运行时以 `clevis-host plugin-process` 启动。
-- `/common/cicd` 是 `kernel-internal` 插件，只由 legacy `clevis-host serve --config` 加载，不出现在 `serve --headless` v-kernel 控制面；构建 installers 需按平台运行（Linux 出 deb/rpm，Windows 出 exe，需要 `dpkg-deb`/`makensis`）。
+- `/common/cicd` 的安装包构建库由独立 `clevis-packager` 复用，不再通过宿主控制面加载；构建 installers 需按平台运行（Linux 出 deb/rpm，Windows 出 exe，需要 `dpkg-deb`/`makensis`）。
 - 文档可能滞后（`PluginApi` 没有 `status` 函数；旧资料称 `initial` 不会自动执行已过时，现标准 `initial` 会自动调用）。**以源码与实测为准**，参考文件已按当前源码校正。
 - 代码生成器已知缺陷：`clevis sdk generate --lang typescript --mode both` 当前会把 Rust 调试结构拼进 `PROVIDES` 导致生成的 TS 文件不可编译（`sdk check` 只比对内容 hash，不做编译检查）；使用 TypeScript SDK 前必须实编译/审阅产物，或优先用 C/C++/Python/Rust。

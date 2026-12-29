@@ -563,7 +563,7 @@ fn plan_artifact(
             }
             let filename = installer_filename(format, &spec.name, &version, platform)?;
             let out = out_dir.join(filename);
-            let (clevis_binary, clevis_host_binary, resolved_bin_dir) =
+            let (clevis_binary, clevis_host_binary, clevis_desktop_binary, resolved_bin_dir) =
                 resolve_installer_binaries(spec, input, workspace, platform)?;
             let install_scripts = if format.is_portable() {
                 spec.install_scripts.unwrap_or(true)
@@ -584,6 +584,8 @@ fn plan_artifact(
                     bin_dir: resolved_bin_dir.display().to_string(),
                     clevis_binary: clevis_binary.display().to_string(),
                     clevis_host_binary: clevis_host_binary.display().to_string(),
+                    clevis_desktop_binary: clevis_desktop_binary
+                        .map(|path| path.display().to_string()),
                     install_scripts,
                 }),
                 plugins,
@@ -597,7 +599,7 @@ fn resolve_installer_binaries(
     input: &BuildInput,
     workspace: &Path,
     platform: Platform,
-) -> Result<(PathBuf, PathBuf, PathBuf), RpcError> {
+) -> Result<(PathBuf, PathBuf, Option<PathBuf>, PathBuf), RpcError> {
     if let Some(binaries) = &spec.binaries {
         let clevis_raw = binaries.clevis.as_deref().ok_or_else(|| {
             RpcError::new(
@@ -619,11 +621,15 @@ fn resolve_installer_binaries(
         })?;
         let clevis = resolve_path(workspace, clevis_raw)?;
         let host = resolve_path(workspace, host_raw)?;
+        let desktop = match binaries.clevis_desktop.as_deref() {
+            Some(raw) => Some(resolve_path(workspace, raw)?),
+            None => default_desktop_binary(&clevis, platform),
+        };
         let bin_dir = clevis
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| workspace.to_path_buf());
-        return Ok((clevis, host, bin_dir));
+        return Ok((clevis, host, desktop, bin_dir));
     }
     let bin_dir_raw = spec
         .bin_dir
@@ -636,7 +642,13 @@ fn resolve_installer_binaries(
     let (clevis_name, host_name) = platform.binary_names();
     let clevis = bin_dir.join(clevis_name);
     let host = bin_dir.join(host_name);
-    Ok((clevis, host, bin_dir))
+    let desktop = default_desktop_binary(&bin_dir, platform);
+    Ok((clevis, host, desktop, bin_dir))
+}
+
+fn default_desktop_binary(bin_dir: &Path, platform: Platform) -> Option<PathBuf> {
+    let candidate = bin_dir.join(platform.desktop_binary_name());
+    candidate.is_file().then_some(candidate)
 }
 
 fn select_plugins(

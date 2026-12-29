@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
+# LEGACY: exercises removed HostSystem control flows; not yet migrated to Kernel-only serve (not run by CI/release).
 # Real GPUI acceptance for the media fixture: three-column home layout, embedded
 # PNG/SVG rasterization, scroll container, overlay pet anchoring/motion and
 # real X11 mouse interaction with the overlay.
 #
-# Requires an X11 DISPLAY (use Xvfb in headless environments), xdotool, python3
+# Requires an X11 DISPLAY (use Xvfb in display-less environments), xdotool, python3
 # and built release binaries:
 #   cargo build --release -p clevis-cli -p clevis-host -p clevis-system-nexusdb \
 #     -p clevis-ui-bridge -p clevis-ui-demo -p clevis-ui-renderer
