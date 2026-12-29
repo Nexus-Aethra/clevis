@@ -606,6 +606,7 @@ const WIN_NSIS_TEMPLATE: &str = r#"Unicode true
 Name "Clevis @VERSION@"
 OutFile "@OUT_FILE@"
 InstallDir "$LOCALAPPDATA\Clevis"
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\@PACKAGE_KEY@" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
@@ -621,13 +622,18 @@ Function .onInit
     FileOpen $0 "$INSTDIR\VERSION" r
     FileRead $0 $1
     FileClose $0
-    MessageBox MB_YESNO "Detected existing Clevis installation at $INSTDIR (version $1).$\r$\nUpdate to @VERSION@?" IDYES clevis_no_existing
+    MessageBox MB_YESNO "Detected existing Clevis installation at $INSTDIR (version $1).$\r$\nUpdate to @VERSION@?" /SD IDYES IDYES clevis_no_existing
     Abort
   clevis_no_existing:
 FunctionEnd
 
 Section "Install"
   SetOutPath "$INSTDIR"
+  IfFileExists "$INSTDIR\VERSION" 0 clevis_clean_install
+    nsExec::Exec 'taskkill /F /IM clevis-host.exe /T'
+    nsExec::Exec 'taskkill /F /IM clevis-desktop.exe /T'
+    Sleep 800
+  clevis_clean_install:
   File /r "payload\*.*"
   FileOpen $0 "$INSTDIR\.config" w
   FileWrite $0 "plugin_repo=$INSTDIR\plugins$\r$\n"
@@ -648,6 +654,9 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  nsExec::Exec 'taskkill /F /IM clevis-host.exe /T'
+  nsExec::Exec 'taskkill /F /IM clevis-desktop.exe /T'
+  Sleep 800
   RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\plugins"
   RMDir /r "$INSTDIR\share"

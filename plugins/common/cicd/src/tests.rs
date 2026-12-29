@@ -442,6 +442,9 @@ fn windows_installer_script_contains_payload_and_config() {
     let out = temp.path().join("setup.exe");
     let script = native_installer::render_windows_nsis_script(&artifact, &out).unwrap();
     assert!(script.contains("InstallDir \"$LOCALAPPDATA\\Clevis\""));
+    assert!(script.contains("InstallDirRegKey HKCU"));
+    assert!(script.contains("taskkill /F /IM clevis-host.exe /T"));
+    assert!(script.contains("/SD IDYES"));
     assert!(script.contains("File /r \"payload\\*.*\""));
     assert!(script.contains("plugin_repo=$INSTDIR\\plugins"));
     assert!(script.contains("framework_version=1.2.3"));
