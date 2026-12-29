@@ -199,6 +199,24 @@ impl Manifest {
                     message: "initial interface requires at least one method".into(),
                 });
             }
+            if is_initial {
+                if let Some(method) = service
+                    .methods
+                    .iter()
+                    .find(|method| method.name == "initial")
+                {
+                    if method.kind != MethodKind::Rpc
+                        || method.input != "bytes"
+                        || method.output != "bytes"
+                    {
+                        return Err(ManifestError::Invalid {
+                            line,
+                            message: "standard initial hook requires rpc initial(bytes) -> bytes"
+                                .into(),
+                        });
+                    }
+                }
+            }
             if is_close {
                 let Some(method) = service.methods.first() else {
                     return Err(ManifestError::Invalid {

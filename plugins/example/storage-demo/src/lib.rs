@@ -14,6 +14,9 @@ const STORAGE_PATH: &str = "/demo/storage-demo";
 
 struct StorageDemo {
     host: HostContext,
+    /// In-memory state that would be lost on reload unless close persists it
+    /// and the next generation's standard initial hook restores it.
+    remembered: String,
 }
 
 impl Plugin for StorageDemo {
@@ -22,7 +25,10 @@ impl Plugin for StorageDemo {
     const CAPABILITIES: u64 = clevis_plugin_sdk::clevis_abi::CAP_SYNC;
 
     fn new(host: HostContext, _config: &[u8]) -> Result<Self, RpcError> {
-        Ok(Self { host })
+        Ok(Self {
+            host,
+            remembered: String::new(),
+        })
     }
 
     fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
@@ -71,6 +77,32 @@ impl Plugin for StorageDemo {
                     keys: response.keys,
                 })
             }
+            (demo_storage_demo::PATH, demo_storage_demo::REMEMBER) => {
+                self.remembered = String::from_utf8_lossy(&request.payload).into_owned();
+                Ok(self.remembered.as_bytes().to_vec())
+            }
+            (demo_storage_demo::PATH, demo_storage_demo::RECALL) => {
+                Ok(self.remembered.as_bytes().to_vec())
+            }
+            (common_initial_storage_demo::PATH, common_initial_storage_demo::INITIAL) => {
+                // Restore the in-memory field persisted by close. A fresh host
+                // may load before the storage grant is applied; treat that as
+                // an empty checkpoint instead of blocking plugin startup.
+                match StorageClient::new(&self.host).get(&StorageGetRequest {
+                    path: STORAGE_PATH.into(),
+                    key: "memory".into(),
+                }) {
+                    Ok(response) if response.found => {
+                        self.remembered = String::from_utf8_lossy(&response.payload).into_owned();
+                        Ok(b"restored".to_vec())
+                    }
+                    Ok(_) => Ok(b"initialized".to_vec()),
+                    Err(error) if error.code == "PERMISSION_DENIED" => {
+                        Ok(b"initial skipped without storage grant".to_vec())
+                    }
+                    Err(error) => Err(error),
+                }
+            }
             (common_initial_storage_demo::PATH, common_initial_storage_demo::BOOTSTRAP) => {
                 let payload = String::from_utf8_lossy(&request.payload).into_owned();
                 let ok = StorageClient::new(&self.host).put(&StoragePutRequest {
@@ -92,6 +124,14 @@ impl Plugin for StorageDemo {
                 })?;
                 if !ok {
                     return Err(RpcError::new("CLOSE", "storage put returned false"));
+                }
+                let saved = StorageClient::new(&self.host).put(&StoragePutRequest {
+                    path: STORAGE_PATH.into(),
+                    key: "memory".into(),
+                    payload: self.remembered.as_bytes().to_vec(),
+                })?;
+                if !saved {
+                    return Err(RpcError::new("CLOSE", "storage put memory returned false"));
                 }
                 Ok(b"closed".to_vec())
             }

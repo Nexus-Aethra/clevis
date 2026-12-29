@@ -122,6 +122,7 @@ pub struct Generation {
     pub interface_hash: u64,
     pub state_schema: u32,
     pub priority: u32,
+    pub(crate) concurrency: usize,
     pub declared_mount: Option<String>,
     pub system: bool,
     pub layer: clevis_manifest::Layer,
@@ -137,12 +138,20 @@ pub struct Generation {
     state: AtomicU8,
     active_calls: AtomicUsize,
     close_notified: AtomicBool,
+    rollback_pinned: AtomicBool,
     execution: GenerationExecution,
 }
 
 pub(super) enum CloseNotification {
     NotDeclared,
     AlreadyNotified,
+    Completed,
+    TimedOut,
+    Failed(String),
+}
+
+pub(super) enum InitialNotification {
+    NotDeclared,
     Completed,
     TimedOut,
     Failed(String),
@@ -171,6 +180,7 @@ impl Generation {
             interface_hash: spec.interface_hash,
             state_schema: spec.state_schema,
             priority: spec.priority,
+            concurrency: spec.concurrency,
             declared_mount: spec.declared_mount.clone(),
             system: spec.system,
             layer: spec.layer,
@@ -186,6 +196,7 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Preparing as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
+            rollback_pinned: AtomicBool::new(false),
             execution: GenerationExecution::Local {
                 pool: GenerationPool {
                     idle: Mutex::new(instances),
@@ -218,6 +229,7 @@ impl Generation {
             interface_hash: spec.interface_hash,
             state_schema: spec.state_schema,
             priority: spec.priority,
+            concurrency: spec.concurrency,
             declared_mount: spec.declared_mount.clone(),
             system: spec.system,
             layer: spec.layer,
@@ -233,6 +245,7 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Preparing as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
+            rollback_pinned: AtomicBool::new(false),
             execution: GenerationExecution::Remote {
                 client,
                 plugin_id: spec.id.clone(),
@@ -267,6 +280,37 @@ impl Generation {
 
     pub fn active_calls(&self) -> usize {
         self.active_calls.load(Ordering::Acquire)
+    }
+
+    fn reset_close_notified(&self) {
+        self.close_notified.store(false, Ordering::Release);
+    }
+
+    fn pin_rollback(&self) -> bool {
+        self.rollback_pinned
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn unpin_rollback(&self) {
+        self.rollback_pinned.store(false, Ordering::Release);
+    }
+
+    fn is_rollback_pinned(&self) -> bool {
+        self.rollback_pinned.load(Ordering::Acquire)
+    }
+
+    fn has_standard_initial_hook(&self) -> bool {
+        let service = format!("/common/initial/{}", self.plugin_id);
+        self.interfaces().iter().any(|entry| {
+            (entry.path == service || entry.logical_path == service)
+                && entry.methods.iter().any(|method| {
+                    method.name == "initial"
+                        && method.kind == "rpc"
+                        && method.input == "bytes"
+                        && method.output == "bytes"
+                })
+        })
     }
 
     pub fn services(&self) -> Vec<String> {
@@ -465,7 +509,7 @@ impl Generation {
                 }
             }
             GenerationExecution::Local { pool, .. } => {
-                let instances: Vec<PluginInstance> = {
+                let mut instances: Vec<PluginInstance> = {
                     let mut idle = match pool.idle.lock() {
                         Ok(guard) => guard,
                         Err(_) => {
@@ -484,7 +528,7 @@ impl Generation {
                     .spawn(move || {
                         let _caller_scope = crate::host_api::enter_invocation_caller("host");
                         let mut first_error: Option<String> = None;
-                        for mut instance in instances {
+                        for instance in instances.iter_mut() {
                             let request = RpcRequest {
                                 version: RPC_VERSION,
                                 id: 1,
@@ -512,19 +556,179 @@ impl Generation {
                                     }
                                 }
                             }
-                            drop(instance);
                         }
-                        let _ = tx.send(first_error);
+                        let _ = tx.send((first_error, instances));
                     });
                 if let Err(error) = spawn {
                     return CloseNotification::Failed(format!("spawn close worker: {error}"));
                 }
                 match rx.recv_timeout(timeout) {
-                    Ok(None) => CloseNotification::Completed,
-                    Ok(Some(error)) => CloseNotification::Failed(error),
+                    Ok((None, instances)) => {
+                        if let Ok(mut idle) = pool.idle.lock() {
+                            idle.extend(instances);
+                            pool.available.notify_all();
+                        }
+                        CloseNotification::Completed
+                    }
+                    Ok((Some(error), instances)) => {
+                        if let Ok(mut idle) = pool.idle.lock() {
+                            idle.extend(instances);
+                            pool.available.notify_all();
+                        }
+                        CloseNotification::Failed(error)
+                    }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => CloseNotification::TimedOut,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                         CloseNotification::Failed("close worker disconnected".into())
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends the standard manifest `initial` restore hook
+    /// (`/common/initial/<plugin_id>::initial`) to every pooled local instance
+    /// or to the remote worker generation and waits up to `timeout`. Plugins
+    /// that only declare custom initialization methods are left untouched.
+    pub(super) fn notify_initial(
+        &self,
+        reason: &str,
+        previous_version: Option<&str>,
+        timeout: Duration,
+    ) -> InitialNotification {
+        if !self.has_standard_initial_hook() {
+            return InitialNotification::NotDeclared;
+        }
+        let service = format!("/common/initial/{}", self.plugin_id);
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "plugin_id": self.plugin_id,
+            "reason": reason,
+            "version": self.version,
+            "previous_version": previous_version,
+            "timeout_ms": timeout.as_millis() as u64,
+        }))
+        .unwrap_or_default();
+        match &self.execution {
+            GenerationExecution::Remote {
+                client,
+                plugin_id,
+                generation_id,
+                ..
+            } => {
+                let client = client.clone();
+                let plugin_id = plugin_id.clone();
+                let generation_id = *generation_id;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let spawn = std::thread::Builder::new()
+                    .name(format!("clevis-initial-{}", self.plugin_id))
+                    .spawn(move || {
+                        let request = RpcRequest {
+                            version: RPC_VERSION,
+                            id: 1,
+                            service,
+                            method: "initial".into(),
+                            payload,
+                        };
+                        let result = match client.invoke(&plugin_id, generation_id, "host", request)
+                        {
+                            Ok(response) if response.ok => Ok(()),
+                            Ok(response) => Err(response
+                                .error
+                                .map(|error| error.to_string())
+                                .unwrap_or_else(|| "initial handler returned an error".into())),
+                            Err(error) => Err(error.to_string()),
+                        };
+                        let _ = tx.send(result);
+                    });
+                if let Err(error) = spawn {
+                    return InitialNotification::Failed(format!("spawn initial worker: {error}"));
+                }
+                match rx.recv_timeout(timeout) {
+                    Ok(Ok(())) => InitialNotification::Completed,
+                    Ok(Err(error)) => InitialNotification::Failed(error),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        InitialNotification::TimedOut
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        InitialNotification::Failed("initial worker disconnected".into())
+                    }
+                }
+            }
+            GenerationExecution::Local { pool, .. } => {
+                let mut instances: Vec<PluginInstance> = {
+                    let mut idle = match pool.idle.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return InitialNotification::Failed("instance pool poisoned".into())
+                        }
+                    };
+                    idle.drain(..).collect()
+                };
+                if instances.is_empty() {
+                    return InitialNotification::Failed(
+                        "no idle plugin instances available for initial hook".into(),
+                    );
+                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let spawn = std::thread::Builder::new()
+                    .name(format!("clevis-initial-{}", self.plugin_id))
+                    .spawn(move || {
+                        let _caller_scope = crate::host_api::enter_invocation_caller("host");
+                        let mut first_error: Option<String> = None;
+                        for instance in instances.iter_mut() {
+                            let request = RpcRequest {
+                                version: RPC_VERSION,
+                                id: 1,
+                                service: service.clone(),
+                                method: "initial".into(),
+                                payload: payload.clone(),
+                            };
+                            match instance.invoke(request) {
+                                Ok(response) if response.ok => {}
+                                Ok(response) => {
+                                    if first_error.is_none() {
+                                        first_error = Some(
+                                            response
+                                                .error
+                                                .map(|error| error.to_string())
+                                                .unwrap_or_else(|| {
+                                                    "initial handler returned an error".into()
+                                                }),
+                                        );
+                                    }
+                                }
+                                Err(error) => {
+                                    if first_error.is_none() {
+                                        first_error = Some(error.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        let _ = tx.send((first_error, instances));
+                    });
+                if let Err(error) = spawn {
+                    return InitialNotification::Failed(format!("spawn initial worker: {error}"));
+                }
+                match rx.recv_timeout(timeout) {
+                    Ok((None, instances)) => {
+                        if let Ok(mut idle) = pool.idle.lock() {
+                            idle.extend(instances);
+                            pool.available.notify_all();
+                        }
+                        InitialNotification::Completed
+                    }
+                    Ok((Some(error), instances)) => {
+                        if let Ok(mut idle) = pool.idle.lock() {
+                            idle.extend(instances);
+                            pool.available.notify_all();
+                        }
+                        InitialNotification::Failed(error)
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        InitialNotification::TimedOut
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        InitialNotification::Failed("initial worker disconnected".into())
                     }
                 }
             }
@@ -597,6 +801,7 @@ impl Generation {
             interface_hash: 0,
             state_schema: 1,
             priority: 0,
+            concurrency: 1,
             declared_mount: None,
             system: false,
             layer: clevis_manifest::Layer::VKernel,
@@ -612,6 +817,7 @@ impl Generation {
             state: AtomicU8::new(GenerationState::Accepting as u8),
             active_calls: AtomicUsize::new(0),
             close_notified: AtomicBool::new(false),
+            rollback_pinned: AtomicBool::new(false),
             execution: GenerationExecution::Local {
                 pool: GenerationPool {
                     idle: Mutex::new(Vec::new()),
@@ -713,6 +919,12 @@ pub struct Runtime {
     /// governed by the same declaration check as loaded plugins.
     pending_imports: Mutex<HashMap<String, Vec<String>>>,
     retired: Mutex<Vec<Arc<Generation>>>,
+    /// Generations currently quiescing for a synchronized reload handoff.
+    /// Requests that resolve to one of these generations wait until the
+    /// handoff finishes (commit or abort) instead of failing or racing close.
+    handoff: Mutex<HashSet<u64>>,
+    handoff_cv: Condvar,
+    reaper_gate: Mutex<()>,
     next_generation: AtomicU64,
     retire_delay: Duration,
     drain_timeout: Duration,
