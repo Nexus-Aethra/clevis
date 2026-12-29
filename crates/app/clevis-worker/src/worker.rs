@@ -1,6 +1,6 @@
 //! Out-of-process plugin worker for the plugin-bridge system plugin.
 //!
-//! The worker connects to the bridge Unix socket, receives `WorkerCommand`
+//! The worker connects to the bridge endpoint, receives `WorkerCommand`
 //! frames, loads native plugin cdylibs, and exposes a HostApi implementation
 //! that tunnels every host operation back through `WorkerHostCall` frames.
 
@@ -14,17 +14,16 @@ use clevis_bridge_protocol::{
     read_frame, write_frame, BridgeHostCall, BridgeHostOp, BridgeHostResult, ClientMessage,
     RemotePluginSpec, ServerMessage, WorkerCommand, WorkerLoadReady, BRIDGE_PROTOCOL_VERSION,
 };
+use clevis_platform::library::{LibraryError, NativeLibrary};
+use clevis_platform::local::LocalStream;
 use clevis_rpc::{decode_request, RpcError, RpcRequest};
-use clevis_trust::{hex_encode, sha256_bytes};
-use libloading::os::unix::{Library, Symbol, RTLD_LOCAL, RTLD_NOW};
+use libloading::Symbol;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::os::raw::c_int;
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -59,7 +58,7 @@ fn current_caller() -> Option<String> {
 }
 
 struct TransportState {
-    writer: UnixStream,
+    writer: LocalStream,
     pending: HashMap<u64, Sender<BridgeHostResult>>,
     closed: bool,
 }
@@ -70,7 +69,7 @@ struct Transport {
 }
 
 impl Transport {
-    fn new(writer: UnixStream) -> Self {
+    fn new(writer: LocalStream) -> Self {
         Self {
             inner: Mutex::new(TransportState {
                 writer,
@@ -158,11 +157,7 @@ struct WorkerHostCtx {
 }
 
 struct WorkerLibrary {
-    _library: Mutex<Library>,
-    // Keep the verified descriptor open so a later load cannot reuse the same
-    // `/proc/self/fd/N` path string for a different inode (glibc deduplicates
-    // dlopen handles by path name).
-    _file: File,
+    _library: Mutex<NativeLibrary>,
 }
 
 // The library handle is only used while a plugin instance is alive; the slot
@@ -253,7 +248,7 @@ pub fn run(socket_path: &str, group_id: &str, worker_id: &str, token: &str) -> R
                 let transport = transport.clone();
                 let registry = registry.clone();
                 thread::Builder::new()
-                    .name(format!("clevis-worker-cmd-{id}"))
+                    .name(format!("plugin-bridge-worker-cmd-{id}"))
                     .spawn(move || {
                         let result = execute_command(&transport, &registry, command);
                         let _ = transport.send(ClientMessage::WorkerReply { id, result });
@@ -267,7 +262,7 @@ pub fn run(socket_path: &str, group_id: &str, worker_id: &str, token: &str) -> R
             Ok(Some(ServerMessage::HostResponse { .. })) => {}
             Ok(None) => break,
             Err(error) => {
-                eprintln!("clevis-worker: bridge read failed: {error}");
+                eprintln!("plugin-bridge worker: bridge read failed: {error}");
                 break;
             }
         }
@@ -276,10 +271,10 @@ pub fn run(socket_path: &str, group_id: &str, worker_id: &str, token: &str) -> R
     Ok(())
 }
 
-fn connect_with_retry(socket_path: &str) -> Result<UnixStream, String> {
+fn connect_with_retry(socket_path: &str) -> Result<LocalStream, String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match UnixStream::connect(socket_path) {
+        match LocalStream::connect(Path::new(socket_path)) {
             Ok(stream) => return Ok(stream),
             Err(error) if Instant::now() < deadline => {
                 let _ = error;
@@ -381,55 +376,40 @@ fn load_plugin(
     transport: &Arc<Transport>,
     spec: &RemotePluginSpec,
 ) -> Result<PluginSlot, RpcError> {
-    let mut file = File::open(&spec.library_path).map_err(|error| {
-        RpcError::new(
-            "LOAD_ERROR",
-            format!("open plugin library {}: {error}", spec.library_path),
-        )
-    })?;
-    if !spec.artifact_hash.is_empty() {
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(|error| {
-            RpcError::new(
+    // The platform loader verifies the artifact hash and loads exactly the
+    // bytes that were hashed (Linux `/proc/self/fd` inode, Windows private
+    // verified copy + `LoadLibraryExW`).
+    let library = NativeLibrary::load_verified(Path::new(&spec.library_path), &spec.artifact_hash)
+        .map_err(|error| match error {
+            LibraryError::Io(error) => RpcError::new(
                 "LOAD_ERROR",
-                format!("read plugin library {}: {error}", spec.library_path),
-            )
-        })?;
-        let actual = hex_encode(&sha256_bytes(&bytes));
-        if actual != spec.artifact_hash {
-            return Err(RpcError::new(
+                format!("open plugin library {}: {error}", spec.library_path),
+            ),
+            LibraryError::HashMismatch { actual } => RpcError::new(
                 "ABI_MISMATCH",
                 format!(
                     "artifact hash mismatch for {}: worker computed {actual}, expected {}",
                     spec.plugin_id, spec.artifact_hash
                 ),
-            ));
-        }
-        file.seek(SeekFrom::Start(0)).map_err(|error| {
-            RpcError::new(
+            ),
+            LibraryError::Load(message) => RpcError::new(
                 "LOAD_ERROR",
-                format!("rewind plugin library {}: {error}", spec.library_path),
-            )
-        })?;
-    }
-    // Resolve through the already-open file descriptor so the bytes that were
-    // hashed are the exact inode that dlopen maps, avoiding a path swap between
-    // verification and execution.
-    let load_path = format!("/proc/self/fd/{}", file.as_raw_fd());
-    let library =
-        unsafe { Library::open(Some(&load_path), RTLD_LOCAL | RTLD_NOW) }.map_err(|error| {
-            RpcError::new(
-                "LOAD_ERROR",
-                format!("open plugin library {}: {error}", spec.library_path),
-            )
+                format!("open plugin library {}: {message}", spec.library_path),
+            ),
         })?;
     let (api, descriptor) = unsafe {
-        let entry: Symbol<PluginEntryFn> = library.get(PLUGIN_ENTRY_SYMBOL).map_err(|error| {
-            RpcError::new("ABI_MISMATCH", format!("missing entry symbol: {error}"))
-        })?;
+        let entry: Symbol<PluginEntryFn> =
+            library
+                .library()
+                .get(PLUGIN_ENTRY_SYMBOL)
+                .map_err(|error| {
+                    RpcError::new("ABI_MISMATCH", format!("missing entry symbol: {error}"))
+                })?;
         let api = entry();
-        let descriptor_fn: Symbol<PluginDescriptorFn> =
-            library.get(PLUGIN_DESCRIPTOR_SYMBOL).map_err(|error| {
+        let descriptor_fn: Symbol<PluginDescriptorFn> = library
+            .library()
+            .get(PLUGIN_DESCRIPTOR_SYMBOL)
+            .map_err(|error| {
                 RpcError::new(
                     "ABI_MISMATCH",
                     format!("missing descriptor symbol: {error}"),
@@ -457,7 +437,6 @@ fn load_plugin(
     let capabilities = descriptor.capabilities;
     let shared_library = Arc::new(WorkerLibrary {
         _library: Mutex::new(library),
-        _file: file,
     });
     let host_ctx = Box::new(WorkerHostCtx {
         plugin_id: spec.plugin_id.clone(),
@@ -1294,6 +1273,28 @@ unsafe extern "C" fn host_bridge_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clevis_platform::local::LocalListener;
+
+    fn connected_stream_pair() -> (LocalStream, LocalStream) {
+        static NEXT_PAIR: AtomicU64 = AtomicU64::new(1);
+        let unique = NEXT_PAIR.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir()
+            .join(format!(
+                "clevis-worker-test-{}-{unique}-{nanos}",
+                std::process::id()
+            ))
+            .join("endpoint.sock");
+        let listener = LocalListener::bind(&path).unwrap();
+        let connect_path = path.clone();
+        let client = thread::spawn(move || LocalStream::connect(&connect_path).unwrap());
+        let server = listener.accept().unwrap();
+        let client = client.join().unwrap();
+        (client, server)
+    }
 
     #[test]
     fn write_payload_reports_buffer_too_small_without_copying() {
@@ -1311,7 +1312,7 @@ mod tests {
 
     #[test]
     fn transport_disconnect_wakens_pending_host_call() {
-        let (client, server) = UnixStream::pair().unwrap();
+        let (client, server) = connected_stream_pair();
         let transport = Arc::new(Transport::new(client));
         let caller = transport.clone();
         let call = || BridgeHostCall {

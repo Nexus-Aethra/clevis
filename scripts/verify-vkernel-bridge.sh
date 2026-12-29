@@ -4,13 +4,14 @@
 # hosts.
 #
 #   * alpha loads plugin-bridge, routes /demo/probe to worker group g1 and
-#     executes plugin-bridge-probe inside a real `clevis-worker` child;
+#     executes plugin-bridge-probe inside a real plugin-owned worker child
+#     (`clevis-host plugin-process <plugin-bridge-library> ...`);
 #     ping/state/host_call RPCs cross the bridge and the worker HostApi.
 #   * beta gets its own isolated bridge socket/token but keeps everything
 #     local; no beta worker is ever spawned.
 #   * v-kernel control plane (list/status/start/stop) and data plane
 #     (vk data TablePut/TableGet) stay isolated between alpha and beta.
-#   * stopping a v-kernel / the host leaves no clevis-worker or clevis-host
+#   * stopping a v-kernel / the host leaves no worker child or clevis-host
 #     process behind.
 set -euo pipefail
 
@@ -30,12 +31,12 @@ PROFILE="${CLEVIS_PROFILE:-release}"
 if [ "${CLEVIS_SKIP_BUILD:-0}" != "1" ]; then
   if [ "$PROFILE" = "release" ]; then
     "$CARGO" build --release \
-      -p clevis-cli -p clevis-host -p clevis-worker \
+      -p clevis-cli -p clevis-host \
       -p clevis-bridge-plugin -p clevis-plugin-bridge-probe \
       -p clevis-plugin-a -p clevis-plugin-b >/dev/null
   else
     "$CARGO" build \
-      -p clevis-cli -p clevis-host -p clevis-worker \
+      -p clevis-cli -p clevis-host \
       -p clevis-bridge-plugin -p clevis-plugin-bridge-probe \
       -p clevis-plugin-a -p clevis-plugin-b >/dev/null
   fi
@@ -44,10 +45,8 @@ fi
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/$PROFILE"
 CLEVIS="$TARGET_DIR/clevis"
 HOST="$TARGET_DIR/clevis-host"
-WORKER="$TARGET_DIR/clevis-worker"
 [ -x "$CLEVIS" ] || { echo "missing built CLI: $CLEVIS" >&2; exit 1; }
 [ -x "$HOST" ] || { echo "missing built host: $HOST" >&2; exit 1; }
-[ -x "$WORKER" ] || { echo "missing built worker: $WORKER" >&2; exit 1; }
 
 # Unique per-run directory (mktemp creates it 0700) so concurrent or aborted
 # runs never collide and one run can never delete another's sockets/plugins.
@@ -89,12 +88,13 @@ for _sock_path in "$SOCK" "$ALPHA_BRIDGE_SOCK" "$BETA_BRIDGE_SOCK"; do
   fi
 done
 
-# Workers spawned for THIS run only, matched by the EXT-specific socket
-# prefix, so a same-named clevis-worker on a shared machine cannot cause false
-# failures or be killed by this script.
+# Workers spawned for THIS run only, matched by the plugin-process mode plus
+# the EXT-specific bridge socket prefix, so an unrelated clevis-host process
+# on a shared machine cannot cause false failures or be killed by this script.
 bridge_workers() {
   ps -eo pid=,args= 2>/dev/null \
-    | grep -F "clevis-worker --socket $DATA_DIR/run/bridge-" \
+    | grep -F "plugin-process" \
+    | grep -F -- "--socket $DATA_DIR/run/bridge-" \
     | grep -v grep || true
 }
 bridge_worker_pids() {
@@ -104,23 +104,23 @@ bridge_worker_for() {
   bridge_workers | grep -F "$1" || true
 }
 
-# Decoy worker: same `clevis-worker` basename but its socket lives outside the
-# $DATA_DIR/run/bridge- prefix, so the scoped matcher must never select or kill
-# it. It proves teardown is prefix-scoped rather than a global pkill.
+# Decoy worker: same `plugin-process` worker shape but its socket lives outside
+# the $DATA_DIR/run/bridge- prefix, so the scoped matcher must never select or
+# kill it. It proves teardown is prefix-scoped rather than a global pkill.
 DECOY_PID=""
 DECOY_SOCK="$EXT/decoy/bridge-decoy.sock"
 DECOY_PIDFILE="$EXT/decoy/decoy.pid"
 start_decoy_worker() {
   mkdir -p "$EXT/decoy"
-  cat > "$EXT/decoy/clevis-worker" <<SH
+  cat > "$EXT/decoy/clevis-host" <<SH
 #!/usr/bin/env bash
 echo "\$\$" > "$DECOY_PIDFILE"
 trap 'exit 0' TERM INT
 sleep 300 &
 wait \$!
 SH
-  chmod +x "$EXT/decoy/clevis-worker"
-  setsid "$EXT/decoy/clevis-worker" --socket "$DECOY_SOCK" \
+  chmod +x "$EXT/decoy/clevis-host"
+  setsid "$EXT/decoy/clevis-host" plugin-process decoy-worker --socket "$DECOY_SOCK" \
     </dev/null >/dev/null 2>&1 &
   for _ in $(seq 1 30); do
     [ -s "$DECOY_PIDFILE" ] && break
@@ -434,7 +434,7 @@ vk start alpha >/dev/null
 vk grant alpha plugin-bridge-probe /demo/a >/dev/null
 vk grant alpha plugin-bridge-probe /demo/b >/dev/null
 
-echo "== vk-bridge 3: real clevis-worker child executes probe over the bridge =="
+echo "== vk-bridge 3: real plugin-process worker child executes probe over the bridge =="
 PROBE_PING="$(vk_payload alpha /demo/probe ping --payload from-alpha)"
 assert_eq "$PROBE_PING" 'pong probe: from-alpha' "remote probe ping via worker"
 
@@ -466,17 +466,17 @@ done
 echo "special-character payload preserved without shell evaluation"
 
 WORKER_PID="$(bridge_worker_for bridge-alpha.sock | awk '{print $1}' | head -1)"
-[ -n "$WORKER_PID" ] || { echo "no clevis-worker for alpha bridge socket" >&2; cat "$EXT/host.log" >&2; exit 1; }
+[ -n "$WORKER_PID" ] || { echo "no worker child for alpha bridge socket" >&2; cat "$EXT/host.log" >&2; exit 1; }
 WORKER_PPID="$(ps -o ppid= -p "$WORKER_PID" | tr -d ' ')"
 assert_eq "$WORKER_PPID" "$HOST_PID" "worker is a child of the clevis-host process"
 WORKER_COUNT="$(bridge_worker_pids | wc -l | tr -d ' ')"
 assert_eq "$WORKER_COUNT" "1" "exactly one scoped worker process (alpha g1)"
-# The selector must not emit duplicate PIDs, and the process name must be the
-# expected binary (comm is truncated to 15 chars; "clevis-worker" is 13).
+# The selector must not emit duplicate PIDs, and the child re-execs the host
+# binary in its generic plugin-process mode (no standalone worker binary).
 DUP_PIDS="$(bridge_worker_pids | sort | uniq -d)"
 assert_eq "$DUP_PIDS" "" "scoped worker PIDs are unique"
 WORKER_COMM="$(ps -o comm= -p "$WORKER_PID" 2>/dev/null | tr -d '[:space:]')"
-assert_eq "$WORKER_COMM" "clevis-worker" "worker process comm is clevis-worker"
+assert_eq "$WORKER_COMM" "clevis-host" "worker process re-execs clevis-host"
 
 PROBE_STATE_SET="$(vk_payload alpha /demo/probe state_set --payload 'k1=v1')"
 assert_contains "$PROBE_STATE_SET" 'ok' "remote probe state_set"
@@ -588,7 +588,7 @@ vk stop beta >/dev/null 2>&1 || true
 teardown
 # Scoped post-teardown verification (shared-machine safe; no global pgrep -x).
 WORKERS_LEFT="$(bridge_worker_pids)"
-assert_eq "$WORKERS_LEFT" "" "no clevis-worker for this run after host stop"
+assert_eq "$WORKERS_LEFT" "" "no worker child for this run after host stop"
 if [ -n "$HOST_PID" ] && kill -0 "$HOST_PID" 2>/dev/null; then
   echo "ASSERT FAILED: clevis-host $HOST_PID still running after stop" >&2
   ps -o pid=,args= -p "$HOST_PID" >&2 || true
@@ -596,7 +596,8 @@ if [ -n "$HOST_PID" ] && kill -0 "$HOST_PID" 2>/dev/null; then
 fi
 
 # The out-of-scope decoy must still be alive after scoped teardown: teardown
-# only signals PIDs matched under $DATA_DIR/run/bridge-*, never a global pkill.
+# only signals plugin-process workers matched under $DATA_DIR/run/bridge-*,
+# never a global pkill.
 if [ -n "$DECOY_PID" ] && kill -0 "$DECOY_PID" 2>/dev/null; then
   echo "decoy worker $DECOY_PID survived scoped teardown (scope isolation OK)"
 else

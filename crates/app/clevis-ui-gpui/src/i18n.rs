@@ -70,6 +70,22 @@ fn localize_zh(text: &str) -> String {
         "Settings" => "设置".into(),
         "Close settings" => "关闭设置".into(),
         "Core" => "核心".into(),
+        "Instances" => "实例".into(),
+        "Active instances" => "激活实例".into(),
+        "Active" => "激活".into(),
+        "No active v-kernel instances." => "当前没有激活的 v-kernel 实例。".into(),
+        "No v-kernel instances yet." => "尚无 v-kernel 实例。".into(),
+        "Active v-kernel instances and their plugin trees. Select an instance to inspect the plugins mounted in it." => {
+            "当前激活的 v-kernel 实例及其插件树。选择实例可查看其挂载的插件。".into()
+        }
+        "Plugin tree" => "插件树".into(),
+        "No plugins are installed in this instance." => "此实例中尚未安装插件。".into(),
+        "Loading plugin tree…" => "正在加载插件树…".into(),
+        "Loading instances…" => "正在加载实例…".into(),
+        "bootstrap" => "引导注入".into(),
+        "loaded" => "已加载".into(),
+        "selected" => "已选择".into(),
+        "Unavailable" => "不可用".into(),
         "General" => "通用".into(),
         "Kernel" => "内核".into(),
         "Data location" => "数据位置".into(),
@@ -412,6 +428,9 @@ mod tests {
         assert_eq!(localize_zh("Enable autostart"), "启用自动启动");
         assert_eq!(localize_zh("Disable autostart"), "停用自动启动");
         assert_eq!(localize_zh("Enabled"), "已启用");
+        assert_eq!(localize_zh("loaded"), "已加载");
+        assert_eq!(localize_zh("selected"), "已选择");
+        assert_eq!(localize_zh("Unavailable"), "不可用");
         assert_eq!(localize_zh("Disabled"), "已禁用");
         assert_eq!(localize_zh("Autostart on"), "自动启动：开");
         assert_eq!(localize_zh("Autostart off"), "自动启动：关");

@@ -15,7 +15,7 @@ export RUSTC="${RUSTC:-/home/wpp/.rustup/toolchains/1.100.1-x86_64-unknown-linux
 
 if [ "${CLEVIS_SKIP_BUILD:-0}" != "1" ]; then
   "$CARGO" build --release \
-    -p clevis-cli -p clevis-host -p clevis-worker -p clevis-bridge-plugin \
+    -p clevis-cli -p clevis-host -p clevis-bridge-plugin \
     -p clevis-plugin-bridge-probe -p clevis-plugin-a -p clevis-plugin-b \
     -p clevis-system-nexusdb -p clevis-cli-control >/dev/null
 fi
@@ -37,13 +37,15 @@ cleanup() {
     kill "$HOST_PID" 2>/dev/null || true
     wait "$HOST_PID" 2>/dev/null || true
   fi
-  pkill -f "clevis-worker --socket $BRIDGE_SOCK" 2>/dev/null || true
+  pkill -f "plugin-process.*--socket $BRIDGE_SOCK" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 install_system_plugin() {
   local id="$1" lib="$2"
-  ln -sf "$ROOT/target/release/$lib" "$EXT/plugins/sys/$id/"
+  # System plugins must live under the host-managed sys/common tree: a
+  # symlink resolving outside it is rejected as an unverified system artifact.
+  cp "$ROOT/target/release/$lib" "$EXT/plugins/sys/$id/"
   cp "plugins/sys/$id/plugin.clevis" "$EXT/plugins/sys/$id/"
 }
 
@@ -363,9 +365,9 @@ assert_contains "$CALL_B" 'pong B' "plugin-b still local after policy changes"
 SHUTDOWN=$(control shutdown)
 assert_contains "$SHUTDOWN" '"ok":true' "shutdown response"
 stop_host
-if pgrep -f "clevis-worker --socket $BRIDGE_SOCK" >/dev/null 2>&1; then
+if pgrep -f "plugin-process.*--socket $BRIDGE_SOCK" >/dev/null 2>&1; then
   echo "ASSERT FAILED: worker process still running after shutdown" >&2
-  pgrep -af "clevis-worker --socket $BRIDGE_SOCK" >&2
+  pgrep -af "plugin-process.*--socket $BRIDGE_SOCK" >&2
   exit 1
 fi
 echo "plugin-bridge e2e verification passed"

@@ -1,25 +1,12 @@
-//! Out-of-process plugin worker for the plugin-bridge system plugin.
+//! Out-of-process plugin worker runtime embedded by plugin-bridge.
 //!
-//! The bridge worker transport is Unix-domain-socket based (peer credentials
-//! and the bridge socket are Unix-only). The full implementation lives in
-//! [`unix`]; on Windows the crate still builds as a host/tooling dependency but
-//! `run` reports an explicit unsupported error instead of pretending to work.
+//! This crate is a library only; there is no standalone `clevis-worker`
+//! binary. `plugin-bridge` links it and exports its process entry through the
+//! host's generic `plugin-process` mechanism. The worker connects to the
+//! bridge endpoint, loads native plugin libraries through
+//! [`clevis_platform::library`], and tunnels every HostApi operation back
+//! through worker host-call frames.
 
-#[cfg(unix)]
-mod unix;
+mod worker;
 
-#[cfg(unix)]
-pub use unix::run;
-
-#[cfg(windows)]
-pub fn run(
-    _socket_path: &str,
-    _group_id: &str,
-    _worker_id: &str,
-    _token: &str,
-) -> Result<(), String> {
-    Err(
-        "clevis-worker bridge transport (Unix domain sockets + SO_PEERCRED) is only supported on Unix-like systems"
-            .into(),
-    )
-}
+pub use worker::run;

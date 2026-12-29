@@ -287,6 +287,34 @@ impl KernelHarness {
         self.kernel.gc_repo(dry_run, retain_revisions, grace_ms)
     }
 
+    pub fn load_plugin_package(
+        &self,
+        source: &Path,
+        message: Option<String>,
+    ) -> Result<crate::KernelPluginLoadReport, CoreError> {
+        self.kernel.load_plugin_package(source, message)
+    }
+
+    pub fn plugin_repository_status(&self) -> Result<crate::KernelRepositoryStatus, CoreError> {
+        self.kernel.plugin_repository_status()
+    }
+
+    pub fn install_plugin(
+        &self,
+        id: &VKernelId,
+        plugin_id: &str,
+    ) -> Result<clevis_rpc::VKernelInfo, CoreError> {
+        self.kernel.install_plugin(id, plugin_id)
+    }
+
+    pub fn uninstall_plugin(
+        &self,
+        id: &VKernelId,
+        plugin_id: &str,
+    ) -> Result<clevis_rpc::VKernelInfo, CoreError> {
+        self.kernel.uninstall_plugin(id, plugin_id)
+    }
+
     pub fn upgrade_vkernel(
         &self,
         id: &VKernelId,

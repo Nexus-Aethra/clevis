@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xe5889ef86e1433ae;
+pub const INTERFACE_HASH: u64 = 0xcb8ab196ccfab507;
 pub const PLUGIN_ID: &str = "storage-demo";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Demo plugin that stores data through /common/storage using its own mount path and exposes initial/close lifecycle hooks";
@@ -171,6 +171,8 @@ pub mod provides {
         pub const DESCRIPTION: &str = "Plugin-defined initialization interface called externally through /common/initial/storage-demo";
         pub const BOOTSTRAP: &str = "bootstrap";
         pub const BOOTSTRAP_KIND: &str = "rpc";
+        pub const INITIAL: &str = "initial";
+        pub const INITIAL_KIND: &str = "rpc";
     }
     pub mod common_close_storage_demo {
         pub const PATH: &str = "/common/close/storage-demo";
@@ -191,5 +193,9 @@ pub mod provides {
         pub const REMOVE_KIND: &str = "rpc";
         pub const KEYS: &str = "keys";
         pub const KEYS_KIND: &str = "rpc";
+        pub const REMEMBER: &str = "remember";
+        pub const REMEMBER_KIND: &str = "rpc";
+        pub const RECALL: &str = "recall";
+        pub const RECALL_KIND: &str = "rpc";
     }
 }

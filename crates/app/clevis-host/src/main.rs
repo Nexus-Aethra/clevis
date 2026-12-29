@@ -27,7 +27,15 @@ fn run() -> Result<(), String> {
         println!("  clevis-host reload-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");
         println!("  clevis-host retire-demo --a-v1 LIB_A --a-v2 LIB_A_V2 --b LIB_B");
         println!("  clevis-host bench --a LIB_A --b LIB_B");
+        println!("  clevis-host plugin-process <plugin-library> [args...]");
         return Ok(());
+    }
+    if args[0] == "plugin-process" {
+        return match commands::plugin_process(&args[1..]) {
+            Ok(0) => Ok(()),
+            Ok(code) => std::process::exit(code),
+            Err(error) => Err(error),
+        };
     }
     match args[0].as_str() {
         "demo" => commands::demo(&args[1..]),

@@ -81,6 +81,7 @@ import /common/registry 2 {
 initial {
   description Plugin-defined initialization interface called externally through /common/initial/storage-demo
   rpc bootstrap(bytes) -> bytes
+  rpc initial(bytes) -> bytes
 }
 
 close {
@@ -94,4 +95,6 @@ provide /demo/storage-demo 1 {
   rpc load(DemoLoadRequest) -> DemoLoadResponse
   rpc remove(DemoDeleteRequest) -> bool
   rpc keys(DemoListRequest) -> DemoListResponse
+  rpc remember(bytes) -> bytes
+  rpc recall(bytes) -> bytes
 }

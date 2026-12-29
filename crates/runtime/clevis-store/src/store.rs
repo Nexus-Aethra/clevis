@@ -353,7 +353,7 @@ fn acquire_lock(db_dir: &Path) -> Result<File, StoreError> {
         .mode(0o600)
         .open(&lock_path)
         .map_err(|error| map_io("open store lock", error))?;
-    if let Err(error) = crate::compat::try_lock_exclusive(&file) {
+    if let Err(error) = clevis_platform::lock::try_lock_exclusive(&file) {
         if error.kind() == std::io::ErrorKind::WouldBlock {
             return Err(StoreError::Locked("store is already open elsewhere".into()));
         }
@@ -1231,7 +1231,6 @@ mod tests {
         assert_eq!(reopened.get("t", &[3]).unwrap(), Some(vec![3u8; 16]));
     }
 
-    #[cfg(unix)]
     #[test]
     fn store_lock_rejects_second_opener() {
         let (dir, store) = open_temp("store-a");

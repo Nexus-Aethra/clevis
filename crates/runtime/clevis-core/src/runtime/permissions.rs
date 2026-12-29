@@ -20,6 +20,9 @@ impl Runtime {
             plugins: Mutex::new(HashMap::new()),
             pending_imports: Mutex::new(HashMap::new()),
             retired: Mutex::new(Vec::new()),
+            handoff: Mutex::new(HashSet::new()),
+            handoff_cv: Condvar::new(),
+            reaper_gate: Mutex::new(()),
             next_generation: AtomicU64::new(1),
             retire_delay,
             drain_timeout,
@@ -174,46 +177,66 @@ impl Runtime {
     }
 }
 
-/// Keeps the imports of a plugin that is loading active until the loading
-/// path finishes, including its health checks and state migration.
+/// Temporarily installs the declared imports of one generation. Nested guards
+/// restore the previous entry, so a candidate's imports never leak into the
+/// old generation's `close`/rollback `initial` hooks (or vice versa).
 pub(crate) struct PendingImportsGuard<'a> {
     runtime: &'a Runtime,
     plugin_id: String,
+    previous: Option<Vec<String>>,
 }
 
 impl<'a> PendingImportsGuard<'a> {
     pub(crate) fn new(runtime: &'a Runtime, spec: &PluginSpec) -> Self {
-        runtime.set_pending_imports(&spec.id, spec.imports.clone());
+        Self::for_imports(runtime, &spec.id, spec.imports.clone())
+    }
+
+    pub(crate) fn for_imports(runtime: &'a Runtime, plugin_id: &str, imports: Vec<String>) -> Self {
+        let previous = runtime.set_pending_imports(plugin_id, imports);
         Self {
             runtime,
-            plugin_id: spec.id.clone(),
+            plugin_id: plugin_id.to_string(),
+            previous,
         }
     }
 }
 
 impl Drop for PendingImportsGuard<'_> {
     fn drop(&mut self) {
-        self.runtime.clear_pending_imports(&self.plugin_id);
+        self.runtime
+            .restore_pending_imports(&self.plugin_id, self.previous.take());
     }
 }
 
 impl Runtime {
-    /// Registers the imports of a plugin that is still loading, so calls made
-    /// from its create path are checked against the manifest like any other.
-    pub(super) fn set_pending_imports(&self, plugin_id: &str, imports: Vec<String>) {
+    /// Registers the imports of a plugin generation that is currently loading
+    /// or running a lifecycle hook, returning the previous entry so nested
+    /// scopes can be restored exactly.
+    pub(super) fn set_pending_imports(
+        &self,
+        plugin_id: &str,
+        imports: Vec<String>,
+    ) -> Option<Vec<String>> {
         let mut pending = self
             .pending_imports
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        pending.insert(plugin_id.to_string(), imports);
+        pending.insert(plugin_id.to_string(), imports)
     }
 
-    pub(super) fn clear_pending_imports(&self, plugin_id: &str) {
+    pub(super) fn restore_pending_imports(&self, plugin_id: &str, previous: Option<Vec<String>>) {
         let mut pending = self
             .pending_imports
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        pending.remove(plugin_id);
+        match previous {
+            Some(imports) => {
+                pending.insert(plugin_id.to_string(), imports);
+            }
+            None => {
+                pending.remove(plugin_id);
+            }
+        }
     }
 
     /// Interfaces the caller declared in its manifest import blocks.
@@ -366,6 +389,36 @@ mod tests {
         assert!(interface_declared(&imports, &[], "/demo/b/ping"));
         assert!(!interface_declared(&imports, &[], "/demo/b2"));
         assert!(!interface_declared(&imports, &[], "/demo/a"));
+    }
+
+    #[test]
+    fn nested_pending_imports_restore_previous_manifest() {
+        let runtime = Runtime::with_policy(
+            PermissionStore::default(),
+            Duration::from_millis(10),
+            Duration::from_millis(50),
+        );
+        let mut candidate = PluginSpec::new("demo", vec!["/demo".into()]);
+        candidate.imports = paths(&["/common/storage"]);
+        {
+            let _candidate = PendingImportsGuard::new(&runtime, &candidate);
+            assert_eq!(
+                runtime.declared_imports("demo"),
+                Some(vec!["/common/storage".to_string()])
+            );
+            {
+                let _old = PendingImportsGuard::for_imports(&runtime, "demo", paths(&["/demo/b"]));
+                assert_eq!(
+                    runtime.declared_imports("demo"),
+                    Some(vec!["/demo/b".to_string()])
+                );
+            }
+            assert_eq!(
+                runtime.declared_imports("demo"),
+                Some(vec!["/common/storage".to_string()])
+            );
+        }
+        assert_eq!(runtime.declared_imports("demo"), None);
     }
 
     #[test]

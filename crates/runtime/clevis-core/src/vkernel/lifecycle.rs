@@ -5,10 +5,9 @@ use clevis_rpc::{
     interface_catalog, PermissionStore, RpcRequest, RpcResponse, VKernelInfo, VKernelListResponse,
     VKernelPinSummary,
 };
-use clevis_trust::{hex_encode, verify_library};
+use clevis_trust::verify_library;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -224,7 +223,7 @@ impl Kernel {
         self.start_vkernel_locked(vk_id)
     }
 
-    fn start_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
+    pub(crate) fn start_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
                 "VKERNEL_NOT_FOUND",
@@ -282,7 +281,7 @@ impl Kernel {
         self.stop_vkernel_locked(vk_id)
     }
 
-    fn stop_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
+    pub(crate) fn stop_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
                 "VKERNEL_NOT_FOUND",
@@ -299,8 +298,9 @@ impl Kernel {
             return Ok(());
         };
         // Tear down this v-kernel's private worker groups before unloading the
-        // bridge plugin: the control shutdown kills clevis-worker children and
-        // removes the per-v-kernel socket. Best-effort; unload still proceeds.
+        // bridge plugin: the control shutdown stops plugin-owned worker child
+        // processes and removes the per-v-kernel socket. Best-effort; unload
+        // still proceeds.
         if let Some(client) = runtime.runtime.bridge_client() {
             let socket_path = client.socket_path().to_path_buf();
             let _ = client.shutdown();
@@ -713,8 +713,8 @@ impl Kernel {
         let order = order_plugins(&entries, &record.plugins);
         let mut loaded = Vec::new();
         // Worker-host coexistence: when the system `plugin-bridge` artifact is
-        // present in the catalog, give this v-kernel a private bridge socket,
-        // worker path and token, load the plugin before any selected plugin and
+        // present in the catalog, give this v-kernel a private bridge socket
+        // and token, load the plugin before any selected plugin and
         // install its BridgeClient. Policy and worker groups therefore stay
         // isolated per v-kernel; without the artifact the runtime is unchanged.
         let bridge = self.bootstrap_vkernel_bridge(&runtime, &vk_id, &entries)?;
@@ -723,6 +723,20 @@ impl Kernel {
             entries.insert(BRIDGE_PLUGIN_ID.to_string(), bridge.entry.clone());
             loaded.push(BRIDGE_PLUGIN_ID.to_string());
         }
+        // Existing v-kernel grants (for example a plugin's own
+        // `/common/storage` import) must be visible before plugins load so an
+        // automatic `initial` restore hook can call its dependencies during
+        // startup. The final block below still adds the standard `cli`/`host`
+        // grants for every loaded service.
+        let existing_grants = self
+            .core
+            .grants
+            .lock()
+            .map_err(lock_error)?
+            .get(vk_id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        runtime.replace_permissions(existing_grants);
         for plugin_id in order {
             // bootstrap_vkernel_bridge already loaded plugin-bridge exactly
             // once. An explicit `--plugins ...,plugin-bridge` selection must
@@ -792,12 +806,38 @@ impl Kernel {
         })
     }
 
+    /// Builds a runtime from `record` only to verify that the entire selected
+    /// plugin set resolves, passes trust checks and loads successfully, then
+    /// tears it down without publishing it or mutating instance metadata. Used
+    /// by the kernel bootstrap loader before persisting a stopped instance
+    /// update, so a pre-existing bad plugin also fails this fail-closed check.
+    pub(crate) fn validate_record_loadable(&self, record: &VKernelRecord) -> Result<(), CoreError> {
+        let runtime = self.build_runtime(record)?;
+        let socket_path = runtime.runtime.bridge_client().map(|client| {
+            let path = client.socket_path().to_path_buf();
+            let _ = client.shutdown();
+            path
+        });
+        let shutdown = runtime.runtime.shutdown();
+        drop(runtime);
+        if let Some(path) = socket_path {
+            let _ = fs::remove_file(path);
+        }
+        shutdown.map_err(|error| {
+            CoreError::kernel(
+                "RUNTIME_SHUTDOWN_FAILED",
+                format!("shutdown preflight runtime: {error}"),
+            )
+        })?;
+        Ok(())
+    }
+
     /// Loads the system `plugin-bridge` plugin into a freshly built v-kernel
     /// runtime and installs a private [`BridgeClient`].
     ///
     /// Each v-kernel gets its own Unix socket under the opaque runtime `run/`
-    /// directory, its own random host token and its own worker path, so bridge
-    /// policy, worker groups and `clevis-worker` processes never cross
+    /// directory and its own random host token, so bridge
+    /// policy and plugin-owned worker processes never cross
     /// v-kernel boundaries. Returns `None` when no `plugin-bridge` artifact is
     /// cataloged (the common headless/unit-test setup).
     fn bootstrap_vkernel_bridge(
@@ -855,13 +895,11 @@ impl Kernel {
                 format!("create bridge run dir {}: {error}", run_dir.display()),
             )
         })?;
-        let worker_path = resolve_bridge_worker_path();
         let token = generate_bridge_token().map_err(|error| {
             CoreError::kernel("BRIDGE_INIT", format!("generate bridge token: {error}"))
         })?;
         let config = serde_json::json!({
             "socket": socket_path.to_string_lossy().as_ref(),
-            "worker": worker_path.to_string_lossy().as_ref(),
             "token": token,
         });
         let spec = build_plugin_spec(&entry, system);
@@ -1216,37 +1254,9 @@ struct VKernelBridgeBootstrap {
     entry: CatalogEntry,
 }
 
-/// Resolves the `clevis-worker` executable for a v-kernel bridge.
-///
-/// `CLEVIS_WORKER` overrides the path (used by tests and packaged layouts);
-/// otherwise the worker is expected next to the running `clevis-host`
-/// executable, matching the legacy single-host bootstrap.
-fn resolve_bridge_worker_path() -> PathBuf {
-    if let Ok(value) = std::env::var("CLEVIS_WORKER") {
-        let value = value.trim();
-        if !value.is_empty() {
-            return PathBuf::from(value);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join("clevis-worker");
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    PathBuf::from("clevis-worker")
-}
-
 fn generate_bridge_token() -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 32];
-    let mut file = fs::File::open("/dev/urandom")
-        .map_err(|error| format!("open /dev/urandom for bridge token: {error}"))?;
-    file.read_exact(&mut bytes)
-        .map_err(|error| format!("read bridge token entropy: {error}"))?;
-    Ok(hex_encode(&bytes))
+    clevis_platform::random::token_hex(32)
+        .map_err(|error| format!("generate bridge token: {error}"))
 }
 
 fn cleanup_loaded(runtime: &Arc<Runtime>, loaded: &[String]) {
@@ -1255,7 +1265,7 @@ fn cleanup_loaded(runtime: &Arc<Runtime>, loaded: &[String]) {
     }
 }
 
-fn validate_requirements(
+pub(crate) fn validate_requirements(
     entry: &CatalogEntry,
     selected_services: &[String],
     enabled_services: &[String],

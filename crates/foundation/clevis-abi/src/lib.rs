@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::os::raw::c_int;
+use std::os::raw::{c_char, c_int};
 
 /// Exact ABI layout version. The host only loads plugins built for this value.
 pub const ABI_VERSION: u32 = 6;
@@ -19,6 +19,14 @@ pub const ABI_VERSION: u32 = 6;
 pub const HOST_API_VERSION: u32 = 11;
 pub const PLUGIN_ENTRY_SYMBOL: &[u8] = b"clevis_plugin_entry\0";
 pub const PLUGIN_DESCRIPTOR_SYMBOL: &[u8] = b"clevis_plugin_descriptor\0";
+/// Optional generic process-entry symbol exported by plugins that need to
+/// re-execute the host binary as their own isolated process (for example a
+/// plugin-owned worker/subprocess runtime). The host's domain-neutral
+/// `plugin-process` command loads the library and calls this symbol without
+/// initializing kernel/UI/profile state.
+pub const PLUGIN_PROCESS_ENTRY_SYMBOL: &[u8] = b"clevis_plugin_process_entry\0";
+pub type PluginProcessEntryFn =
+    unsafe extern "C" fn(argc: c_int, argv: *const *const c_char) -> c_int;
 
 pub const STATUS_OK: c_int = 0;
 pub const STATUS_BUFFER_TOO_SMALL: c_int = 1;

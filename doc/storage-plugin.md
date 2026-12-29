@@ -134,7 +134,7 @@ default_concurrency 1
 - 内部身份 `host`、`cli`、`cli-control` 的 bootstrap 权限只在内存中存在，不写入 DB；系统插件显式授权可持久化（如 `storage -> /system/nexusdb/record`），普通插件的 `/system/**` 授权始终拒绝并在启动/同步时过滤；`/common/**` 为受保护共享命名空间，普通插件不可挂载或 provide，但可被授予调用；
 - `trust_class` 显式分类：`system` 插件不能由 apply/install/update 管理；`plugin.admit` 校验签名与 hash 后将其挂入 `/system/<path>`，写入 DB/快照/审计；篡改库文件后重启报错 fail-closed；
 - 运行时 `allows` 对 `/system/**` 二次校验调用方身份：内部身份或系统插件；普通插件即使权限表被错误写入也拒绝；
-- 卸载/重载/回滚退役前，运行时向插件 `/common/close/<plugin_id>::close` 发送关闭信号，独立线程内最多等待 `drain_timeout_ms`；超时保留 `resident_retired`，不强行 `dlclose`；`unload --force` 跳过；`initial`/`close` 声明规则见 `doc/common-storage.md`；
+- 卸载/重载/回滚交接前，运行时向插件 `/common/close/<plugin_id>::close` 发送关闭信号，独立线程内最多等待 `drain_timeout_ms`；热重载会在旧 generation `close` 成功后自动调用候选的标准 `/common/initial/<plugin_id>::initial` 恢复内存状态，再切换路由；失败中止/回滚（drain 超时或 close 报错恢复旧代可服务，close 超时或旧代恢复失败则 `resident_retired` fail-closed，不强行 `dlclose`）；`rollback_plugin` 也同步 close 当前代并恢复旧代状态；`unload --force` 跳过 close；`initial`/`close` 声明规则见 `doc/common-storage.md`；
 - 聚合节点 `scope_policies`：默认授权由挂载其下的插件自动继承；`scope set/remove` 实时重算；系统默认模板禁止覆盖 `/system/cli/grant|revoke`；
 - 控制 socket 每次启动生成随机 32 字节 token 写入 `<socket>.token`（0600）、socket 自身 0600、新建父目录 0700；请求必须经过 `ControlEnvelope` 协议版本、peer UID（`SO_PEERCRED`）与常量时间 token 校验，失败返回 `AUTH_FAILED` 并写审计；
 - CLI 支持 `--token`、`--token-file`、`CLEVIS_CONTROL_TOKEN` 或自动读取 `<socket>.token`；

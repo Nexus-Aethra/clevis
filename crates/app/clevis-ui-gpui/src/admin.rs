@@ -36,6 +36,7 @@ pub struct AdminView<'a> {
     pub system_dark: bool,
     pub kernel_state: &'a crate::kernel::KernelUiState,
     pub kernel_selected_plugins: &'a BTreeSet<String>,
+    pub kernel_view_instance: Option<&'a str>,
     pub window_scope: Option<&'a str>,
 }
 
@@ -2522,6 +2523,7 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     if let Some(center) = center_surface(view) {
         surfaces.push(center);
     }
+    surfaces.push(crate::kernel::core_instances_surface(view));
     if let Some(snapshot) = view.snapshot {
         let target = view.focused.or(view.selected);
         if let Some(plugin) = selected_plugin(snapshot, target) {
@@ -2711,6 +2713,7 @@ mod launch_tests {
             system_dark: false,
             kernel_state: crate::kernel::empty_kernel_ui(),
             kernel_selected_plugins: crate::kernel::empty_selected_plugins(),
+            kernel_view_instance: None,
             window_scope: None,
         }
     }

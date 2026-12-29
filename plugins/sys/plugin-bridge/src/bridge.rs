@@ -1,9 +1,15 @@
 //! System plugin that owns worker groups for out-of-process plugin execution.
 //!
-//! The plugin listens on a Unix socket shared by two kinds of peers:
+//! The plugin listens on a local byte-stream endpoint shared by two kinds of
+//! peers:
 //! - the host `BridgeClient` (control, policy, health, proxied RPC calls),
-//! - `clevis-worker` processes (load/invoke/stream commands and HostApi
+//! - plugin-owned worker processes (load/invoke/stream commands and HostApi
 //!   callbacks tunneled back through the host `bridge_call` ABI).
+//!
+//! The transport, peer authentication, worker process supervision and token
+//! entropy come from `clevis-platform` (`local`, `process`, `random`), so the
+//! same bridge logic runs on Unix (Unix-domain socket, `SO_PEERCRED`, process
+//! groups) and Windows (DACL-private named pipe, peer PID/SID, Job Objects).
 //!
 //! Policies and their epoch are persisted through `HostContext::state_*`; no
 //! extra NexusDB tables are created.
@@ -19,18 +25,15 @@ use clevis_bridge_protocol::{
     RemoteReady, ServerMessage, WorkerCommand, WorkerLoadReady, BRIDGE_CONTROL_SERVICE,
     BRIDGE_PROTOCOL_VERSION,
 };
+use clevis_platform::local::{LocalListener, LocalStream};
+use clevis_platform::process::{spawn_detached, ManagedChild};
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{decode_response, RpcError, RpcRequest, RPC_VERSION};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::c_void;
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::ffi::{c_void, OsString};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -44,8 +47,6 @@ const EPOCH_STATE_KEY: &str = "epoch";
 struct Config {
     #[serde(default, alias = "socket_path")]
     socket: Option<String>,
-    #[serde(default, alias = "worker_path")]
-    worker: Option<String>,
     #[serde(default)]
     token: Option<String>,
     #[serde(default = "default_restart_delay_ms")]
@@ -66,6 +67,55 @@ fn default_ready_timeout_ms() -> u64 {
 
 fn default_request_timeout_ms() -> u64 {
     30_000
+}
+
+#[derive(Clone)]
+struct WorkerLaunch {
+    program: PathBuf,
+    prefix_args: Vec<OsString>,
+}
+
+impl WorkerLaunch {
+    fn for_current_process() -> Result<Self, RpcError> {
+        let program = std::env::current_exe().map_err(|error| {
+            RpcError::new(
+                "BRIDGE_INIT",
+                format!("resolve current host executable for worker process: {error}"),
+            )
+        })?;
+        let library = clevis_platform::library::current_module_path(crate::worker_process_anchor())
+            .ok_or_else(|| {
+                RpcError::new(
+                    "BRIDGE_INIT",
+                    "resolve plugin-bridge library path for worker process",
+                )
+            })?;
+        Ok(Self {
+            program,
+            prefix_args: vec![OsString::from("plugin-process"), library.into_os_string()],
+        })
+    }
+
+    fn command_args(&self, group_id: &str, socket: &std::path::Path, token: &str) -> Vec<OsString> {
+        let mut args = self.prefix_args.clone();
+        args.push(OsString::from("--socket"));
+        args.push(socket.as_os_str().to_os_string());
+        args.push(OsString::from("--group"));
+        args.push(OsString::from(group_id));
+        args.push(OsString::from("--token"));
+        args.push(OsString::from(token));
+        args
+    }
+
+    fn display(&self) -> String {
+        let mut parts = vec![self.program.to_string_lossy().into_owned()];
+        parts.extend(
+            self.prefix_args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        );
+        parts.join(" ")
+    }
 }
 
 #[derive(Clone)]
@@ -105,7 +155,7 @@ impl SharedHost {
 type PendingReply = Sender<Result<Vec<u8>, RpcError>>;
 
 struct WorkerState {
-    writer: UnixStream,
+    writer: LocalStream,
     pending: HashMap<u64, PendingReply>,
     alive: bool,
 }
@@ -120,7 +170,7 @@ struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    fn new(conn_id: u64, pid: u32, writer: UnixStream, timeout: Duration) -> Self {
+    fn new(conn_id: u64, pid: u32, writer: LocalStream, timeout: Duration) -> Self {
         Self {
             conn_id,
             pid,
@@ -248,45 +298,23 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
     diff == 0
 }
 
-fn current_uid() -> u32 {
-    unsafe { libc::getuid() }
-}
-
-fn peer_matches(stream: &UnixStream, expected_pid: Option<u32>, expected_uid: u32) -> bool {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut libc::ucred as *mut libc::c_void,
-            &mut len,
-        )
-    };
-    if rc != 0 || len as usize != std::mem::size_of::<libc::ucred>() {
-        return false;
-    }
-    if cred.uid != expected_uid {
-        return false;
-    }
-    match expected_pid {
-        Some(pid) => cred.pid == pid as libc::pid_t,
-        None => true,
+/// True when the connected peer is the expected process and runs under the
+/// same user account as the host (uid on Unix, token SID on Windows).
+fn peer_matches(stream: &LocalStream, expected_pid: Option<u32>) -> bool {
+    match stream.peer_credentials() {
+        Ok(credentials) => {
+            credentials.same_user
+                && expected_pid
+                    .map(|pid| credentials.pid == Some(pid))
+                    .unwrap_or(true)
+        }
+        Err(_) => false,
     }
 }
 
 fn random_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|error| format!("open /dev/urandom for worker token: {error}"))?;
-    file.read_exact(&mut bytes)
-        .map_err(|error| format!("read worker token entropy: {error}"))?;
-    Ok(clevis_trust::hex_encode(&bytes))
+    clevis_platform::random::token_hex(32)
+        .map_err(|error| format!("generate worker token: {error}"))
 }
 
 struct Group {
@@ -295,7 +323,7 @@ struct Group {
     cond: Condvar,
     restart_lock: Mutex<()>,
     socket_path: PathBuf,
-    worker_path: PathBuf,
+    worker: WorkerLaunch,
     restart_delay: Duration,
     ready_timeout: Duration,
 }
@@ -303,7 +331,7 @@ struct Group {
 struct GroupInner {
     status: String,
     worker: Option<Arc<WorkerHandle>>,
-    child: Option<Child>,
+    child: Option<ManagedChild>,
     worker_token: Option<String>,
     worker_epoch: u64,
     desired: HashMap<String, RemotePluginSpec>,
@@ -322,7 +350,7 @@ impl Group {
     fn new(
         id: String,
         socket_path: PathBuf,
-        worker_path: PathBuf,
+        worker: WorkerLaunch,
         restart_delay: Duration,
         ready_timeout: Duration,
     ) -> Self {
@@ -348,7 +376,7 @@ impl Group {
             cond: Condvar::new(),
             restart_lock: Mutex::new(()),
             socket_path,
-            worker_path,
+            worker,
             restart_delay,
             ready_timeout,
         }
@@ -405,6 +433,18 @@ impl Group {
             .collect()
     }
 
+    fn live_worker_info(&self) -> Option<(u32, u64)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.status != "running" {
+            return None;
+        }
+        let worker = inner.worker.as_ref()?;
+        if !worker.is_alive() {
+            return None;
+        }
+        Some((worker.pid, worker.epoch()))
+    }
+
     fn insert_desired(&self, spec: RemotePluginSpec) -> Option<RemotePluginSpec> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.manual_stop = false;
@@ -455,7 +495,7 @@ impl Group {
             .manual_stop
     }
 
-    fn validate_worker(&self, stream: &UnixStream, pid: u32, token: &str) -> bool {
+    fn validate_worker(&self, stream: &LocalStream, pid: u32, token: &str) -> bool {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(expected_token) = inner.worker_token.as_deref() else {
             return false;
@@ -468,7 +508,7 @@ impl Group {
             return false;
         }
         drop(inner);
-        peer_matches(stream, Some(pid), current_uid())
+        peer_matches(stream, Some(pid))
     }
 
     fn on_connected(&self, worker: Arc<WorkerHandle>) {
@@ -542,23 +582,16 @@ impl Group {
             }
         }
         let worker_token = random_token().map_err(|error| RpcError::new("BRIDGE_INIT", error))?;
-        let child = Command::new(&self.worker_path)
-            .arg("--socket")
-            .arg(&self.socket_path)
-            .arg("--group")
-            .arg(&self.id)
-            .arg("--token")
-            .arg(&worker_token)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        let args = self
+            .worker
+            .command_args(&self.id, &self.socket_path, &worker_token);
+        let child = spawn_detached(&self.worker.program, &args);
         let child = match child {
             Ok(child) => child,
             Err(error) => {
                 let message = format!(
                     "spawn worker {} for group {}: {error}",
-                    self.worker_path.display(),
+                    self.worker.display(),
                     self.id
                 );
                 self.mark_failed(&message);
@@ -717,7 +750,7 @@ impl Group {
         }
     }
 
-    fn kill_current(&self, message: &str) -> (Option<Arc<WorkerHandle>>, Option<Child>) {
+    fn kill_current(&self, message: &str) -> (Option<Arc<WorkerHandle>>, Option<ManagedChild>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let worker = inner.worker.take();
         let child = inner.child.take();
@@ -728,7 +761,7 @@ impl Group {
         (worker, child)
     }
 
-    fn wait_child(child: Option<Child>) {
+    fn wait_child(child: Option<ManagedChild>) {
         if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
@@ -781,13 +814,15 @@ fn notify_host_epoch(state: &Arc<PluginState>, specs: &[RemotePluginSpec], worke
 
 struct PluginState {
     socket_path: PathBuf,
-    worker_path: PathBuf,
+    worker: WorkerLaunch,
     token: String,
     policy: RwLock<ExecutionPolicy>,
     groups: Mutex<HashMap<String, Arc<Group>>>,
-    plugin_groups: Mutex<HashMap<String, (String, u64)>>,
+    plugin_groups: Mutex<HashMap<String, (String, u64, u64)>>,
     host: SharedHost,
     shutdown: AtomicBool,
+    listener: Mutex<Option<Arc<LocalListener>>>,
+    accept_thread: Mutex<Option<thread::JoinHandle<()>>>,
     next_conn: AtomicU64,
     restart_delay: Duration,
     ready_timeout: Duration,
@@ -796,51 +831,42 @@ struct PluginState {
 
 impl PluginState {
     fn bind_and_start(self: &Arc<Self>) -> Result<(), RpcError> {
-        if let Some(parent) = self.socket_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    RpcError::new(
-                        "BRIDGE_INIT",
-                        format!("create bridge socket dir {}: {error}", parent.display()),
-                    )
-                })?;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-            }
-        }
-        if self.socket_path.exists() {
-            let _ = std::fs::remove_file(&self.socket_path);
-        }
-        let listener = UnixListener::bind(&self.socket_path).map_err(|error| {
+        let listener = Arc::new(LocalListener::bind(&self.socket_path).map_err(|error| {
             RpcError::new(
                 "BRIDGE_INIT",
                 format!("bind {}: {error}", self.socket_path.display()),
             )
-        })?;
-        let _ = std::fs::set_permissions(&self.socket_path, std::fs::Permissions::from_mode(0o600));
+        })?);
+        let accept_listener = listener.clone();
         let state = self.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("clevis-plugin-bridge-accept".into())
-            .spawn(move || {
-                for stream in listener.incoming() {
-                    if state.shutdown.load(Ordering::Acquire) {
-                        break;
+            .spawn(move || loop {
+                if state.shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                match accept_listener.accept() {
+                    Ok(stream) => {
+                        let state = state.clone();
+                        let _ = thread::Builder::new()
+                            .name("clevis-plugin-bridge-conn".into())
+                            .spawn(move || state.handle_connection(stream));
                     }
-                    match stream {
-                        Ok(stream) => {
-                            let state = state.clone();
-                            let _ = thread::Builder::new()
-                                .name("clevis-plugin-bridge-conn".into())
-                                .spawn(move || state.handle_connection(stream));
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => break,
+                    Err(error) => {
+                        if state.shutdown.load(Ordering::Acquire) {
+                            break;
                         }
-                        Err(error) => {
-                            eprintln!("plugin-bridge accept failed: {error}");
-                        }
+                        eprintln!("plugin-bridge accept failed: {error}");
+                        thread::sleep(Duration::from_millis(10));
                     }
                 }
             })
             .map_err(|error| {
                 RpcError::new("BRIDGE_INIT", format!("spawn accept thread: {error}"))
             })?;
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
+        *self.accept_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         Ok(())
     }
 
@@ -852,7 +878,7 @@ impl PluginState {
                 Arc::new(Group::new(
                     group_id.to_string(),
                     self.socket_path.clone(),
-                    self.worker_path.clone(),
+                    self.worker.clone(),
                     self.restart_delay,
                     self.ready_timeout,
                 ))
@@ -860,7 +886,7 @@ impl PluginState {
             .clone()
     }
 
-    fn handle_connection(self: Arc<Self>, mut stream: UnixStream) {
+    fn handle_connection(self: Arc<Self>, mut stream: LocalStream) {
         let first: ClientMessage = match read_frame(&mut stream) {
             Ok(Some(message)) => message,
             Ok(None) => return,
@@ -873,7 +899,7 @@ impl PluginState {
             ClientMessage::HostHello { protocol, token } => {
                 if protocol != BRIDGE_PROTOCOL_VERSION
                     || !constant_time_eq(&token, &self.token)
-                    || !peer_matches(&stream, Some(std::process::id()), current_uid())
+                    || !peer_matches(&stream, Some(std::process::id()))
                 {
                     return;
                 }
@@ -927,7 +953,7 @@ impl PluginState {
         }
     }
 
-    fn serve_host(self: Arc<Self>, mut stream: UnixStream) {
+    fn serve_host(self: Arc<Self>, mut stream: LocalStream) {
         loop {
             match read_frame::<ClientMessage>(&mut stream) {
                 Ok(Some(ClientMessage::HostRequest { id, request })) => {
@@ -948,7 +974,7 @@ impl PluginState {
         }
     }
 
-    fn serve_worker(self: Arc<Self>, mut stream: UnixStream, group: Arc<Group>, pid: u32) {
+    fn serve_worker(self: Arc<Self>, mut stream: LocalStream, group: Arc<Group>, pid: u32) {
         let writer = match stream.try_clone() {
             Ok(writer) => writer,
             Err(_) => return,
@@ -1134,7 +1160,7 @@ impl PluginState {
         plugin_id: &str,
         generation_id: u64,
     ) -> Result<(Arc<Group>, Arc<WorkerHandle>), RpcError> {
-        let (group_id, _) = self
+        let (group_id, _, _) = self
             .plugin_groups
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1183,6 +1209,30 @@ impl PluginState {
             .unwrap_or_else(|e| e.into_inner())
             .get(&spec.plugin_id)
             .cloned();
+        // Idempotent ensure: if the worker slot already holds this exact
+        // generation and desired manifest, keep its in-memory state instead of
+        // reloading it.
+        if let Some((old_group, old_generation, old_capabilities)) = previous.clone() {
+            if old_group == group_id && old_generation == spec.generation_id {
+                if let Ok(group) = self.existing_group(group_id) {
+                    if let Some((worker_pid, worker_epoch)) = group.live_worker_info() {
+                        if group
+                            .desired(&spec.plugin_id, spec.generation_id)
+                            .map(|desired| desired == spec)
+                            .unwrap_or(false)
+                        {
+                            return Ok(RemoteReady {
+                                plugin_id: spec.plugin_id,
+                                group: group_id.to_string(),
+                                capabilities: old_capabilities,
+                                worker_pid: Some(worker_pid),
+                                worker_epoch,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         let group = self.group_for(group_id);
         let worker = group.ensure_running(self)?;
         let previous_spec = group.insert_desired(spec.clone());
@@ -1205,9 +1255,9 @@ impl PluginState {
             .unwrap_or_else(|e| e.into_inner())
             .insert(
                 spec.plugin_id.clone(),
-                (group_id.to_string(), spec.generation_id),
+                (group_id.to_string(), spec.generation_id, ready.capabilities),
             );
-        if let Some((old_group, old_generation)) = previous {
+        if let Some((old_group, old_generation, _)) = previous {
             let same_target = old_group == group_id && old_generation == spec.generation_id;
             if !same_target {
                 if let Ok(old) = self.existing_group(&old_group) {
@@ -1241,7 +1291,7 @@ impl PluginState {
     }
 
     fn remove_remote(&self, plugin_id: &str, generation_id: u64) -> Result<(), RpcError> {
-        let Some((group_id, current_generation)) = self
+        let Some((group_id, current_generation, _)) = self
             .plugin_groups
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1386,7 +1436,7 @@ impl PluginState {
             epoch: policy.epoch,
             policy,
             groups,
-            worker_path: self.worker_path.to_string_lossy().into_owned(),
+            worker_path: self.worker.display(),
             socket_path: self.socket_path.to_string_lossy().into_owned(),
             shutting_down: self.shutdown.load(Ordering::Acquire),
         }
@@ -1403,7 +1453,7 @@ impl PluginState {
         for id in ids {
             if plugin_groups
                 .get(&id)
-                .map(|(group_id, _)| group_id == &group.id)
+                .map(|(group_id, _, _)| group_id == &group.id)
                 .unwrap_or(false)
             {
                 plugin_groups.remove(&id);
@@ -1415,6 +1465,25 @@ impl PluginState {
     fn shutdown_all(&self) {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
+        }
+        // Stop the accept loop and join it before returning: on Windows the
+        // named pipe name must be released while the DLL is still loaded, and
+        // no thread may keep executing code in this library after it unloads.
+        let listener = self
+            .listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(listener) = listener {
+            listener.close();
+        }
+        let accept_thread = self
+            .accept_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = accept_thread {
+            let _ = handle.join();
         }
         let groups: Vec<Arc<Group>> = self
             .groups
@@ -1464,8 +1533,7 @@ impl Plugin for PluginBridge {
                 .socket
                 .unwrap_or_else(|| fallback_socket.to_string_lossy().into_owned()),
         );
-        let worker_path =
-            PathBuf::from(config.worker.unwrap_or_else(|| "clevis-worker".to_string()));
+        let worker = WorkerLaunch::for_current_process()?;
         let token = config.token.unwrap_or_default();
         if token.is_empty() {
             return Err(RpcError::new(
@@ -1504,7 +1572,7 @@ impl Plugin for PluginBridge {
         let (api, ctx) = host.raw_handle();
         let state = Arc::new(PluginState {
             socket_path,
-            worker_path,
+            worker,
             token,
             policy: RwLock::new(policy),
             groups: Mutex::new(HashMap::new()),
@@ -1515,6 +1583,8 @@ impl Plugin for PluginBridge {
                 next_call_id: Arc::new(AtomicU64::new(1)),
             },
             shutdown: AtomicBool::new(false),
+            listener: Mutex::new(None),
+            accept_thread: Mutex::new(None),
             next_conn: AtomicU64::new(1),
             restart_delay: Duration::from_millis(config.restart_delay_ms.max(10)),
             ready_timeout: Duration::from_millis(config.ready_timeout_ms.max(100)),
@@ -1734,6 +1804,60 @@ export_plugin!(PluginBridge, "plugin-bridge", "0.1.0");
 mod tests {
     use super::*;
 
+    fn connected_stream_pair() -> (LocalStream, LocalStream) {
+        static NEXT_PAIR: AtomicU64 = AtomicU64::new(1);
+        let unique = NEXT_PAIR.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir()
+            .join(format!(
+                "clevis-bridge-plugin-test-{}-{unique}-{nanos}",
+                std::process::id()
+            ))
+            .join("endpoint.sock");
+        let listener = LocalListener::bind(&path).unwrap();
+        let connect_path = path.clone();
+        let client = thread::spawn(move || LocalStream::connect(&connect_path).unwrap());
+        let server = listener.accept().unwrap();
+        let client = client.join().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn worker_launch_command_args_use_plugin_process_and_bridge_options() {
+        let launch = WorkerLaunch {
+            program: PathBuf::from("/opt/clevis-host"),
+            prefix_args: vec![
+                OsString::from("plugin-process"),
+                OsString::from("/opt/plugin-bridge.so"),
+            ],
+        };
+        let args = launch.command_args(
+            "g1",
+            std::path::Path::new("/tmp/bridge-g1.sock"),
+            "secret-token",
+        );
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("plugin-process"),
+                OsString::from("/opt/plugin-bridge.so"),
+                OsString::from("--socket"),
+                OsString::from("/tmp/bridge-g1.sock"),
+                OsString::from("--group"),
+                OsString::from("g1"),
+                OsString::from("--token"),
+                OsString::from("secret-token"),
+            ]
+        );
+        assert_eq!(
+            launch.display(),
+            "/opt/clevis-host plugin-process /opt/plugin-bridge.so"
+        );
+    }
+
     fn spec(plugin_id: &str, generation_id: u64) -> RemotePluginSpec {
         RemotePluginSpec {
             plugin_id: plugin_id.into(),
@@ -1756,7 +1880,10 @@ mod tests {
         Arc::new(Group::new(
             "g-test".into(),
             PathBuf::from("/tmp/does-not-matter.sock"),
-            PathBuf::from("/tmp/does-not-matter-worker"),
+            WorkerLaunch {
+                program: PathBuf::from("/tmp/does-not-matter-host"),
+                prefix_args: vec![OsString::from("plugin-process")],
+            },
             Duration::from_millis(10),
             Duration::from_millis(50),
         ))
@@ -1790,7 +1917,7 @@ mod tests {
 
     #[test]
     fn worker_call_times_out_and_removes_pending_request() {
-        let (client, _server) = UnixStream::pair().unwrap();
+        let (client, _server) = connected_stream_pair();
         let handle = WorkerHandle::new(1, std::process::id(), client, Duration::from_millis(40));
         let error = handle
             .call(WorkerCommand::Unload {
@@ -1805,7 +1932,7 @@ mod tests {
 
     #[test]
     fn worker_call_racing_with_disconnect_returns_unavailable() {
-        let (client, _server) = UnixStream::pair().unwrap();
+        let (client, _server) = connected_stream_pair();
         let handle = Arc::new(WorkerHandle::new(
             1,
             std::process::id(),

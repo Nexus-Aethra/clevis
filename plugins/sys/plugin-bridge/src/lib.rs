@@ -1,30 +1,100 @@
 //! System plugin that owns worker groups for out-of-process plugin execution.
 //!
-//! The full bridge implementation (Unix socket server, `clevis-worker`
-//! process supervision, SO_PEERCRED peer authentication and the HostApi
-//! tunnel) is Unix-only and lives in [`unix`].
-//!
-//! On Windows the cdylib still exports the stable Clevis ABI entry/descriptor
-//! so the loader can inspect it, but every bridge RPC fails with a clear
-//! `UNSUPPORTED` error; the bridge transport is not ported to named pipes in
-//! this compatibility pass.
+//! The bridge listens on a local byte-stream endpoint whose transport is
+//! provided by [`clevis_platform::local`] (Unix-domain socket with
+//! `SO_PEERCRED` on Unix, DACL-private named pipe with peer PID/SID checks on
+//! Windows). It serves two kinds of peers:
+//! - the host `BridgeClient` (control, policy, health, proxied RPC calls),
+//! - plugin-owned worker processes (load/invoke/stream commands and HostApi
+//!   callbacks tunneled back through the host `bridge_call` ABI).
 
-#[cfg(unix)]
-mod unix;
+mod bridge;
 
-#[cfg(windows)]
-mod windows_stub;
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_int};
 
-#[cfg(windows)]
-use windows_stub::PluginBridge;
+/// Address anchor used to resolve the plugin's own loaded library path so the
+/// plugin can re-exec the host binary in `plugin-process` mode for workers.
+pub(crate) fn worker_process_anchor() -> *const () {
+    clevis_plugin_process_entry as *const () as *const ()
+}
 
-// The macro invokes trait default methods (`health`, `stream`, ...) with
-// method-call syntax, so the `Plugin` trait must be in scope at the expansion
-// site on Windows. On Unix the same import lives in `unix.rs`.
-#[cfg(windows)]
-use clevis_plugin_sdk::Plugin;
+fn worker_process_main(args: &[String]) -> Result<(), String> {
+    let mut socket: Option<String> = None;
+    let mut group: Option<String> = None;
+    let mut worker_id: Option<String> = None;
+    let mut token: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--socket" => {
+                index += 1;
+                socket = Some(args.get(index).ok_or("--socket requires a value")?.clone());
+            }
+            "--group" => {
+                index += 1;
+                group = Some(args.get(index).ok_or("--group requires a value")?.clone());
+            }
+            "--worker-id" => {
+                index += 1;
+                worker_id = Some(
+                    args.get(index)
+                        .ok_or("--worker-id requires a value")?
+                        .clone(),
+                );
+            }
+            "--token" => {
+                index += 1;
+                token = Some(args.get(index).ok_or("--token requires a value")?.clone());
+            }
+            other => return Err(format!("unknown option: {other}")),
+        }
+        index += 1;
+    }
+    let socket = socket.ok_or("worker process requires --socket")?;
+    let group = group.ok_or("worker process requires --group")?;
+    let token = token.ok_or("worker process requires --token")?;
+    let worker_id = worker_id.unwrap_or_else(|| {
+        format!(
+            "{}-{}-{}",
+            group,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        )
+    });
+    clevis_worker::run(&socket, &group, &worker_id, &token)
+}
 
-// The Unix implementation exports the symbols from inside `unix` via the same
-// macro; on Windows the stub type is exported here at the crate root.
-#[cfg(windows)]
-clevis_plugin_sdk::export_plugin!(PluginBridge, "plugin-bridge", "0.1.0");
+/// Generic host `plugin-process` entry exported by plugin-bridge. The host
+/// loads this library in a fresh process and invokes this symbol; the plugin
+/// owns all worker arguments and lifecycle behavior.
+#[no_mangle]
+pub unsafe extern "C" fn clevis_plugin_process_entry(
+    argc: c_int,
+    argv: *const *const c_char,
+) -> c_int {
+    if argc < 0 || (argc > 0 && argv.is_null()) {
+        return 1;
+    }
+    let mut args = Vec::with_capacity(argc as usize);
+    for index in 0..argc as isize {
+        let raw = *argv.offset(index);
+        if raw.is_null() {
+            return 1;
+        }
+        let value = unsafe { CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .into_owned();
+        args.push(value);
+    }
+    match worker_process_main(&args) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("plugin-bridge worker process: {error}");
+            1
+        }
+    }
+}
