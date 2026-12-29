@@ -15,6 +15,8 @@ pub struct BuildInput {
     pub config: Option<String>,
     pub profile: Option<String>,
     pub artifacts: Option<ArtifactSelector>,
+    #[serde(default)]
+    pub kinds: Option<Vec<ArtifactKind>>,
     pub out_dir: Option<String>,
     pub overwrite: Option<bool>,
     pub bin_dir: Option<String>,
@@ -77,7 +79,7 @@ pub struct ArtifactSpec {
     pub install_scripts: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactKind {
     PluginBundle,
@@ -136,6 +138,12 @@ pub enum InstallerFormat {
     Zip,
     #[serde(rename = "tar.gz", alias = "tgz")]
     TarGz,
+    #[serde(rename = "deb")]
+    Deb,
+    #[serde(rename = "rpm")]
+    Rpm,
+    #[serde(rename = "exe", alias = "nsis")]
+    Exe,
 }
 
 impl InstallerFormat {
@@ -143,12 +151,120 @@ impl InstallerFormat {
         match self {
             Self::Zip => "zip",
             Self::TarGz => "tar.gz",
+            Self::Deb => "deb",
+            Self::Rpm => "rpm",
+            Self::Exe => "exe",
         }
     }
 
     pub fn extension(self) -> &'static str {
         self.as_str()
     }
+
+    pub fn is_portable(self) -> bool {
+        matches!(self, Self::Zip | Self::TarGz)
+    }
+
+    pub fn platform_compatible(self, platform: Platform) -> bool {
+        match self {
+            Self::Zip | Self::TarGz => true,
+            Self::Deb | Self::Rpm => platform == Platform::Linux,
+            Self::Exe => platform == Platform::Windows,
+        }
+    }
+}
+
+pub fn deb_architecture() -> Result<&'static str, RpcError> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("amd64"),
+        "aarch64" => Ok("arm64"),
+        other => Err(RpcError::new(
+            "UNSUPPORTED",
+            format!("unsupported DEB architecture: {other}"),
+        )),
+    }
+}
+
+pub fn rpm_architecture() -> Result<&'static str, RpcError> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x86_64"),
+        "aarch64" => Ok("aarch64"),
+        other => Err(RpcError::new(
+            "UNSUPPORTED",
+            format!("unsupported RPM architecture: {other}"),
+        )),
+    }
+}
+
+pub fn validate_format_metadata(
+    format: InstallerFormat,
+    name: &str,
+    version: &str,
+) -> Result<(), RpcError> {
+    match format {
+        InstallerFormat::Deb => {
+            if !name
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+                || !name.chars().all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '+' | '-' | '.')
+                })
+            {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    format!(
+                        "deb artifact name must contain only lowercase ASCII letters, digits, '+', '-', or '.': {name}"
+                    ),
+                ));
+            }
+            if !version.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+                || version.contains('_')
+                || !version
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+'))
+            {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    format!("deb artifact version is not valid for Debian packages: {version}"),
+                ));
+            }
+        }
+        InstallerFormat::Rpm => {
+            if version.contains('-') || version.contains('_') {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    format!("rpm artifact version must not contain '-' or '_': {version}"),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn installer_filename(
+    format: InstallerFormat,
+    name: &str,
+    version: &str,
+    platform: Platform,
+) -> Result<String, RpcError> {
+    Ok(match format {
+        InstallerFormat::Zip | InstallerFormat::TarGz => {
+            format!(
+                "{name}-{version}-{}.{}",
+                platform.as_str(),
+                format.extension()
+            )
+        }
+        InstallerFormat::Deb => {
+            format!("{name}_{version}_{}.deb", deb_architecture()?)
+        }
+        InstallerFormat::Rpm => {
+            format!("{name}-{version}-1.{}.rpm", rpm_architecture()?)
+        }
+        InstallerFormat::Exe => format!("{name}-{version}-windows-setup.exe"),
+    })
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

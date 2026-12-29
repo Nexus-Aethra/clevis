@@ -290,3 +290,202 @@ fn malformed_specs_are_rejected() {
         "BAD_REQUEST"
     );
 }
+
+#[test]
+fn profile_kind_filter_selects_multiple_artifacts_and_rejects_bad_filters() {
+    let config = parse_config(
+        &json!({
+            "format_version": 1,
+            "profiles": {
+                "release": {
+                    "artifacts": [
+                        {"name": "core", "kind": "plugin_bundle", "plugins": ["alpha"]},
+                        {
+                            "name": "deb",
+                            "kind": "installer",
+                            "plugins": ["alpha"],
+                            "platform": "linux",
+                            "format": "deb"
+                        },
+                        {
+                            "name": "rpm",
+                            "kind": "installer",
+                            "plugins": ["alpha"],
+                            "platform": "linux",
+                            "format": "rpm"
+                        },
+                        {
+                            "name": "exe",
+                            "kind": "installer",
+                            "plugins": ["alpha"],
+                            "platform": "windows",
+                            "format": "exe"
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string(),
+        "test",
+    )
+    .unwrap();
+    let path = workspace().join("cicd.json");
+    let config_ref = Some((path.as_path(), &config));
+
+    let installers = BuildInput {
+        workspace: Some(workspace().display().to_string()),
+        profile: Some("release".into()),
+        kinds: Some(vec![ArtifactKind::Installer]),
+        ..BuildInput::default()
+    };
+    let plan = resolve_plan(&installers, &inventory(), config_ref).unwrap();
+    assert_eq!(
+        plan.artifacts
+            .iter()
+            .map(|artifact| artifact.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["deb", "rpm", "exe"]
+    );
+    assert!(plan.artifacts.iter().all(|a| a.kind == "installer"));
+
+    let both = BuildInput {
+        workspace: Some(workspace().display().to_string()),
+        profile: Some("release".into()),
+        kinds: Some(vec![ArtifactKind::PluginBundle, ArtifactKind::Installer]),
+        ..BuildInput::default()
+    };
+    assert_eq!(
+        resolve_plan(&both, &inventory(), config_ref)
+            .unwrap()
+            .artifacts
+            .len(),
+        4
+    );
+
+    let name_and_kind = BuildInput {
+        workspace: Some(workspace().display().to_string()),
+        profile: Some("release".into()),
+        artifacts: Some(ArtifactSelector::Names(vec!["core".into(), "deb".into()])),
+        kinds: Some(vec![ArtifactKind::Installer]),
+        ..BuildInput::default()
+    };
+    let plan = resolve_plan(&name_and_kind, &inventory(), config_ref).unwrap();
+    assert_eq!(plan.artifacts.len(), 1);
+    assert_eq!(plan.artifacts[0].name, "deb");
+
+    for bad in [
+        Some(Vec::new()),
+        Some(vec![ArtifactKind::Installer, ArtifactKind::Installer]),
+    ] {
+        let input = BuildInput {
+            workspace: Some(workspace().display().to_string()),
+            profile: Some("release".into()),
+            kinds: bad,
+            ..BuildInput::default()
+        };
+        assert_eq!(
+            resolve_plan(&input, &inventory(), config_ref)
+                .unwrap_err()
+                .code,
+            "BAD_REQUEST"
+        );
+    }
+
+    let empty_after_filter = BuildInput {
+        workspace: Some(workspace().display().to_string()),
+        profile: Some("release".into()),
+        artifacts: Some(ArtifactSelector::Names(vec!["core".into()])),
+        kinds: Some(vec![ArtifactKind::Installer]),
+        ..BuildInput::default()
+    };
+    assert_eq!(
+        resolve_plan(&empty_after_filter, &inventory(), config_ref)
+            .unwrap_err()
+            .code,
+        "BAD_REQUEST"
+    );
+
+    let inline_with_kinds = BuildInput {
+        workspace: Some(workspace().display().to_string()),
+        artifacts: Some(ArtifactSelector::Specs(vec![bundle_spec()])),
+        kinds: Some(vec![ArtifactKind::PluginBundle]),
+        ..BuildInput::default()
+    };
+    assert_eq!(
+        resolve_plan(&inline_with_kinds, &inventory(), None)
+            .unwrap_err()
+            .code,
+        "BAD_REQUEST"
+    );
+}
+
+#[test]
+fn native_installer_formats_plan_outputs_and_validate_metadata() {
+    let mut spec = ArtifactSpec {
+        name: "clevis-linux".into(),
+        kind: ArtifactKind::Installer,
+        description: "linux package".into(),
+        plugins: Some(vec!["alpha".into()]),
+        include_all: None,
+        exclude_plugins: None,
+        bundle_id: None,
+        version: Some("2.0.0".into()),
+        platform: Some(Platform::Linux),
+        format: Some(InstallerFormat::Deb),
+        bin_dir: Some("out/bin".into()),
+        binaries: None,
+        install_scripts: None,
+    };
+    let plan = resolve_plan(&input_with_specs(vec![spec.clone()]), &inventory(), None).unwrap();
+    assert!(plan.artifacts[0].out.ends_with(&format!(
+        "clevis-linux_2.0.0_{}.deb",
+        deb_architecture().unwrap()
+    )));
+    assert!(
+        !plan.artifacts[0]
+            .installer
+            .as_ref()
+            .unwrap()
+            .install_scripts
+    );
+
+    spec.format = Some(InstallerFormat::Rpm);
+    let plan = resolve_plan(&input_with_specs(vec![spec.clone()]), &inventory(), None).unwrap();
+    assert!(plan.artifacts[0].out.ends_with(&format!(
+        "clevis-linux-2.0.0-1.{}.rpm",
+        rpm_architecture().unwrap()
+    )));
+
+    spec.format = Some(InstallerFormat::Exe);
+    assert_eq!(
+        resolve_plan(&input_with_specs(vec![spec.clone()]), &inventory(), None)
+            .unwrap_err()
+            .code,
+        "BAD_REQUEST"
+    );
+
+    spec.platform = Some(Platform::Windows);
+    spec.format = Some(InstallerFormat::Exe);
+    spec.install_scripts = Some(true);
+    assert_eq!(
+        resolve_plan(&input_with_specs(vec![spec.clone()]), &inventory(), None)
+            .unwrap_err()
+            .code,
+        "BAD_REQUEST"
+    );
+    spec.install_scripts = None;
+    let plan = resolve_plan(&input_with_specs(vec![spec.clone()]), &inventory(), None).unwrap();
+    assert!(plan.artifacts[0]
+        .out
+        .ends_with("clevis-linux-2.0.0-windows-setup.exe"));
+
+    spec.name = "Bad_Deb".into();
+    spec.platform = Some(Platform::Linux);
+    spec.format = Some(InstallerFormat::Deb);
+    assert_eq!(
+        resolve_plan(&input_with_specs(vec![spec.clone()]), &inventory(), None)
+            .unwrap_err()
+            .code,
+        "BAD_REQUEST"
+    );
+}

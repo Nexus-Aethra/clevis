@@ -12,15 +12,15 @@ const MAX_PLUGIN_FILES: usize = 1000;
 const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 1024 * 1024 * 1024;
 
-enum EntryData {
+pub(crate) enum EntryData {
     Bytes(Vec<u8>),
     File { path: PathBuf, size: u64 },
 }
 
-struct ArchiveEntry {
-    path: String,
-    mode: u32,
-    data: EntryData,
+pub(crate) struct ArchiveEntry {
+    pub path: String,
+    pub mode: u32,
+    pub data: EntryData,
 }
 
 pub fn build_installer_archive(
@@ -32,6 +32,16 @@ pub fn build_installer_archive(
         .installer
         .as_ref()
         .ok_or_else(|| RpcError::new("INTERNAL", "installer plan is missing installer metadata"))?;
+    if !installer.format.platform_compatible(installer.platform) {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            format!(
+                "installer format {} is not supported for platform {}",
+                installer.format.as_str(),
+                installer.platform.as_str()
+            ),
+        ));
+    }
     let repo_root = fs::canonicalize(repo_root).map_err(|error| {
         RpcError::new(
             "NOT_FOUND",
@@ -69,11 +79,7 @@ pub fn build_installer_archive(
                 ),
             ));
         }
-        let rel_root = format!(
-            "{}/plugins/{}",
-            installer.root_dir,
-            slash_path(&plugin.rel_path)
-        );
+        let rel_root = format!("plugins/{}", slash_path(&plugin.rel_path));
         let mut count = 0usize;
         let mut bytes = 0u64;
         collect_directory(&source, &rel_root, &mut files, &mut count, &mut bytes)?;
@@ -94,7 +100,7 @@ pub fn build_installer_archive(
 
     let (clevis_name, host_name) = installer.platform.binary_names();
     files.push(ArchiveEntry {
-        path: format!("{}/bin/{}", installer.root_dir, clevis_name),
+        path: format!("bin/{clevis_name}"),
         mode: 0o755,
         data: EntryData::File {
             path: clevis_binary.clone(),
@@ -102,7 +108,7 @@ pub fn build_installer_archive(
         },
     });
     files.push(ArchiveEntry {
-        path: format!("{}/bin/{}", installer.root_dir, host_name),
+        path: format!("bin/{host_name}"),
         mode: if installer.platform == Platform::Windows {
             0o644
         } else {
@@ -114,10 +120,12 @@ pub fn build_installer_archive(
         },
     });
 
+    let include_scripts = installer.format.is_portable() && installer.install_scripts;
     let metadata = json!({
         "format_version": 1,
         "name": plan.name,
         "version": installer.version,
+        "format": installer.format.as_str(),
         "platform": installer.platform.as_str(),
         "framework_version": installer.version,
         "plugins": plan.plugins.iter().map(|plugin| json!({
@@ -133,7 +141,7 @@ pub fn build_installer_archive(
             "clevis": format!("bin/{clevis_name}"),
             "clevis_host": format!("bin/{host_name}"),
         },
-        "install_scripts": if installer.install_scripts {
+        "install_scripts": if include_scripts {
             vec![installer.platform.install_script_name()]
         } else {
             Vec::<&str>::new()
@@ -142,26 +150,22 @@ pub fn build_installer_archive(
     let metadata_bytes = serde_json::to_vec_pretty(&metadata)
         .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
     files.push(ArchiveEntry {
-        path: format!("{}/clevis-installer.json", installer.root_dir),
+        path: "clevis-installer.json".into(),
         mode: 0o644,
         data: EntryData::Bytes(metadata_bytes),
     });
     files.push(ArchiveEntry {
-        path: format!("{}/VERSION", installer.root_dir),
+        path: "VERSION".into(),
         mode: 0o644,
         data: EntryData::Bytes(format!("{}\n", installer.version).into_bytes()),
     });
-    if installer.install_scripts {
+    if include_scripts {
         let script = match installer.platform {
             Platform::Linux => install_sh(&installer.version),
             Platform::Windows => install_ps1(&installer.version),
         };
         files.push(ArchiveEntry {
-            path: format!(
-                "{}/{}",
-                installer.root_dir,
-                installer.platform.install_script_name()
-            ),
+            path: installer.platform.install_script_name().to_string(),
             mode: 0o755,
             data: EntryData::Bytes(script.into_bytes()),
         });
@@ -177,12 +181,13 @@ pub fn build_installer_archive(
     }
 
     match installer.format {
-        InstallerFormat::Zip => write_zip(out, &files),
-        InstallerFormat::TarGz => write_tar_gz(out, &files),
+        InstallerFormat::Zip => write_zip(out, &files, Some(&installer.root_dir)),
+        InstallerFormat::TarGz => write_tar_gz(out, &files, Some(&installer.root_dir)),
+        _ => crate::native_installer::build(plan, &files, out),
     }
 }
 
-fn file_len(path: &Path) -> Result<u64, RpcError> {
+pub(crate) fn file_len(path: &Path) -> Result<u64, RpcError> {
     fs::metadata(path)
         .map(|m| m.len())
         .map_err(|error| RpcError::new("IO", format!("stat {}: {error}", path.display())))
@@ -311,13 +316,20 @@ fn slash_path(raw: &str) -> String {
     raw.replace('\\', "/")
 }
 
-fn write_zip(out: &Path, files: &[ArchiveEntry]) -> Result<(), RpcError> {
+fn archive_path(root: Option<&str>, path: &str) -> String {
+    match root {
+        Some(root) if !root.is_empty() => format!("{root}/{path}"),
+        _ => path.to_string(),
+    }
+}
+
+fn write_zip(out: &Path, files: &[ArchiveEntry], root: Option<&str>) -> Result<(), RpcError> {
     let parent = ensure_parent(out)?;
     let temp = parent.join(format!(".cicd-installer-{}.tmp", nonce()));
     let file = File::create(&temp)
         .map_err(|error| RpcError::new("IO", format!("create {}: {error}", temp.display())))?;
     let mut zip = ZipWriter::new(file);
-    let dirs = collect_dirs(files);
+    let dirs = collect_dirs(files, root);
     let result = (|| -> Result<(), RpcError> {
         for dir in &dirs {
             let name = format!("{dir}/");
@@ -328,28 +340,27 @@ fn write_zip(out: &Path, files: &[ArchiveEntry]) -> Result<(), RpcError> {
                 .map_err(|error| RpcError::new("IO", format!("add zip dir {name}: {error}")))?;
         }
         for entry in files {
+            let path = archive_path(root, &entry.path);
             let options = FileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
                 .unix_permissions(entry.mode);
-            zip.start_file(entry.path.as_str(), options)
-                .map_err(|error| {
-                    RpcError::new("IO", format!("start zip entry {}: {error}", entry.path))
-                })?;
+            zip.start_file(path.as_str(), options)
+                .map_err(|error| RpcError::new("IO", format!("start zip entry {path}: {error}")))?;
             match &entry.data {
                 EntryData::Bytes(bytes) => zip.write_all(bytes).map_err(|error| {
-                    RpcError::new("IO", format!("write zip entry {}: {error}", entry.path))
+                    RpcError::new("IO", format!("write zip entry {path}: {error}"))
                 })?,
-                EntryData::File { path, size } => {
-                    let mut source = File::open(path).map_err(|error| {
-                        RpcError::new("IO", format!("open {}: {error}", path.display()))
+                EntryData::File { path: source, size } => {
+                    let mut source_file = File::open(source).map_err(|error| {
+                        RpcError::new("IO", format!("open {}: {error}", source.display()))
                     })?;
-                    let copied = std::io::copy(&mut source, &mut zip).map_err(|error| {
-                        RpcError::new("IO", format!("write zip entry {}: {error}", entry.path))
+                    let copied = std::io::copy(&mut source_file, &mut zip).map_err(|error| {
+                        RpcError::new("IO", format!("write zip entry {path}: {error}"))
                     })?;
                     if copied != *size {
                         return Err(RpcError::new(
                             "IO",
-                            format!("file {} changed while packaging", path.display()),
+                            format!("file {} changed while packaging", source.display()),
                         ));
                     }
                 }
@@ -369,30 +380,31 @@ fn write_zip(out: &Path, files: &[ArchiveEntry]) -> Result<(), RpcError> {
     })
 }
 
-fn write_tar_gz(out: &Path, files: &[ArchiveEntry]) -> Result<(), RpcError> {
+fn write_tar_gz(out: &Path, files: &[ArchiveEntry], root: Option<&str>) -> Result<(), RpcError> {
     let parent = ensure_parent(out)?;
     let temp = parent.join(format!(".cicd-installer-{}.tmp", nonce()));
     let file = File::create(&temp)
         .map_err(|error| RpcError::new("IO", format!("create {}: {error}", temp.display())))?;
     let result = (|| -> Result<(), RpcError> {
         let mut builder = tar::Builder::new(file)?;
-        for dir in collect_dirs(files) {
+        for dir in collect_dirs(files, root) {
             builder.add_dir(&dir, 0o755)?;
         }
         for entry in files {
+            let path = archive_path(root, &entry.path);
             match &entry.data {
-                EntryData::Bytes(bytes) => builder.add_bytes(&entry.path, bytes, entry.mode)?,
-                EntryData::File { path, size } => {
-                    let file = File::open(path).map_err(|error| {
-                        RpcError::new("IO", format!("open {}: {error}", path.display()))
+                EntryData::Bytes(bytes) => builder.add_bytes(&path, bytes, entry.mode)?,
+                EntryData::File { path: source, size } => {
+                    let file = File::open(source).map_err(|error| {
+                        RpcError::new("IO", format!("open {}: {error}", source.display()))
                     })?;
-                    if file_len(path)? != *size {
+                    if file_len(source)? != *size {
                         return Err(RpcError::new(
                             "IO",
-                            format!("file {} changed while packaging", path.display()),
+                            format!("file {} changed while packaging", source.display()),
                         ));
                     }
-                    builder.add_file(&entry.path, file, entry.mode)?;
+                    builder.add_file(&path, file, entry.mode)?;
                 }
             }
         }
@@ -408,11 +420,12 @@ fn write_tar_gz(out: &Path, files: &[ArchiveEntry]) -> Result<(), RpcError> {
     })
 }
 
-fn collect_dirs(files: &[ArchiveEntry]) -> BTreeSet<String> {
+fn collect_dirs(files: &[ArchiveEntry], root: Option<&str>) -> BTreeSet<String> {
     let mut dirs = BTreeSet::new();
     for entry in files {
+        let path = archive_path(root, &entry.path);
         let mut current = String::new();
-        let parts = entry.path.split('/').collect::<Vec<_>>();
+        let parts = path.split('/').collect::<Vec<_>>();
         for part in &parts[..parts.len().saturating_sub(1)] {
             if !current.is_empty() {
                 current.push('/');
@@ -424,7 +437,7 @@ fn collect_dirs(files: &[ArchiveEntry]) -> BTreeSet<String> {
     dirs
 }
 
-fn ensure_parent(out: &Path) -> Result<PathBuf, RpcError> {
+pub(crate) fn ensure_parent(out: &Path) -> Result<PathBuf, RpcError> {
     let parent = out
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -439,7 +452,7 @@ fn ensure_parent(out: &Path) -> Result<PathBuf, RpcError> {
     Ok(parent.to_path_buf())
 }
 
-fn nonce() -> u128 {
+pub(crate) fn nonce() -> u128 {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

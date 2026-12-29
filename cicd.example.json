@@ -2,7 +2,7 @@
   "format_version": 1,
   "profiles": {
     "core": {
-      "description": "Core Clevis runtime plugins plus portable plugin bundle and installers",
+      "description": "Core Clevis runtime plugins plus native Linux and Windows installers",
       "out_dir": "dist",
       "artifacts": [
         {
@@ -28,7 +28,7 @@
         {
           "name": "clevis-linux",
           "kind": "installer",
-          "description": "Portable Clevis framework installer for Linux",
+          "description": "Clevis framework Debian package for Linux",
           "plugins": [
             "nexusdb",
             "plugin-bridge",
@@ -43,14 +43,36 @@
             "ui-renderer"
           ],
           "platform": "linux",
-          "format": "tar.gz",
+          "format": "deb",
+          "bin_dir": "target/release",
+          "version": "0.1.0"
+        },
+        {
+          "name": "clevis-linux-rpm",
+          "kind": "installer",
+          "description": "Clevis framework RPM package for Linux",
+          "plugins": [
+            "nexusdb",
+            "plugin-bridge",
+            "cli-control",
+            "storage",
+            "storage-data",
+            "plugins-repo",
+            "clevis-gateway",
+            "registry",
+            "cicd",
+            "ui-bridge",
+            "ui-renderer"
+          ],
+          "platform": "linux",
+          "format": "rpm",
           "bin_dir": "target/release",
           "version": "0.1.0"
         },
         {
           "name": "clevis-windows",
           "kind": "installer",
-          "description": "Portable Clevis framework installer for Windows",
+          "description": "Clevis framework installer for Windows",
           "plugins": [
             "nexusdb",
             "plugin-bridge",
@@ -65,7 +87,7 @@
             "ui-renderer"
           ],
           "platform": "windows",
-          "format": "zip",
+          "format": "exe",
           "bin_dir": "target/release",
           "version": "0.1.0"
         }

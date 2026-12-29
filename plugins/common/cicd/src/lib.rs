@@ -3,6 +3,7 @@
 mod rpc;
 mod installer;
 mod model;
+mod native_installer;
 mod resolve;
 
 use crate::model::*;
@@ -136,7 +137,9 @@ impl CicdPlugin {
             "description": rpc::PLUGIN_DESCRIPTION,
             "artifact_kinds": ["plugin_bundle", "installer"],
             "installer_platforms": ["linux", "windows"],
-            "installer_formats": ["zip", "tar.gz"],
+            "installer_formats": ["zip", "tar.gz", "deb", "rpm", "exe"],
+            "portable_installer_formats": ["zip", "tar.gz"],
+            "native_installer_formats": ["deb", "rpm", "exe"],
             "default_config": "cicd.json",
             "default_out_dir": DEFAULT_OUT_DIR,
             "default_bin_dir": DEFAULT_BIN_DIR,

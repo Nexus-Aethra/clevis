@@ -231,7 +231,8 @@ fn resolve_specs(
     ),
     RpcError,
 > {
-    match &input.artifacts {
+    let kind_filter = validate_kind_filter(input)?;
+    let (path, profile, mut specs, out_dir) = match &input.artifacts {
         Some(ArtifactSelector::Specs(specs)) => {
             if input.profile.is_some() {
                 return Err(RpcError::new(
@@ -239,7 +240,13 @@ fn resolve_specs(
                     "inline artifact specs cannot be combined with profile; pass one or the other",
                 ));
             }
-            Ok((None, None, specs.clone(), None))
+            if kind_filter.is_some() {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    "kinds filter cannot be combined with inline artifact specs; specify kind on each inline spec",
+                ));
+            }
+            return Ok((None, None, specs.clone(), None));
         }
         Some(ArtifactSelector::Names(names)) => {
             let profile = input
@@ -302,12 +309,12 @@ fn resolve_specs(
                     ));
                 }
             }
-            Ok((
+            (
                 Some(path.to_path_buf()),
                 Some(profile.to_string()),
                 specs,
                 profile_spec.out_dir.clone(),
-            ))
+            )
         }
         None => {
             let profile = input
@@ -337,14 +344,46 @@ fn resolve_specs(
                     ),
                 )
             })?;
-            Ok((
+            (
                 Some(path.to_path_buf()),
                 Some(profile.to_string()),
                 profile_spec.artifacts.clone(),
                 profile_spec.out_dir.clone(),
-            ))
+            )
+        }
+    };
+    if let Some(kinds) = kind_filter {
+        specs.retain(|spec| kinds.contains(&spec.kind));
+    }
+    if specs.is_empty() {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            "no artifacts selected for build",
+        ));
+    }
+    Ok((path, profile, specs, out_dir))
+}
+
+fn validate_kind_filter(input: &BuildInput) -> Result<Option<HashSet<ArtifactKind>>, RpcError> {
+    let Some(kinds) = &input.kinds else {
+        return Ok(None);
+    };
+    if kinds.is_empty() {
+        return Err(RpcError::new(
+            "BAD_REQUEST",
+            "kinds filter must not be empty",
+        ));
+    }
+    let mut selected = HashSet::new();
+    for kind in kinds {
+        if !selected.insert(*kind) {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                format!("duplicate requested artifact kind: {}", kind.as_str()),
+            ));
         }
     }
+    Ok(Some(selected))
 }
 
 fn profile_names(profiles: &BTreeMap<String, ProfileSpec>) -> String {
@@ -489,6 +528,27 @@ fn plan_artifact(
                 )
             })?;
             let format = spec.format.unwrap_or_else(|| platform.default_format());
+            if !format.platform_compatible(platform) {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    format!(
+                        "installer artifact {} format {} is not supported for platform {}",
+                        spec.name,
+                        format.as_str(),
+                        platform.as_str()
+                    ),
+                ));
+            }
+            if spec.install_scripts.is_some() && !format.is_portable() {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    format!(
+                        "installer artifact {} install_scripts is only supported for zip and tar.gz formats",
+                        spec.name
+                    ),
+                ));
+            }
+            validate_format_metadata(format, &spec.name, &version)?;
             let description = if spec.description.trim().is_empty() {
                 "Clevis framework installer".to_string()
             } else {
@@ -501,10 +561,15 @@ fn plan_artifact(
                     "installer artifact archive root name is too long",
                 ));
             }
+            let filename = installer_filename(format, &spec.name, &version, platform)?;
+            let out = out_dir.join(filename);
             let (clevis_binary, clevis_host_binary, resolved_bin_dir) =
                 resolve_installer_binaries(spec, input, workspace, platform)?;
-            let filename = format!("{root_dir}.{}", format.extension());
-            let out = out_dir.join(filename);
+            let install_scripts = if format.is_portable() {
+                spec.install_scripts.unwrap_or(true)
+            } else {
+                false
+            };
             Ok(PlannedArtifact {
                 name: spec.name.clone(),
                 kind: spec.kind.as_str().to_string(),
@@ -519,7 +584,7 @@ fn plan_artifact(
                     bin_dir: resolved_bin_dir.display().to_string(),
                     clevis_binary: clevis_binary.display().to_string(),
                     clevis_host_binary: clevis_host_binary.display().to_string(),
-                    install_scripts: spec.install_scripts.unwrap_or(true),
+                    install_scripts,
                 }),
                 plugins,
             })

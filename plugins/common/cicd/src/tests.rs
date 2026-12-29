@@ -84,7 +84,11 @@ fn plan_installer(
         format,
         bin_dir: None,
         binaries: None,
-        install_scripts: Some(true),
+        install_scripts: if format.is_some_and(|format| !format.is_portable()) {
+            None
+        } else {
+            Some(true)
+        },
     };
     let inventory = RepoInventory {
         repo_root: root.join("repo").display().to_string(),
@@ -140,6 +144,7 @@ fn installer_zip_contains_binaries_plugins_scripts_and_metadata() {
         .unwrap();
     let metadata: Value = serde_json::from_str(&metadata).unwrap();
     assert_eq!(metadata["platform"], "windows");
+    assert_eq!(metadata["format"], "zip");
     assert_eq!(metadata["plugins"][0]["plugin_id"], "plugin-a");
     assert_eq!(metadata["plugins"][0]["rel_path"], "common/plugin-a");
 }
@@ -246,7 +251,9 @@ fn status_and_profiles_shape_are_stable() {
         "service": common_cicd::PATH,
         "artifact_kinds": ["plugin_bundle", "installer"],
         "installer_platforms": ["linux", "windows"],
-        "installer_formats": ["zip", "tar.gz"],
+        "installer_formats": ["zip", "tar.gz", "deb", "rpm", "exe"],
+        "portable_installer_formats": ["zip", "tar.gz"],
+        "native_installer_formats": ["deb", "rpm", "exe"],
     });
     assert_eq!(status["artifact_kinds"][0], "plugin_bundle");
     assert_eq!(common_cicd::PATH, "/common/cicd");
@@ -308,14 +315,174 @@ fn parse_octal(bytes: &[u8]) -> u32 {
 }
 
 #[test]
+fn installer_deb_builds_when_dpkg_deb_is_available() {
+    if !cfg!(unix) {
+        return;
+    }
+    let available = std::process::Command::new("dpkg-deb")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    if !available {
+        return;
+    }
+    let temp = TempRoot::new("deb");
+    setup_fixture(temp.path(), Platform::Linux);
+    let artifact = plan_installer(temp.path(), Platform::Linux, Some(InstallerFormat::Deb));
+    assert!(artifact.out.ends_with(&format!(
+        "demo-linux_1.2.3_{}.deb",
+        deb_architecture().unwrap()
+    )));
+    let out = temp.path().join("out.deb");
+    installer::build_installer_archive(&artifact, &temp.path().join("repo"), &out).unwrap();
+
+    let info = std::process::Command::new("dpkg-deb")
+        .arg("--info")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(info.status.success());
+    let info_text = String::from_utf8_lossy(&info.stdout);
+    assert!(info_text.contains("Package: demo-linux"));
+    assert!(info_text.contains("Version: 1.2.3"));
+
+    let contents = std::process::Command::new("dpkg-deb")
+        .arg("--contents")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(contents.status.success());
+    let contents_text = String::from_utf8_lossy(&contents.stdout);
+    assert!(contents_text.contains("opt/clevis/bin/clevis"));
+    assert!(contents_text.contains("opt/clevis/plugins/common/plugin-a/plugin.clevis"));
+    assert!(contents_text.contains("opt/clevis/.config"));
+    assert!(contents_text.contains("usr/bin/clevis"));
+
+    let extracted = temp.path().join("deb-extracted");
+    let status = std::process::Command::new("dpkg-deb")
+        .arg("-x")
+        .arg(&out)
+        .arg(&extracted)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        fs::read(extracted.join("opt/clevis/bin/clevis")).unwrap(),
+        b"fake-clevis-binary"
+    );
+    assert_eq!(
+        fs::read(extracted.join("opt/clevis/plugins/common/plugin-a/plugin.clevis")).unwrap(),
+        b"plugin plugin-a 0.1.0\nmount /common/plugin-a\nprovide /common/plugin-a 1 { rpc ping(bytes) -> bytes }\n"
+    );
+    let config = fs::read_to_string(extracted.join("opt/clevis/.config")).unwrap();
+    assert!(config.contains("plugin_repo=/opt/clevis/plugins"));
+    assert!(config.contains("framework_version=1.2.3"));
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            fs::read_link(extracted.join("usr/bin/clevis")).unwrap(),
+            PathBuf::from("/opt/clevis/bin/clevis")
+        );
+        assert_eq!(
+            fs::read_link(extracted.join("usr/bin/clevis-host")).unwrap(),
+            PathBuf::from("/opt/clevis/bin/clevis-host")
+        );
+    }
+}
+
+#[test]
+fn installer_rpm_contains_metadata_and_payload() {
+    let temp = TempRoot::new("rpm");
+    setup_fixture(temp.path(), Platform::Linux);
+    let artifact = plan_installer(temp.path(), Platform::Linux, Some(InstallerFormat::Rpm));
+    assert!(artifact.out.ends_with(&format!(
+        "demo-linux-1.2.3-1.{}.rpm",
+        rpm_architecture().unwrap()
+    )));
+    let out = temp.path().join("out.rpm");
+    installer::build_installer_archive(&artifact, &temp.path().join("repo"), &out).unwrap();
+    let package = rpm::Package::open(&out).unwrap();
+    assert_eq!(package.metadata.get_name().unwrap(), "demo-linux");
+    assert_eq!(package.metadata.get_version().unwrap(), "1.2.3");
+    assert_eq!(
+        package.metadata.get_arch().unwrap(),
+        rpm_architecture().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        let extracted = temp.path().join("rpm-extracted");
+        package.extract(&extracted).unwrap();
+        assert_eq!(
+            fs::read(extracted.join("opt/clevis/bin/clevis")).unwrap(),
+            b"fake-clevis-binary"
+        );
+        assert_eq!(
+            fs::read(extracted.join("opt/clevis/plugins/common/plugin-a/libplugin_a.so")).unwrap(),
+            b"fake-library-bytes"
+        );
+        let config = fs::read_to_string(extracted.join("opt/clevis/.config")).unwrap();
+        assert!(config.contains("plugin_repo=/opt/clevis/plugins"));
+        assert!(config.contains("framework_version=1.2.3"));
+        assert_eq!(
+            fs::read_link(extracted.join("usr/bin/clevis")).unwrap(),
+            PathBuf::from("/opt/clevis/bin/clevis")
+        );
+    }
+}
+
+#[test]
+fn windows_installer_script_contains_payload_and_config() {
+    let temp = TempRoot::new("nsis-script");
+    setup_fixture(temp.path(), Platform::Windows);
+    let artifact = plan_installer(temp.path(), Platform::Windows, Some(InstallerFormat::Exe));
+    assert!(artifact
+        .out
+        .ends_with("demo-windows-1.2.3-windows-setup.exe"));
+    let out = temp.path().join("setup.exe");
+    let script = native_installer::render_windows_nsis_script(&artifact, &out).unwrap();
+    assert!(script.contains("InstallDir \"$LOCALAPPDATA\\Clevis\""));
+    assert!(script.contains("File /r \"payload\\*.*\""));
+    assert!(script.contains("plugin_repo=$INSTDIR\\plugins"));
+    assert!(script.contains("framework_version=1.2.3"));
+    assert!(script.contains("CLEVISHOME"));
+    assert!(script.contains("CLEVIS_PLUGIN_DIR"));
+    assert!(script.contains("WriteUninstaller"));
+    assert!(script.contains("Name \"Clevis 1.2.3\""));
+}
+
+#[test]
+fn windows_exe_installer_builds_when_makensis_is_available() {
+    if !cfg!(windows) {
+        return;
+    }
+    let temp = TempRoot::new("exe");
+    setup_fixture(temp.path(), Platform::Windows);
+    let artifact = plan_installer(temp.path(), Platform::Windows, Some(InstallerFormat::Exe));
+    let out = temp.path().join("out.exe");
+    match installer::build_installer_archive(&artifact, &temp.path().join("repo"), &out) {
+        Ok(()) => {
+            let bytes = fs::read(&out).unwrap();
+            assert!(bytes.starts_with(b"MZ"));
+        }
+        Err(error) if error.code == "NOT_FOUND" && error.message.contains("makensis") => {}
+        Err(error) => panic!("unexpected installer build error: {error:?}"),
+    }
+}
+
+#[test]
 fn example_config_parses_and_lists_expected_profile() {
     let text = include_str!("../../../../cicd.example.json");
     let config = resolve::parse_config(text, "cicd.example.json").unwrap();
     let core = config.profiles.get("core").unwrap();
-    assert_eq!(core.artifacts.len(), 3);
+    assert_eq!(core.artifacts.len(), 4);
     assert_eq!(core.artifacts[0].kind, ArtifactKind::PluginBundle);
     assert_eq!(core.artifacts[1].platform, Some(Platform::Linux));
-    assert_eq!(core.artifacts[2].platform, Some(Platform::Windows));
+    assert_eq!(core.artifacts[1].format, Some(InstallerFormat::Deb));
+    assert_eq!(core.artifacts[2].platform, Some(Platform::Linux));
+    assert_eq!(core.artifacts[2].format, Some(InstallerFormat::Rpm));
+    assert_eq!(core.artifacts[3].platform, Some(Platform::Windows));
+    assert_eq!(core.artifacts[3].format, Some(InstallerFormat::Exe));
 }
 
 #[test]
