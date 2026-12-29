@@ -9,8 +9,9 @@ does not expose `/common/cicd`).
 
 A GitHub Actions job can copy `cicd.example.json` to `cicd.json` at the
 workspace root (or pass an explicit config path), stage a **package repository**
-tree containing every plugin manifest and built library, start a headless
-`clevis-host serve`, grant the plugin permissions, and invoke it.
+tree containing every plugin manifest and built library, start the legacy
+`clevis-host serve --config <clevis.conf>` host (not `--headless`), grant the
+plugin permissions, and invoke it.
 
 The package repository root is scanned by `/common/plugins-repo` to resolve
 selected plugin ids, versions, mount points, and archive paths. It must mirror
@@ -30,26 +31,31 @@ minimal build) and point `CLEVIS_PLUGIN_DIR` at the full package repository so
 
 ```bash
 # clevis.conf: plugin_dir /path/to/runtime-plugins, data_dir /path/to/data,
-#              control_socket /path/to/control.sock, trust_policy permissive
+#              control_socket /abs/path/to/control.sock, trust_policy permissive
+SOCK=/abs/path/to/control.sock
 export CLEVIS_PLUGIN_DIR=/abs/path/to/package-repo
 clevis-host serve --config clevis.conf &
-# wait for control.sock / control.sock.token to appear, then:
-clevis grant cli          /common/cicd         --socket control.sock
-clevis grant cli          /common/plugins-repo --socket control.sock
-clevis grant cicd         /common/plugins-repo --socket control.sock
-clevis grant plugins-repo /common/storage      --socket control.sock
+# wait for "$SOCK" and "$SOCK.token" to appear, then:
+clevis grant cli          /common/cicd         --socket "$SOCK"
+clevis grant cli          /common/plugins-repo --socket "$SOCK"
+clevis grant cicd         /common/plugins-repo --socket "$SOCK"
+clevis grant plugins-repo /common/storage      --socket "$SOCK"
 
-clevis call /common/cicd profiles --socket control.sock --payload '{"workspace":"."}'
-clevis call /common/cicd plan     --socket control.sock --payload '{"workspace":".","profile":"core"}'
-clevis call /common/cicd build    --socket control.sock --payload '{"workspace":".","profile":"core"}'
+clevis call /common/cicd profiles --socket "$SOCK" --payload '{"workspace":"."}'
+clevis call /common/cicd plan     --socket "$SOCK" --payload '{"workspace":".","profile":"core"}'
+clevis call /common/cicd build    --socket "$SOCK" --payload '{"workspace":".","profile":"core"}'
 ```
 
 `cicd.example.json` selects the core plugin ids from the canonical repository
 (`nexusdb`, `plugin-bridge`, `cli-control`, `storage`, `storage-data`,
 `plugins-repo`, `clevis-gateway`, `registry`, `cicd`, `ui-bridge`,
 `ui-renderer`), so all of them must be present in the staged package repository.
-Grants are not persisted by manifest `import` declarations; grant them after
-each fresh host start.
+Grants are not persisted by manifest `import` declarations. Grants for plugin
+callers such as `cicd` and `plugins-repo` are written to the host control
+snapshot under `data_dir` and survive restarts that reuse the same `data_dir`.
+Reserved caller grants such as `cli` are not persisted, so when starting a
+fresh CI host or a new `data_dir`, apply the `cli` grants before calling the
+plugin.
 
 The plugin imports `/common/plugins-repo` (`list` and `export_bundle`). It does
 not write plugin files itself for bundles; `plugins-repo` remains the single
