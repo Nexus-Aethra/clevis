@@ -57,6 +57,9 @@ pub struct KernelOptions {
     pub plugin_dirs: Vec<PathBuf>,
     pub trust_policy: Option<String>,
     pub trusted_keys: Option<PathBuf>,
+    /// When set by the host from a live plugin directory, allow kernel-public
+    /// service pins in kernel.json to follow upgraded plugin artifacts.
+    pub allow_service_pin_rebind: bool,
 }
 
 impl KernelOptions {
@@ -85,6 +88,11 @@ impl KernelOptions {
 
     pub fn with_trusted_keys(mut self, path: impl Into<PathBuf>) -> Self {
         self.trusted_keys = Some(path.into());
+        self
+    }
+
+    pub fn with_service_pin_rebind(mut self, allow: bool) -> Self {
+        self.allow_service_pin_rebind = allow;
         self
     }
 }
@@ -164,6 +172,7 @@ pub struct VKernelHandle {
 /// Shared kernel data/local core. It owns authoritative mapping, stores,
 /// audit, metadata, catalog, trust and the process-wide LibraryCache.
 pub struct KernelCore {
+    pub allow_service_pin_rebind: bool,
     pub(crate) profile: clevis_repo::profile::Profile,
     pub(crate) plugin_dirs: Mutex<Vec<PathBuf>>,
     pub(crate) library_cache: Arc<LibraryCache>,
@@ -466,6 +475,7 @@ impl Kernel {
         let audit = audit::AuditLog::open(&profile.audit_file())?;
         let data_dir = profile.data_dir.clone();
         let core = Arc::new(KernelCore {
+            allow_service_pin_rebind: options.allow_service_pin_rebind,
             profile,
             plugin_dirs: Mutex::new(options.plugin_dirs.clone()),
             library_cache: Arc::new(LibraryCache::new()),

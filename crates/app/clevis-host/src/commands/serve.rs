@@ -115,7 +115,7 @@ pub fn serve(args: &[String]) -> Result<(), String> {
         .clone()
         .unwrap_or_else(|| profile.control_socket.clone());
     std::env::set_var("CLEVIS_HOST_CONTROL_SOCKET", &socket);
-    let mut options = KernelOptions::new();
+    let mut options = KernelOptions::new().with_service_pin_rebind(true);
     for dir in &parsed.plugin_dirs {
         options = options.with_plugin_dir(dir.clone());
     }

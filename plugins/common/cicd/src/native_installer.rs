@@ -612,12 +612,17 @@ SetCompressor /SOLID lzma
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_DIRECTORY
+Var DataDir
+DirText "Select Data Directory" "Select where Clevis stores its data (v-kernels, plugin state and logs). Existing data is migrated automatically when changing the location." "Data folder:"
+DirVar $DataDir
+Page directory
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
+  StrCpy $DataDir "$LOCALAPPDATA\Clevis\data"
   IfFileExists "$INSTDIR\VERSION" 0 clevis_no_existing
     FileOpen $0 "$INSTDIR\VERSION" r
     FileRead $0 $1
@@ -638,7 +643,14 @@ Section "Install"
   FileOpen $0 "$INSTDIR\.config" w
   FileWrite $0 "plugin_repo=$INSTDIR\plugins$\r$\n"
   FileWrite $0 "framework_version=@VERSION@$\r$\n"
+  FileWrite $0 "data_dir=$DataDir$\r$\n"
   FileClose $0
+  IfFileExists "$PROFILE\.clevis\clevis.conf" 0 clevis_init_data_dir
+    nsExec::ExecToLog '"$INSTDIR\bin\clevis.exe" data-dir migrate "$DataDir"'
+    Goto clevis_data_dir_done
+  clevis_init_data_dir:
+    nsExec::ExecToLog '"$INSTDIR\bin\clevis.exe" init --data-dir "$DataDir"'
+  clevis_data_dir_done:
   IfFileExists "$INSTDIR\bin\clevis-desktop.exe" 0 clevis_no_desktop
     CreateShortCut "$DESKTOP\Clevis.lnk" "$INSTDIR\bin\clevis-desktop.exe" "" "$INSTDIR\share\icons\clevis.ico" 0
     CreateDirectory "$SMPROGRAMS\Clevis"
