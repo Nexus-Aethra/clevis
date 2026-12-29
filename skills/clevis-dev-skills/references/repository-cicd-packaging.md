@@ -24,7 +24,7 @@
 | 方法 | 请求 | 作用 |
 |---|---|---|
 | `status` / `list` | `{}` | 仓库根、插件库存、来源、启用意图与元数据 |
-| `set_enabled` | `{plugin_id, enabled}` | 记录 `desired_enabled` 并原子写入 `<plugin_dir>/.clevis-repo/enabled.json`（system 插件拒绝）；不直接热装载/卸载，legacy `clevis-host` 下次启动按该列表覆盖普通插件 enabled 并同步控制面 enable/disable 写入 |
+| `set_enabled` | `{plugin_id, enabled}` | 记录 `desired_enabled` 并原子写入 `<plugin_dir>/.clevis-repo/enabled.json`（`trust_class=system` 拒绝）；不直接热装载/卸载，legacy `clevis-host serve` 下次启动按该列表覆盖普通插件 enabled，控制面 enable/disable/unload/历史恢复也会同步写入 |
 | `inspect` | `{path}` | 识别外部插件目录、bundle 目录或 ZIP，返回冲突列表 |
 | `import_path` / `import_archive` | `{path, policy?, overwrite?}` | 导入外部目录或 portable ZIP 包 |
 | `export_plugin` | `{plugin_id, out, overwrite?}` | 导出单个已安装/已发现插件为 ZIP |

@@ -1,5 +1,7 @@
+use crate::adapter::PluginRecord;
+use clevis_rpc::TRUST_SYSTEM;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +10,9 @@ use std::path::{Path, PathBuf};
 pub(crate) const REPO_STATE_DIR: &str = ".clevis-repo";
 const ENABLE_FILE: &str = "enabled.json";
 const FORMAT_VERSION: u32 = 1;
+/// Reserved identities that can never be controlled by the repository enable
+/// list. Keep in sync with the control-plane `RESERVED_IDS`.
+const RESERVED_ENABLE_IDS: &[&str] = &["host", "cli", "cli-control", "nexusdb", "plugin-bridge"];
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -77,6 +82,27 @@ pub(crate) fn record_enabled_override(
     })
 }
 
+/// Applies repository enable overrides to discovered plugins. System trust and
+/// reserved identities are never overridden; ordinary plugins use the persisted
+/// boolean as the authoritative `enabled` value.
+pub(crate) fn apply_enabled_overrides(
+    plugins: &mut HashMap<String, PluginRecord>,
+    overrides: &BTreeMap<String, bool>,
+) {
+    for (plugin_id, enabled) in overrides {
+        if RESERVED_ENABLE_IDS.contains(&plugin_id.as_str()) {
+            continue;
+        }
+        let Some(record) = plugins.get_mut(plugin_id) else {
+            continue;
+        };
+        if record.trust_class == TRUST_SYSTEM {
+            continue;
+        }
+        record.enabled = *enabled;
+    }
+}
+
 fn now_nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -111,6 +137,61 @@ mod tests {
         let raw = fs::read_to_string(enable_path(&dir)).unwrap();
         assert!(raw.contains("\"format_version\": 1"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn plugin_record(id: &str, enabled: bool, trust_class: &str) -> PluginRecord {
+        PluginRecord {
+            plugin_id: id.to_string(),
+            version: "0.1.0".into(),
+            mount: Some(format!("/{id}")),
+            manifest_path: format!("{id}/plugin.clevis"),
+            library_path: format!("{id}/lib{id}.so"),
+            enabled,
+            auto_load: true,
+            artifact_hash: String::new(),
+            state_schema: 1,
+            priority: 0,
+            concurrency: 1,
+            declared_mount: Some(format!("/{id}")),
+            trust_class: trust_class.to_string(),
+        }
+    }
+
+    #[test]
+    fn applies_overrides_only_to_ordinary_plugins() {
+        let mut plugins = HashMap::from([
+            ("demo".to_string(), plugin_record("demo", true, "ordinary")),
+            (
+                "other".to_string(),
+                plugin_record("other", false, "ordinary"),
+            ),
+            (
+                "storage".to_string(),
+                plugin_record("storage", true, "system"),
+            ),
+            (
+                "nexusdb".to_string(),
+                plugin_record("nexusdb", true, "system"),
+            ),
+            (
+                "plugin-bridge".to_string(),
+                plugin_record("plugin-bridge", true, "system"),
+            ),
+        ]);
+        let overrides = BTreeMap::from([
+            ("demo".to_string(), false),
+            ("other".to_string(), true),
+            ("storage".to_string(), false),
+            ("plugin-bridge".to_string(), false),
+            ("unknown".to_string(), false),
+        ]);
+        apply_enabled_overrides(&mut plugins, &overrides);
+        assert!(!plugins["demo"].enabled);
+        assert!(plugins["other"].enabled);
+        assert!(plugins["storage"].enabled);
+        assert!(plugins["nexusdb"].enabled);
+        assert!(plugins["plugin-bridge"].enabled);
+        assert!(!plugins.contains_key("unknown"));
     }
 
     #[test]
