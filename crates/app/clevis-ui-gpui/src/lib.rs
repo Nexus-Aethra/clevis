@@ -306,8 +306,8 @@ fn compact_window_requested() -> bool {
         .unwrap_or(false)
 }
 
-fn default_window_bounds(cx: &mut App) -> Bounds<gpui::Pixels> {
-    let window_size = if compact_window_requested() {
+fn default_window_bounds(cx: &mut App, compact: bool) -> Bounds<gpui::Pixels> {
+    let window_size = if compact {
         size(px(900.), px(640.))
     } else {
         size(px(1640.), px(920.))
@@ -323,6 +323,15 @@ pub fn spawn_ui(
     socket: PathBuf,
     token: Option<String>,
     appearance: AppearanceSettings,
+) -> Result<UiHandle, String> {
+    spawn_ui_with_mode(socket, token, appearance, compact_window_requested())
+}
+
+pub fn spawn_ui_with_mode(
+    socket: PathBuf,
+    token: Option<String>,
+    appearance: AppearanceSettings,
+    compact: bool,
 ) -> Result<UiHandle, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let registry: WindowRegistry = Arc::new(Mutex::new(BTreeMap::new()));
@@ -344,6 +353,7 @@ pub fn spawn_ui(
                     thread_appearance,
                     thread_stop,
                     thread_registry,
+                    compact,
                 )
             }));
             match result {
@@ -381,6 +391,7 @@ fn run_ui(
     appearance_state: Arc<Mutex<AppearanceRuntime>>,
     stop: Arc<AtomicBool>,
     registry: WindowRegistry,
+    compact: bool,
 ) -> Result<(), String> {
     let stop_after_run = stop.clone();
     gpui_platform::application()
@@ -398,6 +409,7 @@ fn run_ui(
                 appearance_state,
                 stop,
                 registry,
+                compact,
             );
             cx.activate(true);
         });
@@ -455,6 +467,7 @@ fn spawn_window_sync(
     appearance_state: Arc<Mutex<AppearanceRuntime>>,
     stop: Arc<AtomicBool>,
     registry: WindowRegistry,
+    compact: bool,
 ) {
     // Never perform control-socket I/O on the GPUI foreground thread: a
     // synchronous list poll would block UI updates while the host is handling
@@ -566,7 +579,7 @@ fn spawn_window_sync(
                     let window_stop = Arc::new(AtomicBool::new(false));
                     let focus = first_open;
                     first_open = false;
-                    let bounds = cx.update(default_window_bounds);
+                    let bounds = cx.update(|cx| default_window_bounds(cx, compact));
                     let options = WindowOptions {
                         focus,
                         window_bounds: Some(WindowBounds::Windowed(bounds)),

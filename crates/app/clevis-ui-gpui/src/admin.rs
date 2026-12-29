@@ -1901,31 +1901,15 @@ fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
         vec![
             button(
                 "admin.action.reload",
-                "Reload",
+                "Reload Instance",
                 "plugin.reload",
                 Some(json!({"plugin_id": plugin_id})),
                 UiTone::Info,
                 false,
             ),
             button(
-                "admin.action.rollback",
-                "Rollback",
-                "plugin.rollback",
-                Some(json!({"plugin_id": plugin_id})),
-                UiTone::Warning,
-                false,
-            ),
-            button(
-                "admin.action.disable",
-                "Disable",
-                "plugin.disable",
-                Some(json!({"plugin_id": plugin_id})),
-                UiTone::Warning,
-                false,
-            ),
-            button(
-                "admin.action.unload",
-                "Unload",
+                "admin.action.uninstall",
+                "Remove from Instance",
                 "plugin.unload",
                 Some(json!({"plugin_id": plugin_id})),
                 UiTone::Danger,
@@ -1934,8 +1918,8 @@ fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
         ]
     } else {
         vec![button(
-            "admin.action.enable",
-            "Enable",
+            "admin.action.install",
+            "Install to Instance",
             "plugin.enable",
             Some(json!({"plugin_id": plugin_id})),
             UiTone::Success,

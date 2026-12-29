@@ -476,14 +476,13 @@ fn example_config_parses_and_lists_expected_profile() {
     let text = include_str!("../../../../cicd.example.json");
     let config = resolve::parse_config(text, "cicd.example.json").unwrap();
     let core = config.profiles.get("core").unwrap();
-    assert_eq!(core.artifacts.len(), 4);
-    assert_eq!(core.artifacts[0].kind, ArtifactKind::PluginBundle);
+    assert_eq!(core.artifacts.len(), 3);
+    assert_eq!(core.artifacts[0].platform, Some(Platform::Linux));
+    assert_eq!(core.artifacts[0].format, Some(InstallerFormat::Deb));
     assert_eq!(core.artifacts[1].platform, Some(Platform::Linux));
-    assert_eq!(core.artifacts[1].format, Some(InstallerFormat::Deb));
-    assert_eq!(core.artifacts[2].platform, Some(Platform::Linux));
-    assert_eq!(core.artifacts[2].format, Some(InstallerFormat::Rpm));
-    assert_eq!(core.artifacts[3].platform, Some(Platform::Windows));
-    assert_eq!(core.artifacts[3].format, Some(InstallerFormat::Exe));
+    assert_eq!(core.artifacts[1].format, Some(InstallerFormat::Rpm));
+    assert_eq!(core.artifacts[2].platform, Some(Platform::Windows));
+    assert_eq!(core.artifacts[2].format, Some(InstallerFormat::Exe));
 }
 
 #[test]

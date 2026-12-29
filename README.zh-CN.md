@@ -30,7 +30,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 热更新 | 不可变 `RegistrySnapshot`（`ArcSwap`）+ generation 实例池 + services 集合变化 + drain/retire/reaper |
 | 控制面 | SQL 表保存 `plugins / paths / grants / records / snapshots / audit / applied_resources / meta` |
 | 持久化 | 独立系统插件 `/system/nexusdb`，SQL schema v3 与 KV 混合存储 |
-| 声明式控制 | `clevis apply -f resources.yaml` 支持多命名空间、dry-run、prune、`Delete`、挂载路由与信任校验 |
+| 控制面（Kernel） | 唯一 `clevis-host serve` Kernel 宿主；Kernel/v-kernel 控制（`kernel.*`、`vkernel.*`）、token 保护控制 socket 与 plugin-process worker 隔离；旧 HostSystem 控制/apply API 已删除 |
 | 可观测性 | `clevis` CLI、`clevis tui` 操作面、快照查询/回放/恢复、审计日志与代际历史 |
 
 ---
@@ -47,14 +47,14 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 热重载 | ✅ | 支持 services 集合变化、挂载 remount、配置热更新；重载阻断新租约、排空、执行旧代 `close`、候选自动 `initial` 后再切换路由；失败候选恢复旧代状态（恢复失败 fail-closed 为 `resident_retired`） |
 | 回滚 | ✅ | 同步 rollback：阻断新租约、排空并 `close` 当前 generation，恢复旧 generation（含远端 worker 槽与其 `initial` 状态恢复），再退役旧当前代；快照恢复同样可切回路由 |
 | 安全退役 | ✅ | 活跃调用归零前不卸载；排空/dlclose 未完成显式 `resident_retired` |
-| 在线生命周期 | ✅ | `plugin unload/disable/enable`、在线 reload/rollback、drain 超时与 force；`close` 块在退役前发送优雅关闭信号并有限等待 |
+| v-kernel 生命周期 | ✅ | Kernel 全局插件目录 + 每实例 pin 安装；`vkernel install/uninstall/config get\|set/start/stop` 与 grant/revoke；实例重启加载更新后的 pin |
 | 内核级全局插件仓库 | ✅ | 所有 v-kernel 共享一个内核级插件目录与 `LibraryCache`；`clevis plugin load <package-dir>` 发布包，`clevis plugin catalog` 列出可选插件，`clevis vkernel install/uninstall` 将插件 pin 到实例（运行中实例失败重启回滚） |
 | 插件仓库管理器 | ✅ | `/common/plugins-repo` 维护库存与启用意图、file 远程源，以及可移植单体/批量 ZIP 导出与导入；校验 SHA-256/interface、归档白名单、事务式替换/回滚与字节一致包的幂等静默导入 |
 | CI/CD 制品构筑 | ✅ | `/common/cicd` 解析 profile/plan，按 `kinds`（`plugin_bundle`/`installer`）与批量 `artifacts` 构筑；支持插件 bundle ZIP、portable 安装包、Linux DEB/RPM 与 Windows NSIS EXE，并记录版本与各制品插件集合 |
 | 插件进程隔离 | ✅ | `/system/plugin-bridge` 按路径策略把插件 generation 路由到 worker 组；插件内嵌 worker 运行时并以通用 `plugin-process` 模式重启宿主可执行文件（无独立 `clevis-worker` 二进制）；远端 generation 调用经 bridge 转发并走宿主路由与授权 |
 | 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
 | 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化；registry v2 schema 保持不变，自动启动登记使用独立版本化存储 |
-| 启动引导与自动启动 | ✅ | GPUI 设置中心新增非 Core 的本地“启动引导”（Launch Guides）分类，列出所有 owner 的 `kind=launch` 入口（含禁用、本地化标题/描述、目标、包名/版本、自动启动状态）并提供空态；可从 UI 生成 portable/DEB/RPM/Windows 安装包（经宿主 `launch.package` 复用 `clevis-package`，显示格式/输出路径或明确错误）并开关自动启动；安装包（DEB/RPM/NSIS/portable）内嵌 `autostart.json` 并在安装/卸载时登记/清理记录；`host serve` 每次启动以与 `clevis launch` 等价的受控 `cli` 链路幂等拉起启用入口，禁用跳过、缺失/失败记日志与审计且不阻塞后续；`clevis autostart list|enable|disable` 提供持久化控制接口 |
+| Kernel 桌面入口 | ✅ | 安装包包含 `clevis-host`（Kernel 宿主）、`clevis-desktop`（GPUI 入口）、CLI 与插件；不再有 headless/旧 HostSystem 模式或宿主启动自动拉起；`clevis-desktop --compact` 通过向已运行 Kernel 的默认 v-kernel 写入 `ui-renderer.window_mode=compact` 切换 900×640 小窗 |
 | 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v11 |
 | 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`；标准 `rpc initial(bytes) -> bytes` 在加载/重载（及失败回滚恢复）后自动调用，用于恢复 `close` 持久化的内存状态；`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
@@ -452,8 +452,8 @@ spec:
 | `clevis revoke <id> <path> --socket PATH` | 撤销直接授权并返回剩余有效权限 |
 | `clevis scope list|get|set|remove` | 管理聚合节点 scope policy 与继承默认授权 |
 | `clevis plugin admit <id> --mount /system/<path>` | 校验签名/hash，提升为 `trust_class=system`，重映射路由并审计 |
-| `clevis apply -f FILE --socket PATH` | 提交 YAML 声明式资源 |
-| `clevis plugin reload <id|--all> [--library --manifest]` | 触发无中断热重载 |
+| `clevis plugin load <package-dir>` / `plugin catalog` | 发布插件包到 kernel 全局目录 / 列出可选插件 |
+| `clevis vkernel install\|uninstall <id> <plugin>` | 向 v-kernel 实例 pin/unpin 插件 |
 | `clevis plugin rollback|unload|disable|enable <id>` | 在线生命周期操作并写审计 |
 | `clevis plugin status --socket PATH` | 输出 generation/task/stream 状态 |
 | `clevis snapshot [list|show|diff|replay|restore]` | 查询、对比、演练或恢复控制面快照 |
@@ -467,10 +467,10 @@ spec:
 | `clevis backend list|info|capabilities` | 查看构建后端与插件后端/capability token 矩阵 |
 | `clevis call <service> <method>` | 通过认证宿主控制面发起路由 RPC |
 | `clevis registry list|show|register|package|desktop` | 管理本地化 launch 入口并构建 DEB/RPM/Windows/portable 安装包（含自动启动登记脚本） |
-| `clevis launch <entry-id> --socket PATH` | 解析 registry launch 入口并通过受控宿主链路调用目标 |
-| `clevis autostart list|enable <id>|disable <id>` | 查看或切换持久化的宿主启动自动拉起登记 |
+| `clevis-desktop [--compact]` | 初始化 Kernel 宿主与 default v-kernel 并打开 GPUI 桌面/小窗 |
+| `clevis-packager --workspace DIR --config FILE --profile core --artifacts ...` | 独立安装包构建器（DEB/RPM/NSIS） |
 | `clevis tui attach --socket PATH` | 打开可操作控制台 |
-| `clevis-host serve --config clevis.conf` | 启动宿主、token 保护的 Unix socket 与带审计的控制面 |
+| `clevis-host serve [--config-root DIR] [--plugin-dir DIR] ...` | 唯一跨平台 Kernel 宿主，自动创建/启动 default v-kernel |
 | `clevis-host bench` | 运行同步/并行/async/stream/event/共享内存检查 |
 
 ### 08.2 TUI 预览
@@ -526,10 +526,10 @@ cargo build --release --workspace
 xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/C++/Go/Python SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口、reload 时同步 `close`/`initial` 内存状态交接以及卸载前 `close` 优雅关闭落盘；`verify-p4.sh` 覆盖内核仓库、vkernel pin/升级/回滚与 kernel-public 服务；`verify-p5.sh` 覆盖 GPUI 多窗口与 Kernel/Data 设置 UI；`verify-vkernel-bridge.sh` 覆盖 plugin-process worker 隔离。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；`scripts/e2e-ui-launch.sh`（Xvfb/X11）验证启动引导分类、空态、入口元数据、UI 生成便携包（宿主 `launch.package`/输出路径/错误反馈）、自动启动开关与 Core 回归；`verify-autostart.sh` 覆盖自动启动控制面与持久化、host 启动/重启触发、禁用与失败隔离、移除后停止触发；`verify-package.sh` 断言 DEB/RPM/NSIS/portable 自动启动内容并验证 portable 安装/卸载登记及重启后宿主触发；协议、打包与渲染规则见 `doc/desktop-packaging.md` 和 `doc/ui-bridge.md`：
+演示脚本使用 Kernel 插件目录与 profile `clevis.conf`（仅 9 键）；旧 HostSystem 的 11 键 host conf 已删除。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/C++/Go/Python SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口、reload 时同步 `close`/`initial` 内存状态交接以及卸载前 `close` 优雅关闭落盘；`verify-p4.sh` 覆盖内核仓库、vkernel pin/升级/回滚与 kernel-public 服务；`verify-p5.sh` 覆盖 GPUI 多窗口与 Kernel/Data 设置 UI；`verify-vkernel-bridge.sh` 覆盖 plugin-process worker 隔离。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；`scripts/e2e-ui-launch.sh`（Xvfb/X11）验证启动引导分类、空态、入口元数据、UI 生成便携包（宿主 `launch.package`/输出路径/错误反馈）、自动启动开关与 Core 回归；`verify-autostart.sh` 覆盖自动启动控制面与持久化、host 启动/重启触发、禁用与失败隔离、移除后停止触发；`verify-package.sh` 断言 DEB/RPM/NSIS/portable 自动启动内容并验证 portable 安装/卸载登记及重启后宿主触发；协议、打包与渲染规则见 `doc/desktop-packaging.md` 和 `doc/ui-bridge.md`：
 
 ~~~bash
-clevis-host serve --config .clevis/clevis.conf
+clevis-host serve --plugin-dir .clevis/plugins --default-plugins ui-bridge,ui-renderer
 ~~~
 
 ### 09.3 手工验证清单

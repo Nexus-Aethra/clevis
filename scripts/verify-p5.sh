@@ -170,7 +170,7 @@ def start_host():
         if os.path.exists(path):
             os.remove(path)
     host_proc = subprocess.Popen(
-        [HOST, "headless", "--config-root", CONFIG_ROOT, "--plugin-dir", PLUGIN_DIR],
+        [HOST, "serve", "--config-root", CONFIG_ROOT, "--plugin-dir", PLUGIN_DIR],
         stdout=host_log,
         stderr=subprocess.STDOUT,
         env=ENV,

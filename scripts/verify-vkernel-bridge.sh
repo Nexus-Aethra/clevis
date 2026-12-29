@@ -248,26 +248,26 @@ expect_fail() {
 
 "$CLEVIS" init --config-root "$CONFIG_ROOT" --data-dir "$DATA_DIR" >/dev/null
 
-echo "== vk-bridge 1: headless host + alpha/beta v-kernels =="
+echo "== vk-bridge 1: kernel host + alpha/beta v-kernels =="
 start_decoy_worker
 [ -n "$DECOY_PID" ] || { echo "failed to start out-of-scope decoy worker" >&2; exit 1; }
 if decoy_is_scoped_match; then
   echo "ASSERT FAILED: decoy worker was matched by the scoped worker selector" >&2
   exit 1
 fi
-"$HOST" serve --headless --config-root "$CONFIG_ROOT" --plugin-dir "$PLUGIN_DIR" \
+"$HOST" serve --config-root "$CONFIG_ROOT" --plugin-dir "$PLUGIN_DIR" \
   > "$EXT/host.log" 2>&1 &
 HOST_PID=$!
 for _ in $(seq 1 100); do
   [ -S "$SOCK" ] && [ -f "$SOCK.token" ] && break
   if ! kill -0 "$HOST_PID" 2>/dev/null; then
-    echo "headless host exited early" >&2
+    echo "kernel host exited early" >&2
     cat "$EXT/host.log" >&2
     exit 1
   fi
   sleep 0.1
 done
-[ -S "$SOCK" ] || { echo "headless control socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
+[ -S "$SOCK" ] || { echo "kernel control socket missing" >&2; cat "$EXT/host.log" >&2; exit 1; }
 
 # Main control endpoint hardening: a real socket (never a symlink), a non-empty
 # regular token file that is not a symlink, and owner-only modes.

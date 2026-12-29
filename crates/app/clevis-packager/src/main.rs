@@ -253,9 +253,7 @@ fn resolve_artifact(dir: &Path, manifest: &Manifest) -> Result<PathBuf, String> 
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("lib")
-                && (name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".dll"))
-            {
+            if name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".dll") {
                 found.push(path);
             }
         }
@@ -270,5 +268,53 @@ fn resolve_artifact(dir: &Path, manifest: &Manifest) -> Result<PathBuf, String> 
             found.len(),
             dir.display()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "clevis-packager-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolves_windows_dll_without_lib_prefix() {
+        let dir = temp_dir("win-dll");
+        fs::write(
+            dir.join("plugin.clevis"),
+            "plugin ui-bridge 0.1.0\ndescription test\n",
+        )
+        .unwrap();
+        fs::write(dir.join("clevis_ui_bridge.dll"), b"dll").unwrap();
+        let manifest = Manifest::load(&dir.join("plugin.clevis")).unwrap();
+        let resolved = resolve_artifact(&dir, &manifest).unwrap();
+        assert_eq!(resolved.file_name().unwrap(), "clevis_ui_bridge.dll");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resolves_prefixed_unix_library() {
+        let dir = temp_dir("unix-so");
+        fs::write(
+            dir.join("plugin.clevis"),
+            "plugin ui-bridge 0.1.0\ndescription test\n",
+        )
+        .unwrap();
+        fs::write(dir.join("libclevis_ui_bridge.so"), b"so").unwrap();
+        let manifest = Manifest::load(&dir.join("plugin.clevis")).unwrap();
+        let resolved = resolve_artifact(&dir, &manifest).unwrap();
+        assert_eq!(resolved.file_name().unwrap(), "libclevis_ui_bridge.so");
+        let _ = fs::remove_dir_all(dir);
     }
 }

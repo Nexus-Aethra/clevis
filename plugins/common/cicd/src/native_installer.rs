@@ -249,25 +249,27 @@ fn build_deb(plan: &PlannedArtifact, entries: &[ArchiveEntry], out: &Path) -> Re
         &root.join("usr/bin/clevis-host"),
         &format!("{LINUX_INSTALL_ROOT}/bin/clevis-host"),
     )?;
-    create_symlink(
-        &root.join("usr/bin/clevis-desktop"),
-        &format!("{LINUX_INSTALL_ROOT}/bin/clevis-desktop"),
-    )?;
-    write_bytes_file(
-        &root.join("usr/share/applications/clevis.desktop"),
-        LINUX_DESKTOP_ENTRY.as_bytes(),
-        0o644,
-    )?;
-    write_bytes_file(
-        &root.join("usr/share/applications/clevis-compact.desktop"),
-        LINUX_COMPACT_DESKTOP_ENTRY.as_bytes(),
-        0o644,
-    )?;
-    write_bytes_file(
-        &root.join("usr/share/icons/hicolor/256x256/apps/clevis.png"),
-        DESKTOP_ICON_PNG,
-        0o644,
-    )?;
+    if installer.clevis_desktop_binary.is_some() {
+        create_symlink(
+            &root.join("usr/bin/clevis-desktop"),
+            &format!("{LINUX_INSTALL_ROOT}/bin/clevis-desktop"),
+        )?;
+        write_bytes_file(
+            &root.join("usr/share/applications/clevis.desktop"),
+            LINUX_DESKTOP_ENTRY.as_bytes(),
+            0o644,
+        )?;
+        write_bytes_file(
+            &root.join("usr/share/applications/clevis-compact.desktop"),
+            LINUX_COMPACT_DESKTOP_ENTRY.as_bytes(),
+            0o644,
+        )?;
+        write_bytes_file(
+            &root.join("usr/share/icons/hicolor/256x256/apps/clevis.png"),
+            DESKTOP_ICON_PNG,
+            0o644,
+        )?;
+    }
     let control = format!(
         "Package: {}\nVersion: {}\nSection: utils\nPriority: optional\nArchitecture: {}\nMaintainer: Clevis <noreply@clevis.local>\nDepends: libc6\nDescription: {}\n Clevis framework installation with the selected plugins.\n",
         plan.name, installer.version, architecture, plan.description
@@ -372,7 +374,7 @@ fn build_rpm(plan: &PlannedArtifact, entries: &[ArchiveEntry], out: &Path) -> Re
             FileOptions::new(format!("{LINUX_INSTALL_ROOT}/.config")).permissions(0o644),
         )
         .map_err(|error| RpcError::new("IO", format!("rpm add .config: {error}")))?;
-    for (link, target) in [
+    let links = [
         (
             "/usr/bin/clevis",
             format!("{LINUX_INSTALL_ROOT}/bin/clevis"),
@@ -381,16 +383,21 @@ fn build_rpm(plan: &PlannedArtifact, entries: &[ArchiveEntry], out: &Path) -> Re
             "/usr/bin/clevis-host",
             format!("{LINUX_INSTALL_ROOT}/bin/clevis-host"),
         ),
-        (
+    ];
+    let desktop_links = if installer.clevis_desktop_binary.is_some() {
+        vec![(
             "/usr/bin/clevis-desktop",
             format!("{LINUX_INSTALL_ROOT}/bin/clevis-desktop"),
-        ),
-    ] {
+        )]
+    } else {
+        Vec::new()
+    };
+    for (link, target) in links.into_iter().chain(desktop_links) {
         builder
             .with_symlink(FileOptions::symlink(link, target))
             .map_err(|error| RpcError::new("IO", format!("rpm add symlink {link}: {error}")))?;
     }
-    for (path, bytes, mode) in [
+    let desktop_files = [
         (
             "/usr/share/applications/clevis.desktop",
             LINUX_DESKTOP_ENTRY.as_bytes(),
@@ -406,11 +413,18 @@ fn build_rpm(plan: &PlannedArtifact, entries: &[ArchiveEntry], out: &Path) -> Re
             DESKTOP_ICON_PNG,
             0o644,
         ),
-    ] {
+    ];
+    let desktop_files_iter = if installer.clevis_desktop_binary.is_some() {
+        desktop_files.into_iter().take(3)
+    } else {
+        desktop_files.into_iter().take(0)
+    };
+    for (path, bytes, mode) in desktop_files_iter {
         builder
             .with_file_contents(bytes.to_vec(), FileOptions::new(path).permissions(mode))
             .map_err(|error| RpcError::new("IO", format!("rpm add {path}: {error}")))?;
     }
+
     let package = builder
         .build()
         .map_err(|error| RpcError::new("IO", format!("rpm build: {error}")))?;
@@ -637,6 +651,7 @@ SectionEnd
 Section "Uninstall"
   RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\plugins"
+  RMDir /r "$INSTDIR\share"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\clevis-installer.json"
   Delete "$INSTDIR\.config"

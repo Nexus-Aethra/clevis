@@ -61,82 +61,36 @@ ln -sf $BIN/libclevis_plugin_b.so $P/example/plugin-b/
 - 全局 token 选项（可出现在 argv 任意位置）：`--token TOKEN`、`--token-file FILE`；或环境变量 `CLEVIS_CONTROL_TOKEN`；否则自动读取 `<socket>.token`（同目录，文件名= socket 路径 + `.token`）。优先级：`--token/--token-file` > `CLEVIS_CONTROL_TOKEN` > `<socket>.token` > 空。
 - 控制面帧：UDS 上 `u64` 大端长度前缀 + JSON 信封；读写超时 30s/5s；单帧上限 16 MiB；所有控制命令输出 JSON。
 - **默认 socket**：
-  - 普通控制命令（`plugin/call/grant/revoke/scope/apply/config/snapshot/audit/migrate/trust verify/registry/launch/autostart/install/update/backend`）未传 `--socket` 时用 **CWD 的 `.clevis-control.sock`** → 始终显式传 `--socket`。
+  - 普通控制命令（`call/config/snapshot/audit` 等）未传 `--socket` 时用 **CWD 的 `.clevis-control.sock`** → 始终显式传 `--socket` 或使用 `--config-root`。
   - `vkernel`：`--socket` > `CLEVIS_CONTROL_SOCKET` > profile `control_socket`（默认 `<data_dir>/run/clevis-host.sock`）> 兜底 `.clevis-control.sock`。
-  - `serve --config`：host conf 的 `control_socket`，否则 `<confdir>/.clevis-control.sock`；`clevis-host serve`：`<data_dir>/run/clevis-host.sock`。
+  - `clevis-host serve` / `vkernel`：profile 的 `control_socket`（默认 `<data_dir>/run/clevis-host.sock`）或显式 `--socket`。
 - host 启动时在 socket 旁生成 `<socket>.token`（0600，64 hex）；socket 权限 0600。
 - **SUN_LEN 上限约 107 字节**：把运行目录放 `/tmp/<短名>`（如 `/tmp/cw`、`/tmp/vk`）；路径过长 host 日志报 `error: path must be shorter than SUN_LEN`。
 - socket 不存在：客户端裸 IO 错 `error: No such file or directory (os error 2)`。token 错误：`error: AUTH_FAILED: control socket authentication failed`。
 
-## 3. 两套 `clevis.conf`
+## 3. profile `clevis.conf`
 
-不要把 host conf 与 profile conf 混用。
-
-### 3.1 host conf（`clevis-host serve --config FILE`）
-
-行式 `key value`；`#` 注释；值可加引号；支持 `${VAR}` / `$VAR`；相对路径相对**配置文件所在目录**（无 conf 时 Unix `base="."`，Windows `base=%LOCALAPPDATA%\Clevis`）。配置发现顺序：`--config` > `CLEVIS_CONFIG` > 平台默认文件（Windows `%APPDATA%\Clevis\clevis.conf`，若存在；Unix 当前目录 `clevis.conf`，若存在）> 默认值；优先级：flag > conf > env > 默认。
-
-| key | 默认 | env |
-|---|---|---|
-| `plugin_dir` | `<base>/plugins` | `CLEVIS_PLUGIN_DIR` |
-| `data_dir` | Unix `<base>/.clevis-data`；Windows `<base>/data` | `CLEVIS_DATA_DIR` |
-| `autostart_dir` | Unix `<data_dir>/autostart`；Windows `%APPDATA%\Clevis\autostart` | `CLEVIS_AUTOSTART_DIR` |
-| `control_socket` | Unix `<base>/.clevis-control.sock`；Windows `<base>/run/control.sock` | `CLEVIS_CONTROL_SOCKET` |
-| `bridge_socket` | `<data_dir>/plugin-bridge.sock` | `CLEVIS_BRIDGE_SOCKET` |
-| `db_shards` | `1` | `CLEVIS_DB_SHARDS` |
-| `trust_policy` | `permissive`（`permissive`/`strict`） | `CLEVIS_TRUST_POLICY` |
-| `trusted_keys` | 无（单个公钥文件或目录路径） | `CLEVIS_TRUSTED_KEYS` |
-| `retire_delay_ms` | `10000` | `CLEVIS_RETIRE_DELAY_MS` |
-| `drain_timeout_ms` | `5000` | `CLEVIS_DRAIN_TIMEOUT_MS` |
-| `default_concurrency` | `1` | `CLEVIS_DEFAULT_CONCURRENCY` |
-
-示例：
-
-```conf
-plugin_dir /tmp/cw/plugins
-data_dir /tmp/cw/data
-control_socket /tmp/cw/control.sock
-db_shards 1
-trust_policy permissive
-retire_delay_ms 5000
-drain_timeout_ms 2000
-```
-
-配置发现顺序：`--config FILE` > 环境变量 `CLEVIS_CONFIG` > 平台默认文件（Windows `%APPDATA%\Clevis\clevis.conf`，若存在；Unix 当前目录 `clevis.conf`，若存在）> 默认值；显式 `--config`/`CLEVIS_CONFIG` 指向不存在文件直接 fatal。`clevis config reload` 热重读可变项并返回 JSON（`reloaded:true,retire_delay_ms,...`）。
-
-### 3.2 profile conf（`clevis init/data-dir/repo/vkernel`）
-
-配置根默认 `$HOME/.clevis`（`CLEVIS_HOME` 或 `--config-root DIR`；与 `--config FILE` 互斥）。仅 9 个键，未知键报错：`data_dir`（**必须绝对路径且在 config-root 之外**）、`control_socket`、`default_kernel_services`、`default_public_plugins`、`trust_policy`、`trusted_keys`、`retire_delay_ms`、`drain_timeout_ms`、`db_shards`。
+只有一套 **profile conf**（旧 HostSystem host conf 已删除）。配置根默认 `$HOME/.clevis`（Windows `%USERPROFILE%\.clevis`，可用 `--config-root DIR` 或 `--config FILE` 覆盖；两者互斥）。仅 9 个键，未知键报错：`data_dir`（**必须绝对路径且在 config-root 之外**）、`control_socket`、`default_kernel_services`、`default_public_plugins`、`trust_policy`、`trusted_keys`、`retire_delay_ms`、`drain_timeout_ms`、`db_shards`。
 
 ```bash
 $CLEVIS init --config-root /tmp/vk/cfg --data-dir /tmp/vk/u
 # {"config_file":"/tmp/vk/cfg/clevis.conf","config_root":"/tmp/vk/cfg",
 #  "control_socket":"/tmp/vk/u/run/clevis-host.sock","data_dir":"/tmp/vk/u","initialized":true}
 ```
-（`clevis init` 必须显式给 `--data-dir`，无默认数据目录；写出的 `clevis.conf` 最小形式为一行 `data_dir <abs>`，权限 0600。）`clevis data-dir show|status|migrate <NEW_PATH>` 查看/迁移 profile 数据目录（不连 host）。
+
+（`clevis init` 必须显式给 `--data-dir`，无默认数据目录；写出的 `clevis.conf` 最小形式为一行 `data_dir <abs>`，权限 0600。）`clevis data-dir show|status|migrate <NEW_PATH>` 查看/迁移 profile 数据目录（不连 host）。默认 socket 为 `<data_dir>/run/clevis-host.sock`（Windows 使用回环 TCP + `<socket>.port` / `.token`）。
 
 ## 4. 启动/确认/停止宿主
 
 ```text
-$HOST serve [--config FILE] [--plugin-dir DIR] [--data-dir DIR] [--autostart-dir DIR] [--control-socket PATH]
 $HOST serve [--config-root DIR | --config FILE] [--plugin-dir DIR] [--data-dir DIR] [--control-socket PATH] [--default-plugins A,B]
+$HOST plugin-process <plugin-library> [args...]
 ```
 
-- **普通 serve**：加载全部插件；**强制要求 `<plugin_dir>/sys/nexusdb`**，缺了直接 fatal：`error: load .../sys/nexusdb/plugin.clevis: io error: No such file or directory`。常规再放 `sys/cli-control`。健康启动日志包含 `control socket: ...`、`control token file: ...`、`loaded services: /common/..., /demo/a, ..., /system/nexusdb/..., /system/cli/...`。
-- **Kernel 宿主**（vkernel）：日志 `kernel ready; v-kernels: N`；按 `--plugin-dir` 发现插件，`--default-plugins` 指定默认实例插件集并自动创建/启动默认 v-kernel。
-- 发现阶段任何坏清单/缺 `.so` 都是 fatal（无 socket）。依赖不满足（缺 provider）则日志 `plugin plugin-a: pending dependency (no provider provides /demo/b v1); not activated`，host 继续运行但插件不激活。
-- 等待：
-
-```bash
-for _ in $(seq 1 100); do
-  [ -S "$S" ] && [ -f "$S.token" ] && break
-  kill -0 $HPID 2>/dev/null || { cat host.log; exit 1; }
-  sleep 0.1
-done
-```
-
-- 确认：`$CLEVIS plugin status --socket "$S"`（返回 `current/retired/tasks/streams`）。
-- 停止：`kill -TERM $HPID`，轮询 `kill -0` 等真正退出（最多约 8s），仍存活再 `kill -KILL`。有 worker 时先 `vkernel stop <id>` 或 `/system/plugin-bridge/control shutdown`；兜底清理用**本实例 socket 前缀**匹配 `ps -eo pid=,args= | grep -F "plugin-process" | grep -F "--socket $RUN/bridge-"`，**不要全局 `pkill clevis-host`**。
+- **唯一 Kernel 宿主**：`serve` 打开已存在的 profile（若带 `--data-dir` 且 profile 未初始化则自动 `init`），扫描 `--plugin-dir`（缺省为 `<install_root>/plugins`），按 `--default-plugins`（缺省 `ui-bridge,ui-renderer`，仅保留 catalog 中存在的插件）或 profile `default_public_plugins` 创建并启动 `default` v-kernel。健康启动日志：`control socket: ...`、`control token file: ...`、`kernel ready; v-kernels: N`。
+- 宿主兼容旧桌面控制方法的 Kernel 原生映射：`snapshot.current`/`status`（返回 kernel catalog 插件列表）、`audit.list`（空列表）、`config.get`/`config.set`/`config.reload`（当前 v-kernel 配置）、`launch.entries`（空列表）、`grant`/`revoke`（转 `vkernel.grant`/`vkernel.revoke`）。`plugin.reload` 映射为重启目标 v-kernel，`plugin.enable`/`plugin.unload` 映射为向目标 v-kernel 安装/移除插件；`plugin.disable`/`plugin.rollback`/`apply`/`launch.package`/`autostart.enable|disable` 等旧 HostSystem 专属操作返回明确的 `NOT_SUPPORTED` 错误。
+- 后台启动后用 `clevis vkernel list --config-root CFG` / `clevis call ... --socket S` 验证；桌面入口 `clevis-desktop [--compact]` 会自动初始化 profile、启动宿主并打开默认实例窗口。
+- 清理用 pidfile + 按本实例 socket 路径作用域 `ps | grep -F`，不要全局 `pkill clevis-host/worker`。
 
 ## 5. `clevis call` 与控制面语义
 

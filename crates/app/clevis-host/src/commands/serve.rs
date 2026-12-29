@@ -119,6 +119,17 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     for dir in &parsed.plugin_dirs {
         options = options.with_plugin_dir(dir.clone());
     }
+    if parsed.plugin_dirs.is_empty() {
+        // Installed layout: <install_root>/bin/clevis-host + <install_root>/plugins.
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(root) = exe.parent().and_then(|bin| bin.parent()) {
+                let installed_plugins = root.join("plugins");
+                if installed_plugins.is_dir() {
+                    options = options.with_plugin_dir(installed_plugins);
+                }
+            }
+        }
+    }
     let kernel = Arc::new(Kernel::open(profile, options).map_err(|error| error.to_string())?);
 
     let listener = ControlListener::bind(&socket)
@@ -181,9 +192,8 @@ pub fn serve(args: &[String]) -> Result<(), String> {
 }
 
 fn ensure_default_vkernel(kernel: &Arc<Kernel>, plugins: &[String]) -> Result<VKernelId, String> {
-    let raw_current = kernel.current_vkernel();
-    let id = VKernelId::parse(&raw_current)
-        .map_err(|error| format!("invalid current v-kernel id {raw_current:?}: {error}"))?;
+    let id = VKernelId::parse("default")
+        .map_err(|error| format!("invalid default v-kernel id: {error}"))?;
     if kernel.vkernel_info(&id).is_err() {
         let services = kernel
             .profile()

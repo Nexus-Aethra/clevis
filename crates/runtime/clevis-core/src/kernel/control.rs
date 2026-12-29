@@ -23,9 +23,15 @@ pub fn handle_control(
     method: &str,
     payload: &[u8],
 ) -> Result<Vec<u8>, CoreError> {
-    let normalized_method = method
-        .strip_prefix("instance.")
-        .map(|rest| format!("vkernel.{rest}"));
+    let normalized_method = if method == "grant" {
+        Some("vkernel.grant".to_string())
+    } else if method == "revoke" {
+        Some("vkernel.revoke".to_string())
+    } else {
+        method
+            .strip_prefix("instance.")
+            .map(|rest| format!("vkernel.{rest}"))
+    };
     let method = normalized_method.as_deref().unwrap_or(method);
 
     match method {
@@ -593,6 +599,226 @@ pub fn handle_control(
             let response = kernel.execute_json_data_request(&id, actor, CallOrigin::Control, text);
             serde_json::to_vec(&response)
                 .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        // Kernel-native compatibility surface used by the GPUI shell and CLI.
+        // These are real v-kernel operations or explicit empty views, never a
+        // second HostSystem control runtime.
+        "snapshot.current" | "status" => {
+            let target = resolve_target(None, None, target_hint, kernel).ok();
+            let info = target
+                .as_ref()
+                .and_then(|id| kernel.vkernel_info(id).ok());
+            let enabled_plugins: std::collections::BTreeSet<String> = info
+                .as_ref()
+                .map(|info| info.plugins.iter().cloned().collect())
+                .unwrap_or_default();
+            let running = info.as_ref().map(|info| info.running).unwrap_or(false);
+            let catalog = kernel
+                .core
+                .catalog
+                .read()
+                .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel catalog lock poisoned"))?;
+            let mut plugins = Vec::new();
+            for entry in catalog.entries.values() {
+                if entry.layer != clevis_manifest::Layer::VKernel {
+                    continue;
+                }
+                let library_path = entry
+                    .library_path
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+                let services = entry
+                    .manifest
+                    .effective_services(None)
+                    .into_iter()
+                    .map(|service| service.effective_path)
+                    .collect::<Vec<_>>();
+                let trust_class = serde_json::to_value(&entry.trust_class)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "ordinary".to_string());
+                let enabled = enabled_plugins.contains(&entry.plugin_id);
+                plugins.push(json!({
+                    "plugin_id": entry.plugin_id,
+                    "version": entry.manifest.plugin.version,
+                    "path": library_path,
+                    "generation": 1,
+                    "state": if enabled { if running { "running" } else { "installed" } } else { "available" },
+                    "active_calls": 0,
+                    "services": services,
+                    "manifest": null,
+                    "grants": [],
+                    "inherited_grants": [],
+                    "effective_grants": [],
+                    "retired": [],
+                    "trust_class": trust_class,
+                    "enabled": enabled,
+                    "auto_load": false,
+                    "artifact_hash": entry.artifact_sha256.clone().unwrap_or_default(),
+                    "library_path": library_path,
+                    "manifest_path": "",
+                    "state_schema": entry.manifest.plugin.state_schema,
+                    "priority": entry.manifest.plugin.priority,
+                    "declared_mount": entry.manifest.plugin.mount,
+                }));
+            }
+            serde_json::to_vec(&json!({
+                "backend": "kernel",
+                "plugins": plugins,
+                "scope_policies": [],
+                "snapshot_seq": 0,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "audit.list" => {
+            let value = parse_value(payload)?;
+            let limit = value
+                .get("limit")
+                .and_then(|limit| limit.as_u64())
+                .unwrap_or(40)
+                .min(500) as usize;
+            let mut entries = kernel.audit_entries()?;
+            entries.reverse();
+            let events: Vec<_> = entries
+                .into_iter()
+                .take(limit)
+                .map(|entry| {
+                    json!({
+                        "seq": entry.seq,
+                        "timestamp_ms": entry.ts_ms,
+                        "actor": entry.actor,
+                        "action": entry.op,
+                        "target": format!("{}/{}", entry.vkernel, entry.object),
+                        "outcome": entry.outcome,
+                        "detail": entry.detail,
+                    })
+                })
+                .collect();
+            serde_json::to_vec(&json!({ "events": events }))
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "config.get" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "config.get requires plugin_id"))?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            let response =
+                match execute_in_caller(kernel, &id, &plugin_id, KernelDataOp::ConfigGet, None) {
+                    Ok(Some(bytes)) => json!({
+                        "plugin_id": plugin_id,
+                        "found": true,
+                        "config": String::from_utf8_lossy(&bytes),
+                        "value": String::from_utf8_lossy(&bytes),
+                        "value_hex": hex_encode(&bytes),
+                        "bytes": bytes.len(),
+                    }),
+                    Ok(None) => json!({
+                        "plugin_id": plugin_id,
+                        "found": false,
+                        "config": "",
+                        "value": "",
+                        "value_hex": "",
+                        "bytes": 0,
+                    }),
+                    Err(error) if error.kernel_code() == Some("DATA_NOT_FOUND") => json!({
+                        "plugin_id": plugin_id,
+                        "found": false,
+                        "config": "",
+                        "value": "",
+                        "value_hex": "",
+                        "bytes": 0,
+                    }),
+                    Err(error) => return Err(error),
+                };
+            serde_json::to_vec(&response)
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "config.set" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "config.set requires plugin_id"))?;
+            let text = object_field_string(&value, &["config", "value"])?.unwrap_or_default();
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            let bytes = text.into_bytes();
+            execute_in_caller(
+                kernel,
+                &id,
+                &plugin_id,
+                KernelDataOp::ConfigSet {
+                    value: bytes.clone(),
+                },
+                None,
+            )?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "bytes": bytes.len(),
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "config.reload" => serde_json::to_vec(&json!({ "ok": true }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string())),
+        "launch.entries" => serde_json::to_vec(&json!({
+            "autostart_dir": "",
+            "entries": [],
+        }))
+        .map_err(|error| CoreError::kernel("ENCODE", error.to_string())),
+        "autostart.list" => serde_json::to_vec(&json!({ "entries": [] }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string())),
+        "plugin.reload" => {
+            parse_value(payload)?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            let was_running = kernel
+                .vkernel_info(&id)
+                .map(|info| info.running)
+                .unwrap_or(false);
+            if was_running {
+                kernel.stop_vkernel(&id)?;
+            }
+            kernel.start_vkernel(&id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "reloaded": true,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "plugin.enable" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "plugin.enable requires plugin_id"))?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            kernel.install_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "installed": true,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "plugin.unload" => {
+            let value = parse_value(payload)?;
+            let plugin_id = object_field_string(&value, &["plugin_id"])?
+                .ok_or_else(|| CoreError::kernel("BAD_REQUEST", "plugin.unload requires plugin_id"))?;
+            let id = resolve_target(None, None, target_hint, kernel)?;
+            kernel.uninstall_plugin(&id, &plugin_id)?;
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": id.as_str(),
+                "plugin_id": plugin_id,
+                "installed": false,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "plugin.disable" | "plugin.rollback" | "launch.package" | "launch.autostart.enable"
+        | "launch.autostart.disable" | "autostart.enable" | "autostart.disable" => {
+            Err(CoreError::kernel(
+                "NOT_SUPPORTED",
+                format!("{method} is a legacy HostSystem operation; use kernel.*/vkernel.* commands or clevis-packager"),
+            ))
         }
         "vkernel.call" | "call" => {
             let value = parse_value(payload)?;

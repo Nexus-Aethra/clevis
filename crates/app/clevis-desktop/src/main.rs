@@ -7,14 +7,14 @@ use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clevis_platform::ipc::{token_path, ControlStream};
 use clevis_rpc::{
     encode_control_v2, ControlEnvelopeV2, RpcRequest, CONTROL_PROTOCOL_VERSION_V2, RPC_VERSION,
 };
 
-const DEFAULT_PLUGINS: &str = "ui-bridge,ui-renderer,ui-demo";
+const DEFAULT_PLUGINS: &str = "ui-bridge,ui-renderer";
 
 fn main() {
     if let Err(error) = run() {
@@ -69,11 +69,12 @@ fn run() -> Result<(), String> {
         let token = read_token(&socket)?;
         let _ = send_control(&socket, &token, Some("default"), "vkernel.stop", "{}");
         std::thread::sleep(Duration::from_millis(120));
+        let mode_update = update_ui_window_mode(&socket, &token, args.compact);
         if send_control(&socket, &token, Some("default"), "vkernel.start", "{}").is_err() {
             let create_payload = serde_json::json!({
                 "id": "default",
                 "display_name": "Default",
-                "plugins": ["ui-bridge", "ui-renderer", "ui-demo"],
+                "plugins": ["ui-bridge", "ui-renderer"],
             });
             let _ = send_control(
                 &socket,
@@ -82,8 +83,11 @@ fn run() -> Result<(), String> {
                 "vkernel.create",
                 &create_payload.to_string(),
             );
+            update_ui_window_mode(&socket, &token, args.compact)?;
             send_control(&socket, &token, Some("default"), "vkernel.start", "{}")
                 .map_err(|error| format!("start default v-kernel: {error}"))?;
+        } else {
+            mode_update?;
         }
         return Ok(());
     }
@@ -198,9 +202,10 @@ fn spawn_host(
         .arg(plugin_dir)
         .arg("--default-plugins")
         .arg(DEFAULT_PLUGINS);
-    if compact {
-        command.env("CLEVIS_UI_WINDOW_MODE", "compact");
-    }
+    command.env(
+        "CLEVIS_UI_WINDOW_MODE",
+        if compact { "compact" } else { "standard" },
+    );
     if let Some(file) = log.as_ref() {
         if let Ok(stderr) = file.try_clone() {
             command.stdout(Stdio::from(
@@ -227,14 +232,34 @@ fn spawn_host(
             });
         }
     }
-    let child = command
+    let mut child = command
         .stdin(Stdio::null())
         .spawn()
         .map_err(|error| format!("spawn {}: {error}", host.display()))?;
-    // Give the host a short moment to fail fast on configuration/plugin errors.
-    std::thread::sleep(Duration::from_millis(250));
-    let _ = child.id();
-    Ok(())
+    // Wait until the host is accepting authenticated control connections, and
+    // surface an immediate exit (bad profile/plugin) instead of reporting success.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let token_file = token_path(&profile.control_socket);
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "{} exited during startup with {status}; see {}",
+                host.display(),
+                log_path.display()
+            ));
+        }
+        if token_file.is_file() && control_connect(&profile.control_socket).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for Kernel host control socket {}; see {}",
+                profile.control_socket.display(),
+                log_path.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn control_connect(socket: &Path) -> Result<ControlStream, std::io::Error> {
@@ -248,6 +273,52 @@ fn read_token(socket: &Path) -> Result<String, String> {
         .map_err(|error| format!("read control token {}: {error}", path.display()))
 }
 
+fn update_ui_window_mode(socket: &Path, token: &str, compact: bool) -> Result<(), String> {
+    let raw = send_control_payload(
+        socket,
+        token,
+        Some("default"),
+        "vkernel.config_get",
+        &serde_json::json!({"plugin_id": "ui-renderer"}).to_string(),
+    )?;
+    let current: serde_json::Value = if raw.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_slice(&raw)
+            .map_err(|error| format!("decode ui-renderer config: {error}"))?
+    };
+    let mut config = if current.get("found").and_then(serde_json::Value::as_bool) == Some(true) {
+        let text = current
+            .get("value")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if text.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({}))
+        }
+    } else {
+        serde_json::json!({})
+    };
+    config["window_mode"] = serde_json::json!(if compact { "compact" } else { "standard" });
+    let text = serde_json::to_string(&config).map_err(|error| error.to_string())?;
+    let payload = serde_json::json!({
+        "plugin_id": "ui-renderer",
+        "value": text,
+    });
+    send_control(
+        socket,
+        token,
+        Some("default"),
+        "vkernel.config_set",
+        &payload.to_string(),
+    )
+}
+
 fn send_control(
     socket: &Path,
     token: &str,
@@ -255,6 +326,16 @@ fn send_control(
     method: &str,
     payload: &str,
 ) -> Result<(), String> {
+    send_control_payload(socket, token, vkernel, method, payload).map(|_| ())
+}
+
+fn send_control_payload(
+    socket: &Path,
+    token: &str,
+    vkernel: Option<&str>,
+    method: &str,
+    payload: &str,
+) -> Result<Vec<u8>, String> {
     let mut stream = ControlStream::connect(socket)
         .map_err(|error| format!("connect {}: {error}", socket.display()))?;
     let envelope = ControlEnvelopeV2 {
@@ -295,7 +376,7 @@ fn send_control(
             .unwrap_or_else(|| "unknown control error".into());
         return Err(format!("{method} failed: {detail}"));
     }
-    Ok(())
+    Ok(response.payload)
 }
 
 fn write_log_line(line: &str) {

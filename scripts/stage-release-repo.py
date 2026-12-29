@@ -67,8 +67,9 @@ def stage_plugin(
     destination.mkdir(parents=True, exist_ok=True)
     manifest = manifest_source.read_text(encoding="utf-8")
     # `artifact` in kernel manifests is a literal filename; adapt it to the
-    # platform suffix on Windows (e.g. .so -> .dll) while leaving manifests
-    # without an artifact directive untouched.
+    # platform suffix on Windows (e.g. .so -> .dll). Manifests without an
+    # artifact directive receive one explicitly so installed packages do not
+    # rely on prefix-based library discovery on any platform.
     if re.search(r"(?m)^artifact\s+\S+", manifest):
         manifest = re.sub(
             r"(?m)^artifact\s+\S+",
@@ -76,6 +77,15 @@ def stage_plugin(
             manifest,
             count=1,
         )
+    else:
+        manifest, count = re.subn(
+            r"(?m)^(plugin\s+\S+\s+\S+.*)$",
+            lambda match: f"{match.group(1)}\nartifact {library.name}",
+            manifest,
+            count=1,
+        )
+        if count != 1:
+            raise SystemExit(f"manifest missing plugin header: {manifest_source}")
     (destination / "plugin.clevis").write_text(manifest, encoding="utf-8")
     shutil.copy2(library, destination / library.name)
 
