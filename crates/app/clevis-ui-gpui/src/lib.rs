@@ -584,6 +584,13 @@ fn spawn_window_sync(
                         focus,
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         window_decorations: Some(gpui::WindowDecorations::Client),
+                        // Hide the native OS caption bar (which draws a mismatched grey
+                        // strip and separator line above our canvas) on Windows.
+                        titlebar: Some(gpui::TitlebarOptions {
+                            title: Some(gpui::SharedString::from(title.clone())),
+                            appears_transparent: true,
+                            traffic_light_position: None,
+                        }),
                         ..Default::default()
                     };
                     let appearance_state_for_window = appearance_state.clone();

@@ -73,6 +73,8 @@ fn media_cache_key(kind: clevis_ui::UiMediaKind, src: &str) -> u64 {
 
 pub struct ClevisUi {
     theme: Theme,
+    #[cfg(target_os = "windows")]
+    dwm_dark_applied: Option<bool>,
     appearance: AppearanceSettings,
     system_dark: bool,
     appearance_runtime: Arc<std::sync::Mutex<AppearanceRuntime>>,
@@ -290,6 +292,8 @@ impl ClevisUi {
         });
         let mut ui = Self {
             theme: Theme::from_appearance(appearance, true),
+            #[cfg(target_os = "windows")]
+            dwm_dark_applied: None,
             appearance,
             system_dark: true,
             appearance_runtime,
@@ -2313,44 +2317,50 @@ impl ClevisUi {
             .into_any_element()
     }
 
-    fn render_titlebar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        // Blend into the window canvas: no contrasting background strip and no
+        // button color blocks, keeping only a subtle hover highlight.
         let button_style = || {
             div()
-                .w(px(28.))
-                .h(px(20.))
-                .rounded_md()
-                .bg(theme.field_bg())
-                .text_color(theme.text_secondary())
+                .w(px(42.))
+                .h(px(30.))
+                .rounded_none()
+                .bg(theme.base_bg())
+                .text_color(theme.text_primary())
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(rems(0.75))
         };
+        let mut drag_area = div().flex_1().h_full().flex().items_center().px(px(8.));
+        #[cfg(target_os = "windows")]
+        {
+            // Windows GPUI relies on HTCAPTION from WM_NCHITTEST (start_window_move
+            // is a no-op on Windows). No on_mouse_down here so WM_NCLBUTTONDOWN
+            // reaches DefWindowProcW and starts native drag / double-click toggle.
+            drag_area = drag_area.window_control_area(gpui::WindowControlArea::Drag);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            drag_area = drag_area.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _event, window, cx| {
+                    window.start_window_move();
+                    cx.stop_propagation();
+                }),
+            );
+        }
+
         let mut titlebar = div()
             .id("clevis-window-titlebar")
             .w_full()
-            .h(px(28.))
+            .h(px(32.))
             .flex()
             .items_center()
-            .gap(px(4.))
-            .px(px(8.))
+            .gap(px(0.))
+            .px(px(0.))
             .bg(theme.base_bg())
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .px(px(8.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_this, _event, window, cx| {
-                            window.start_window_move();
-                            cx.stop_propagation();
-                        }),
-                    ),
-            );
+            .child(drag_area);
         if self.multi_window {
             titlebar = titlebar.child(
                 div()
@@ -2362,38 +2372,137 @@ impl ClevisUi {
                     .child(SharedString::from(self.window_title.clone())),
             );
         }
+
+        let maximized = window.is_maximized();
+        let max_icon = div()
+            .relative()
+            .w(px(10.))
+            .h(px(10.))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .left(if maximized { px(2.) } else { px(0.) })
+                    .w(px(if maximized { 8. } else { 10. }))
+                    .h(px(if maximized { 8. } else { 10. }))
+                    .border_1()
+                    .border_color(theme.text_primary()),
+            )
+            .when(maximized, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(0.))
+                        .w(px(8.))
+                        .h(px(8.))
+                        .bg(theme.base_bg())
+                        .border_1()
+                        .border_color(theme.text_primary()),
+                )
+            });
+
+        let min_btn = button_style()
+            .id("clevis-window-minimize")
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover()))
+            .child(div().w(px(10.)).h(px(1.)).bg(theme.text_primary()))
+            .on_click(cx.listener(|_this, _event, window, _cx| {
+                window.minimize_window();
+            }));
+
+        let mut max_btn = button_style()
+            .id("clevis-window-maximize")
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover()))
+            .child(max_icon);
+        #[cfg(target_os = "windows")]
+        {
+            // HTMAXBUTTON on Windows toggles SW_MAXIMIZE / SW_NORMAL natively
+            // (zoom_window only maximizes). Avoid on_click swallowing the click.
+            max_btn = max_btn.window_control_area(gpui::WindowControlArea::Max);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            max_btn = max_btn.on_click(cx.listener(|_this, _event, window, _cx| {
+                window.zoom_window();
+            }));
+        }
+
+        let close_btn = button_style()
+            .id("clevis-window-close")
+            .cursor_pointer()
+            .hover(|style| style.bg(gpui::rgb(0xe81123)))
+            .child("×")
+            .on_click(cx.listener(|this, _event, window, cx| {
+                if this.multi_window {
+                    window.remove_window();
+                } else {
+                    cx.quit();
+                }
+            }));
+
         titlebar
-            .child(
-                button_style()
-                    .id("clevis-window-minimize")
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.text_faint().opacity(0.18)))
-                    .child("−")
-                    .on_click(cx.listener(|_this, _event, window, _cx| {
-                        window.minimize_window();
-                    })),
-            )
-            .child(
-                button_style()
-                    .id("clevis-window-close")
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.text_faint().opacity(0.18)))
-                    .child("×")
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        if this.multi_window {
-                            window.remove_window();
-                        } else {
-                            cx.quit();
-                        }
-                    })),
-            )
+            .child(min_btn)
+            .child(max_btn)
+            .child(close_btn)
             .into_any_element()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_dwm_chrome(window: &Window, dark: bool) {
+    use raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+    let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    unsafe {
+        let immersive: i32 = if dark { 1 } else { 0 };
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &immersive as *const i32 as *const core::ffi::c_void,
+            core::mem::size_of::<i32>() as u32,
+        );
+        // Remove the Windows 11 1px outer window outline (DWM border) that shows
+        // up as a contrasting line around the top edge of frameless windows.
+        let border_none: u32 = DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_none as *const u32 as *const core::ffi::c_void,
+            core::mem::size_of::<u32>() as u32,
+        );
+        // Fallback caption tint in case Windows draws any residual non-client area.
+        let caption_bgr: u32 = if dark { 0x00000000 } else { 0x00ffffff };
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            &caption_bgr as *const u32 as *const core::ffi::c_void,
+            core::mem::size_of::<u32>() as u32,
+        );
     }
 }
 
 impl Render for ClevisUi {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_theme(window);
+        #[cfg(target_os = "windows")]
+        {
+            let dark = self.theme.mode_name() == "black";
+            if self.dwm_dark_applied != Some(dark) {
+                apply_windows_dwm_chrome(window, dark);
+                self.dwm_dark_applied = Some(dark);
+            }
+        }
         let graph_view = GraphView {
             zoom: self.graph_zoom,
             pan_x: self.graph_pan.0,
@@ -2468,10 +2577,12 @@ impl Render for ClevisUi {
                     this.end_overlay_drag(false, cx);
                 }),
             );
-        if matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        ) {
+        if cfg!(target_os = "windows")
+            || matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            )
+        {
             root = root.child(self.render_titlebar(window, cx));
         }
         let viewport = window.viewport_size();
