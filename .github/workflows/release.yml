@@ -63,7 +63,7 @@ jobs:
           SOCK="$STAGE/control.sock"
           CLI="$PWD/target/release/clevis"
           HOST="$PWD/target/release/clevis-host"
-          export CLEVIS_PLUGIN_DIR="$STAGE/package-repo"
+          export CLEVIS_HOST_PLUGIN_DIR="$STAGE/package-repo"
           "$HOST" serve --config "$STAGE/clevis.conf" > "$STAGE/host.log" 2>&1 &
           HOST_PID=$!
           cleanup() {
@@ -161,7 +161,7 @@ jobs:
           $sock = Join-Path $stage 'control.sock'
           $cli = Join-Path $ws 'target\release\clevis.exe'
           $hostExe = Join-Path $ws 'target\release\clevis-host.exe'
-          $env:CLEVIS_PLUGIN_DIR = Join-Path $stage 'package-repo'
+          $env:CLEVIS_HOST_PLUGIN_DIR = Join-Path $stage 'package-repo'
           $hostLog = Join-Path $stage 'host.log'
           $hostErr = Join-Path $stage 'host.err.log'
           $proc = Start-Process -FilePath $hostExe -ArgumentList @('serve', '--config', (Join-Path $stage 'clevis.conf')) -WorkingDirectory $ws -RedirectStandardOutput $hostLog -RedirectStandardError $hostErr -PassThru -WindowStyle Hidden

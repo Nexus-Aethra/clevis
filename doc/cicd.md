@@ -24,7 +24,7 @@ library into `package-repo/<category>/<plugin>/` after building the workspace.
 The `clevis.conf` `plugin_dir` is the runtime plugin directory loaded by the
 legacy host. Keep only host-loadable control plugins there (`sys/nexusdb`,
 `sys/cli-control`, `common/storage`, `common/plugins-repo`, `common/cicd` for a
-minimal build) and point `CLEVIS_PLUGIN_DIR` at the full package repository so
+minimal build) and point `CLEVIS_HOST_PLUGIN_DIR` at the full package repository so
 `/common/plugins-repo` can see every selectable plugin (including
 `common/storage-data`, which legacy host discovery does not load from
 `plugin_dir`).
@@ -33,7 +33,7 @@ minimal build) and point `CLEVIS_PLUGIN_DIR` at the full package repository so
 # clevis.conf: plugin_dir /path/to/runtime-plugins, data_dir /path/to/data,
 #              control_socket /abs/path/to/control.sock, trust_policy permissive
 SOCK=/abs/path/to/control.sock
-export CLEVIS_PLUGIN_DIR=/abs/path/to/package-repo
+export CLEVIS_HOST_PLUGIN_DIR=/abs/path/to/package-repo
 clevis-host serve --config clevis.conf &
 # wait for "$SOCK" and "$SOCK.token" to appear, then:
 clevis grant cli          /common/cicd         --socket "$SOCK"
@@ -72,7 +72,7 @@ owner of the portable plugin/bundle archive format and transaction rules.
 
 - `linux` job builds the release workspace, stages the minimal runtime plugin
   directory plus the full `package-repo`, starts legacy `clevis-host serve`
-  (with `CLEVIS_PLUGIN_DIR` pointing at `package-repo`), grants the CI
+  (with `CLEVIS_HOST_PLUGIN_DIR` pointing at `package-repo`), grants the CI
   callers, and invokes `cicd build` for `clevis-core`, `clevis-linux` and
   `clevis-linux-rpm`.
 - `windows` job builds on `windows-latest`, installs NSIS, stages the same

@@ -103,8 +103,10 @@ def normalize_version(version: str) -> str:
     # RPM rejects '-' and '_' in Version; use a single dot-separated form for
     # every artifact so release asset filenames stay consistent across formats.
     value = value.replace("-", ".").replace("_", ".")
-    if not value or value.startswith(".") or value.endswith("."):
-        raise SystemExit(f"invalid release version after normalization: {version!r}")
+    if not value or not value[0].isdigit() or value.startswith(".") or value.endswith("."):
+        raise SystemExit(
+            f"invalid release version after normalization (must start with a digit): {version!r}"
+        )
     return value
 
 
@@ -120,8 +122,8 @@ def main() -> int:
     workspace = Path(args.workspace).resolve()
     target_dir = (workspace / args.target_dir).resolve() if not Path(args.target_dir).is_absolute() else Path(args.target_dir).resolve()
     stage_dir = (workspace / args.stage_dir).resolve() if not Path(args.stage_dir).is_absolute() else Path(args.stage_dir).resolve()
-    if stage_dir == workspace:
-        raise SystemExit("stage-dir must not be the workspace root")
+    if stage_dir == workspace or workspace not in stage_dir.parents:
+        raise SystemExit("stage-dir must be a child directory inside the workspace")
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True)
