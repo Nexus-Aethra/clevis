@@ -209,14 +209,14 @@ spec:
 
 ### host conf（`clevis-host serve --config FILE`，`config.rs`）
 
-行式 `key value`，`#` 注释，值可加引号；支持 `${VAR}` / `$VAR` 展开；相对路径相对**配置文件所在目录**（无配置时 `base_dir="."`）。优先级：命令行 flag > 配置文件 > 环境变量 > 默认。
+行式 `key value`，`#` 注释，值可加引号；支持 `${VAR}` / `$VAR` 展开；相对路径相对**配置文件所在目录**（无配置时 Unix `base_dir="."`，Windows `base_dir=%LOCALAPPDATA%\Clevis`）。配置发现顺序：`--config` > `CLEVIS_CONFIG` > 平台默认文件（Windows `%APPDATA%\Clevis\clevis.conf`，若存在；Unix 当前目录 `clevis.conf`，若存在）> 默认值；优先级：命令行 flag > 配置文件 > 环境变量 > 默认。
 
 | key | 默认 | 环境变量 |
 |---|---|---|
 | `plugin_dir` | `<base>/plugins` | `CLEVIS_PLUGIN_DIR` |
-| `data_dir` | `<base>/.clevis-data` | `CLEVIS_DATA_DIR` |
-| `autostart_dir` | `<data_dir>/autostart` | `CLEVIS_AUTOSTART_DIR` |
-| `control_socket` | `<base>/.clevis-control.sock` | `CLEVIS_CONTROL_SOCKET` |
+| `data_dir` | Unix `<base>/.clevis-data`；Windows `<base>/data` | `CLEVIS_DATA_DIR` |
+| `autostart_dir` | Unix `<data_dir>/autostart`；Windows `%APPDATA%\Clevis\autostart` | `CLEVIS_AUTOSTART_DIR` |
+| `control_socket` | Unix `<base>/.clevis-control.sock`；Windows `<base>/run/control.sock` | `CLEVIS_CONTROL_SOCKET` |
 | `bridge_socket` | `<data_dir>/plugin-bridge.sock` | `CLEVIS_BRIDGE_SOCKET` |
 | `db_shards` | `1` | `CLEVIS_DB_SHARDS` |
 | `trust_policy` | `permissive`（`permissive`/`strict`） | `CLEVIS_TRUST_POLICY` |
@@ -225,7 +225,7 @@ spec:
 | `drain_timeout_ms` | `5000` | `CLEVIS_DRAIN_TIMEOUT_MS` |
 | `default_concurrency` | `1` | `CLEVIS_DEFAULT_CONCURRENCY` |
 
-未传 `--config` 且 CWD 无 `clevis.conf` 时静默用默认值；显式 `--config` 指向不存在文件直接 fatal。未知键会报错。
+配置发现顺序：`--config FILE` > `CLEVIS_CONFIG` > 平台默认文件（Windows `%APPDATA%\Clevis\clevis.conf`，若存在；Unix 当前目录 `clevis.conf`，若存在）> 默认值；显式 `--config`/`CLEVIS_CONFIG` 指向不存在文件直接 fatal。未知键会报错。
 
 ### profile conf（`clevis init` / `data-dir` / `repo` / `vkernel`）
 

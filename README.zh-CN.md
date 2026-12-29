@@ -127,7 +127,7 @@ plugins/
       r-gpui/                        /ui/render/r-gpui（可选内嵌 GPUI 渲染插件与自截屏接口）
 ~~~
 
-依赖方向严格向下：`foundation → runtime → app`。插件依赖 `foundation` 与 `runtime`，不反向依赖宿主。`plugin-bridge` 内嵌 worker 运行时库，通过重新执行 `clevis-host plugin-process` 启动 worker，不存在独立 `clevis-worker` 二进制。
+依赖方向严格向下：`foundation → runtime → app`。插件依赖 `foundation` 与 `runtime`，不反向依赖宿主二进制；`plugin-bridge` 是系统插件例外，同时内嵌 `clevis-worker` 运行时库并通过重新执行 `clevis-host plugin-process` 启动 worker，不存在独立 `clevis-worker` 二进制。
 
 ### 03.2 核心数据流
 
@@ -528,7 +528,7 @@ cargo build --release --workspace
 xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 ~~~
 
-演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/C++/Go/Python SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口、reload 时同步 `close`/`initial` 内存状态交接以及卸载前 `close` 优雅关闭落盘；`verify-p4.sh`/`verify-p5.sh` 覆盖内核仓库、vkernel pin/升级/回滚与 kernel-public 服务；`verify-vkernel-bridge.sh` 覆盖 plugin-process worker 隔离。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；`scripts/e2e-ui-launch.sh`（Xvfb/X11）验证启动引导分类、空态、入口元数据、UI 生成便携包（宿主 `launch.package`/输出路径/错误反馈）、自动启动开关与 Core 回归；`verify-autostart.sh` 覆盖自动启动控制面与持久化、host 启动/重启触发、禁用与失败隔离、移除后停止触发；`verify-package.sh` 断言 DEB/RPM/NSIS/portable 自动启动内容并验证 portable 安装/卸载登记及重启后宿主触发；协议、打包与渲染规则见 `doc/desktop-packaging.md` 和 `doc/ui-bridge.md`：
+演示脚本会在 `.clevis/plugins` 组装插件包，并写入使用环境变量的 `.clevis/clevis.conf`。`verify-extended.sh` 额外覆盖严格签名、socket 认证与权限、挂载真实路由、配置热加载、快照恢复、prune/Delete/多 namespace apply、构建/安装/重启、插件状态 schema 1→2 迁移、审计、基准测试以及 npm/git 构建后端与 C/C++/Go/Python SDK 检查。`verify-permissions.sh` 覆盖聚合节点子树授权、scope 策略继承、系统准入签名、普通插件系统边界拒绝、重启持久化与制品篡改 fail-closed。`verify-registry.sh` 覆盖 `/common/registry` 的 owner 命名空间写入隔离、高权限代管、launch id 冲突与解析及重启持久化。`verify-storage.sh` 覆盖 `/common` 受保护共享命名空间、storage 的 system 信任与 DB 授权、按 path 映射存储及调用方隔离、外部调用 `initial` 接口、reload 时同步 `close`/`initial` 内存状态交接以及卸载前 `close` 优雅关闭落盘；`verify-p4.sh` 覆盖内核仓库、vkernel pin/升级/回滚与 kernel-public 服务；`verify-p5.sh` 覆盖 GPUI 多窗口与 Kernel/Data 设置 UI；`verify-vkernel-bridge.sh` 覆盖 plugin-process worker 隔离。`verify-gateway.sh` 覆盖 `/common/clevis-gateway` 的信任分类、无 grant/无 import 拒绝、`discover/describe` 与 `input_schema`/query 过滤、未授权目标与系统边界拒绝、typed/optional/bytes 调用、真实调用方与 mount 传播、非法参数不泄密、`NOT_FOUND/METHOD_NOT_FOUND/VERSION_MISMATCH/TIMEOUT/CANCELLED`、大 payload 审计脱敏、scope 继承 grant 与 `gateway.*` 审计查询。`verify-ui.sh` 覆盖 `ui-bridge` 贡献者所有权、角色隔离、动作回调（含 `text_input` 提交/变更/错误校验）、多贡献者组合、校验与卸载清理；`scripts/e2e-ui-input.sh`（Xvfb/X11）在真实 GPUI 窗口中覆盖文本输入渲染、键盘/退格/CJK、Enter 提交与 `type_text`；`scripts/e2e-ui-launch.sh`（Xvfb/X11）验证启动引导分类、空态、入口元数据、UI 生成便携包（宿主 `launch.package`/输出路径/错误反馈）、自动启动开关与 Core 回归；`verify-autostart.sh` 覆盖自动启动控制面与持久化、host 启动/重启触发、禁用与失败隔离、移除后停止触发；`verify-package.sh` 断言 DEB/RPM/NSIS/portable 自动启动内容并验证 portable 安装/卸载登记及重启后宿主触发；协议、打包与渲染规则见 `doc/desktop-packaging.md` 和 `doc/ui-bridge.md`：
 
 ~~~bash
 clevis-host serve --config .clevis/clevis.conf
@@ -572,7 +572,7 @@ clevis-host serve --config .clevis/clevis.conf
 | --- | --- |
 | [crates/foundation](crates/foundation) | `clevis-abi`、`clevis-rpc`、`clevis-manifest`、`clevis-codegen`、`clevis-trust`、`clevis-ui` |
 | [crates/runtime](crates/runtime) | `clevis-core`、`clevis-plugin-sdk`、`clevis-build` |
-| [crates/app](crates/app) | `clevis-host`、`clevis-cli`（含 TUI）、`clevis-ui-gpui`（GPUI 渲染库） |
+| [crates/app](crates/app) | `clevis-host`、`clevis-cli`（含 TUI）、`clevis-ui-gpui`（GPUI 渲染库）、`clevis-worker`（内嵌 worker 运行时库） |
 | [plugins/sys/nexusdb](plugins/sys/nexusdb) | SQL + KV 系统存储插件 |
 | [plugins/sys/cli-control](plugins/sys/cli-control) | `/system/cli/*` 控制面插件 |
 | [plugins/sys/plugin-bridge](plugins/sys/plugin-bridge) | `/system/plugin-bridge` worker 组、路径策略与内嵌 plugin-process 运行时 |

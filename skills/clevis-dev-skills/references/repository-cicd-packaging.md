@@ -72,5 +72,5 @@
 
 - 版本与框架版本解耦：每个 artifact 的 `version` 独立；bundle 只包含选择的插件，可独立于框架重新发布。
 - 打包元数据约束：DEB 名称小写 ASCII `a-z0-9+.-`，版本以数字开头且不含 `_`；RPM 版本不含 `-`/`_`；`install_scripts` 仅 portable `zip`/`tar.gz` 支持。
-- 已知限制（2026-12-29 前）：Linux `deb`/`rpm` 当前只创建 `/usr/bin/clevis` 符号链接并写 `/opt/clevis/.config`，`clevis-host` 的插件目录解析并不自动读取 `.config`；如直接运行需设置 `CLEVIS_PLUGIN_DIR=/opt/clevis/plugins` 或提供 host 配置。Windows NSIS 已设置对应环境变量；使用 Linux 原生包前请先按实际版本验证或补 wrapper。
-- 本地验证：`cargo test -p clevis-common-cicd --lib --locked`、`cargo run -q -p clevis-cli -- rpc check plugins/common/cicd`；本机无 `makensis`/`rpmbuild` 时只可验证计划/DEB/portable 路径。
+- 已知限制（2026-12-29 前）：Linux `deb`/`rpm` 会创建 `/usr/bin/clevis` 与 `/usr/bin/clevis-host` 两个符号链接并写 `/opt/clevis/.config`；但 `clevis-host` 的插件目录解析并不自动读取 `.config`，直接运行仍需设置 `CLEVIS_PLUGIN_DIR=/opt/clevis/plugins` 或提供 host 配置（Windows NSIS 已设置对应环境变量）。
+- 本地验证：`cargo test -p clevis-common-cicd --lib --locked`、`cargo run -q -p clevis-cli -- rpc check plugins/common/cicd`；Linux 可验证计划、portable、DEB 与 RPM（RPM 由 Rust `rpm` crate 进程内构建，无需 `rpmbuild`）；Windows NSIS `.exe` 需要 Windows + `makensis`。

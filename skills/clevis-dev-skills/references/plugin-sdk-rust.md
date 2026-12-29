@@ -50,8 +50,8 @@ pub struct PluginDescriptor {
 加载校验（`loader.rs`）：descriptor size / `abi_version == 6` / API 协商 / id&version 非空且与 manifest 匹配 / `interface_hash` 与 manifest 匹配 / `state_schema_version` 与 manifest 匹配 / `artifact_hash` 匹配（非零时）/ 能力包含 `CAP_SYNC` / 层策略（`kernel-public` 需 system trust + effective API 11 + `CAP_KERNEL_SERVICE`；`kernel-internal` 需 system trust；`v-kernel` 无额外要求）。
 
 **HostApi 协商规则**（`negotiate_host_api`，v11-only）：
-- 只有 `api_min == 11 && api_max == 11` 协商成功为 `Some(11)`。
-- **所有旧范围**（如 `1..=9`、`9..=11`、`10..=11`、`10..=10`、`1..=10`）→ `None`，loader 与内嵌 worker 运行时以 `AbiMismatch` 拒绝；必须用当前 SDK 重编。
+- 当前 SDK 导出精确 `api_min = api_max = 11`；host 接受 `api_min == 11 && api_max >= 11` 的前向范围并解析为 `Some(11)`（`11..=12` 也可协商）。
+- **所有 `api_min < 11` 的旧范围**（如 `1..=9`、`9..=11`、`10..=11`、`10..=10`、`1..=10`）→ `None`，loader 与内嵌 worker 运行时以 `AbiMismatch` 拒绝；必须用当前 SDK 重编。
 - `api_min > 11` 同样拒绝。
 
 ### 1.3 `PluginApi`（`clevis_plugin_entry()` 导出，宏生成）

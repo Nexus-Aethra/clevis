@@ -57,7 +57,7 @@ ln -sf $BIN/libclevis_plugin_b.so $P/example/plugin-b/
 ## 2. 全局行为、socket/token
 
 - `clevis --help`（或 `-h`/无参数）打印完整 usage。**没有 `--version`**（`unknown command: --version`）。多数子命令**不接受 `--help`**（会被当成路径/未知选项报错），例外见下条。参数以 `crates/app/clevis-cli/src/cli_*.rs` 为准。
-- 帮助入口：顶层 `clevis --help`；另外 `clevis repo help`、`clevis vkernel --help|help|-h`、`clevis data-dir --help|help|-h` 也打印用法；其余子命令大多不支持 `--help`。
+- 帮助入口：顶层 `clevis --help`；另外 `clevis repo help|--help|-h`、`clevis vkernel --help|help|-h`、`clevis data-dir --help|help|-h`、`clevis registry --help|-h` 也打印用法；其余子命令大多不支持 `--help`。
 - 全局 token 选项（可出现在 argv 任意位置）：`--token TOKEN`、`--token-file FILE`；或环境变量 `CLEVIS_CONTROL_TOKEN`；否则自动读取 `<socket>.token`（同目录，文件名= socket 路径 + `.token`）。优先级：`--token/--token-file` > `CLEVIS_CONTROL_TOKEN` > `<socket>.token` > 空。
 - 控制面帧：UDS 上 `u64` 大端长度前缀 + JSON 信封；读写超时 30s/5s；单帧上限 16 MiB；所有控制命令输出 JSON。
 - **默认 socket**：
@@ -74,14 +74,14 @@ ln -sf $BIN/libclevis_plugin_b.so $P/example/plugin-b/
 
 ### 3.1 host conf（`clevis-host serve --config FILE`）
 
-行式 `key value`；`#` 注释；值可加引号；支持 `${VAR}` / `$VAR`；相对路径相对**配置文件所在目录**。优先级：flag > conf > env > 默认。
+行式 `key value`；`#` 注释；值可加引号；支持 `${VAR}` / `$VAR`；相对路径相对**配置文件所在目录**（无 conf 时 Unix `base="."`，Windows `base=%LOCALAPPDATA%\Clevis`）。配置发现顺序：`--config` > `CLEVIS_CONFIG` > 平台默认文件（Windows `%APPDATA%\Clevis\clevis.conf`，若存在；Unix 当前目录 `clevis.conf`，若存在）> 默认值；优先级：flag > conf > env > 默认。
 
-| key | 默认（无 conf 时 base="."） | env |
+| key | 默认 | env |
 |---|---|---|
 | `plugin_dir` | `<base>/plugins` | `CLEVIS_PLUGIN_DIR` |
-| `data_dir` | `<base>/.clevis-data` | `CLEVIS_DATA_DIR` |
-| `autostart_dir` | `<data_dir>/autostart` | `CLEVIS_AUTOSTART_DIR` |
-| `control_socket` | `<base>/.clevis-control.sock` | `CLEVIS_CONTROL_SOCKET` |
+| `data_dir` | Unix `<base>/.clevis-data`；Windows `<base>/data` | `CLEVIS_DATA_DIR` |
+| `autostart_dir` | Unix `<data_dir>/autostart`；Windows `%APPDATA%\Clevis\autostart` | `CLEVIS_AUTOSTART_DIR` |
+| `control_socket` | Unix `<base>/.clevis-control.sock`；Windows `<base>/run/control.sock` | `CLEVIS_CONTROL_SOCKET` |
 | `bridge_socket` | `<data_dir>/plugin-bridge.sock` | `CLEVIS_BRIDGE_SOCKET` |
 | `db_shards` | `1` | `CLEVIS_DB_SHARDS` |
 | `trust_policy` | `permissive`（`permissive`/`strict`） | `CLEVIS_TRUST_POLICY` |
@@ -102,7 +102,7 @@ retire_delay_ms 5000
 drain_timeout_ms 2000
 ```
 
-不传 `--config` 且 CWD 无 `clevis.conf` 时静默用默认值；显式 `--config /missing` 直接 fatal。`clevis config reload` 热重读可变项并返回 JSON（`reloaded:true,retire_delay_ms,...`）。
+配置发现顺序：`--config FILE` > 环境变量 `CLEVIS_CONFIG` > 平台默认文件（Windows `%APPDATA%\Clevis\clevis.conf`，若存在；Unix 当前目录 `clevis.conf`，若存在）> 默认值；显式 `--config`/`CLEVIS_CONFIG` 指向不存在文件直接 fatal。`clevis config reload` 热重读可变项并返回 JSON（`reloaded:true,retire_delay_ms,...`）。
 
 ### 3.2 profile conf（`clevis init/data-dir/repo/vkernel`）
 
@@ -303,7 +303,7 @@ VK=("$CLEVIS" vkernel --config-root /tmp/vk/cfg)
 "${VK[@]}" stop alpha                                    # phase=stopped，清理 bridge-alpha.sock 与 worker
 ```
 
-完整子命令：`list | status <id> | create | start | stop | enable | disable | delete [--purge-data] | switch <id> | current | config get|set|delete | grant|revoke <id> <plugin> <service> | install <id> <plugin_id> | uninstall <id> <plugin_id> | backup | restore | upgrade | rollback | services | gc | call <id> <service> <method> ... | data <id> --request ... | socket`。vkernel 的 bridge socket 在 `<data_dir>/run/bridge-<vk-id>.sock`（0600，run 目录 0700），worker 是 host 以 `plugin-process` 模式启动的子进程；内核全局仓库用 `plugin load/catalog` 发布/查看，`vkernel install/uninstall` 选装到实例；详见 `worker-vkernel.md` 和 `repository-cicd-packaging.md`。
+完整子命令：`list | status <id> | create | start | stop | enable | disable | delete [--purge-data] | switch <id> | current | config get|set|delete | grant|revoke <id> <plugin> <service> | install <id> <plugin_id> | uninstall <id> <plugin_id> | backup | restore | upgrade | rollback | services | gc | call <id> <service> <method> ... | data <id> --request ...`。vkernel 的 bridge socket 在 `<data_dir>/run/bridge-<vk-id>.sock`（0600，run 目录 0700），worker 是 host 以 `plugin-process` 模式启动的子进程；内核全局仓库用 `plugin load/catalog` 发布/查看，`vkernel install/uninstall` 选装到实例；详见 `worker-vkernel.md` 和 `repository-cicd-packaging.md`。
 
 ## 8. 错误与排错表（真实样例）
 

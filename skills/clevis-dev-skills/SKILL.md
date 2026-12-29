@@ -5,7 +5,7 @@ description: Clevis 原生插件内核（插件 ABI v6 / HostApi v11）的开发
 
 # Clevis 开发指南（插件 / 挂载路由 / 接口 / CLI / 代码生成）
 
-适用基线：2026-12-29 `main`（含内核级全局插件仓库、`plugins-repo` 导出/导入、`cicd` 安装包构筑与生命周期 close/initial 同步交接）：**插件 ABI v6**、**HostApi v11**（唯一支持标准，descriptor `api_min=api_max=11`；所有旧范围如 `9..=11`/`10..=11` 均被 loader 以 `AbiMismatch` 拒绝）、RPC v1、控制协议 v1。
+适用基线：2026-12-29 `main`（含内核级全局插件仓库、`plugins-repo` 导出/导入、`cicd` 安装包构筑与生命周期 close/initial 同步交接）：**插件 ABI v6**、**HostApi v11**（当前 SDK 导出 `api_min=api_max=11`；host 接受 `api_min==11 && api_max>=11`，所有 `api_min<11` 的旧范围如 `9..=11`/`10..=11` 均被 loader 以 `AbiMismatch` 拒绝）、RPC v1、控制协议 v1。
 命令行中 `$CLEVIS` = 已构建的 `clevis`，`$HOST` = `clevis-host`；插件 worker 无独立二进制（由 `plugin-bridge` 内嵌运行时并以 `clevis-host plugin-process` 模式启动）。仓库根以 `$REPO` 表示。
 
 ## 1. 一分钟模型
@@ -139,7 +139,7 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 
 | 目的 | 命令 |
 |---|---|
-| 顶层帮助（**没有** `--version`；大多数子命令无 `--help`，例外 `repo help`、`vkernel --help/help`、`data-dir --help/help`） | `$CLEVIS --help`；`$CLEVIS repo help` |
+| 顶层帮助（**没有** `--version`；大多数子命令无 `--help`，例外 `repo help|--help|-h`、`vkernel --help/help|-h`、`data-dir --help/help|-h`、`registry --help/-h`） | `$CLEVIS --help`；`$CLEVIS repo help` |
 | 生成/校验 Rust 绑定 | `$CLEVIS rpc generate <plugin-dir\|bundle-dir>`；`$CLEVIS rpc check <dir>` |
 | 导出 IDL IR | `$CLEVIS idl export <plugin-dir> [--out FILE]` |
 | 生成多语言 SDK | `$CLEVIS sdk generate <dir> --lang rust\|c\|cpp\|typescript\|python\|go --mode client\|server\|both\|types\|docs --out DIR [--package P] [--transport T]`；`sdk check` 同参数；`sdk pack` 只落盘并标 `packed:true` |
@@ -172,7 +172,7 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 
 ## 7. 常见坑（高频）
 
-- `ABI_VERSION = 6` 不等于 HostApi 版本 `11`；`HostApi.abi_version` 字段填 6。当前 SDK 导出 `api_min=api_max=11`；当前唯一支持标准是 HostApi v11，所有旧范围（`1..=9`、`9..=11`、`10..=11`、`10..=10` 等）都按 `AbiMismatch` 拒绝，必须用当前 SDK 重编。
+- `ABI_VERSION = 6` 不等于 HostApi 版本 `11`；`HostApi.abi_version` 字段填 6。当前 SDK 导出 `api_min=api_max=11`；host 接受 `api_min==11 && api_max>=11` 并解析为 v11，所有 `api_min<11` 的旧范围（`1..=9`、`9..=11`、`10..=11`、`10..=10` 等）都按 `AbiMismatch` 拒绝，必须用当前 SDK 重编。
 - 顶层/接口 `description` 缺失、`close` 签名不是 `rpc close(bytes) -> bytes`、provide 路径不在 mount 下、普通插件挂 `/system` 或 `/common`：manifest 校验或运行时加载阶段直接失败（host 启动遇坏清单是 fatal 退出）。先用 `clevis rpc generate <dir>` 或 `clevis idl export <dir>` 离线验证清单。
 - 每个插件目录**恰好 1 个 `.so`**（根目录或 `lib/` 下），否则发现阶段报 `expected exactly one .so ... found N`。
 - `clevis build --backend cargo` 会 spawn 裸 `cargo`/`rustc`：本机若默认 `stable` 工具链损坏，先 `export PATH=<1.100.1 toolchain>/bin:$PATH RUSTC=... RUSTUP_TOOLCHAIN=1.100.1`。

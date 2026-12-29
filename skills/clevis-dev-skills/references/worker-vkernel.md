@@ -76,7 +76,7 @@
   - 作为 v-kernel 的 kernel service 由宿主在 `/system/...` 内核路径上承载，插件通过 `HostContext::kernel_service_call` / `kernel_data_call`（或 v-kernel 的 `vkernel data` 控制面）访问；`kernel_data_call` 请求不得携带物理 store/路径/SQL，身份来自宿主上下文。
 - 普通 `serve` 不创建 v-kernel 上下文：`vkernel_id()` 返回 `None`，`kernel_*` 返回 `NOT_SUPPORTED`。
 - v-kernel 插件重载/重启时，旧 `close` 先于新插件 `initial` 执行；`build_runtime` 在加载插件前先把该 v-kernel 已持久化 grants 放入运行时权限表，以便自动 `initial` 调用已授权的 `/common/storage` 等依赖（首次创建尚未 grant 的依赖需先授权或由插件按 `PERMISSION_DENIED` 处理）。
-- vkernel CLI 完整子命令与实测示例见 `cli-workflows.md` §7；验证脚本 `scripts/verify-vkernel-bridge.sh` 覆盖 headless → create/start → `vkernel call` → `set_policy` 到 `group:g1` → probe 远程/崩溃/重启 → 作用域 worker 清理；`scripts/verify-storage.sh` 覆盖 `/common/storage` + `storage-demo` + `storage-data`。
+- vkernel CLI 完整子命令与实测示例见 `cli-workflows.md` §7；验证脚本 `scripts/verify-vkernel-bridge.sh` 覆盖 headless → create/start → `vkernel call` → `set_policy` 到 `group:g1` → probe 远程/崩溃/重启 → 作用域 worker 清理；`scripts/verify-storage.sh` 覆盖 `/common/storage` + `storage-demo`；`scripts/verify-p4.sh` 覆盖 `storage-data` 的 kernel-public facade。
 
 ## 6. 何时使用 / 不使用 worker
 
