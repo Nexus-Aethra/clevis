@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use thiserror::Error;
 
 mod backend;
+pub mod direct;
 mod events;
 mod host_api;
 mod invocation;
@@ -21,6 +22,11 @@ pub use backend::{
     CAPABILITY_TOKEN_VERSION, DEFAULT_TOKEN_TTL_MS,
 };
 pub use clevis_kernel_api::VKernelId;
+pub use direct::{
+    validate_direct_policy, validate_direct_policy_with_options, DirectError, DirectExecution,
+    DirectLoadOptions, DirectMetrics, DirectPlugin, DirectRegistry, DirectServiceHandle,
+    ResolvedImport,
+};
 pub use events::{EventBus, EventBusStats};
 pub use invocation::{
     current_invocation_caller, current_invocation_scope, current_invocation_vkernel,

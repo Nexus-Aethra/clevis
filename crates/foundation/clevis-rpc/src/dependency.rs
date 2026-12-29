@@ -497,6 +497,8 @@ mod tests {
             types: Vec::new(),
             imports,
             provides,
+            direct_provides: Vec::new(),
+            direct_imports: Vec::new(),
         }
     }
 

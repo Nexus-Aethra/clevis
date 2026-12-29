@@ -859,3 +859,125 @@ provide /demo 1 {
     assert_eq!(base.interface_hash(), vkernel.interface_hash());
     assert_eq!(base.interface_hash(), kernel_public.interface_hash());
 }
+
+#[test]
+fn parses_direct_abi_declarations_and_includes_them_in_hash() {
+    let base = r#"
+plugin demo-direct 0.1.0
+description Direct ABI plugin
+layer v-kernel
+backend native
+provide /demo/direct 1 {
+  description Direct service
+  rpc call(bytes) -> bytes
+}
+"#;
+    let without = Manifest::parse(base).unwrap();
+    let text = format!(
+        "{base}direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1
+"
+    );
+    let manifest = Manifest::parse(&text).unwrap();
+    assert_eq!(manifest.direct_provides.len(), 1);
+    let spec = &manifest.direct_provides[0];
+    assert_eq!(spec.path, "/demo/direct");
+    assert_eq!(spec.api_version, 1);
+    assert_eq!(spec.direct_abi_version, 1);
+    assert_eq!(spec.trust, "trusted-native");
+    assert_eq!(spec.symbol, "clevis_plugin_direct_v1");
+    assert_ne!(manifest.interface_hash(), without.interface_hash());
+
+    let consumer_text = r#"
+plugin direct-consumer 0.1.0
+description Direct consumer plugin
+layer v-kernel
+backend native
+import /demo/direct 1 optional {
+  description Direct import
+  rpc call(bytes) -> bytes
+}
+direct import /demo/direct 1 abi 1 trust trusted-native optional
+"#;
+    let consumer = Manifest::parse(consumer_text).unwrap();
+    assert_eq!(consumer.direct_imports.len(), 1);
+    assert_eq!(consumer.direct_imports[0].path, "/demo/direct");
+    assert!(consumer.direct_imports[0].required == false);
+}
+
+#[test]
+fn rejects_invalid_direct_abi_declarations() {
+    let cases = [
+        // trust other than trusted-native
+        ("provide /demo/direct 1 {\n  description Direct service\n  rpc call(bytes) -> bytes\n}\ndirect provide /demo/direct 1 abi 1 trust process symbol clevis_plugin_direct_v1\n", "unsupported trust"),
+        // direct declaration on non-native backend
+        ("backend process\nprovide /demo/direct 1 {\n  description Direct service\n  rpc call(bytes) -> bytes\n}\ndirect provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1\n", "require backend native"),
+        // missing regular provide
+        ("direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1\n", "matching provide"),
+        // mismatched api version
+        ("provide /demo/direct 1 {\n  description Direct service\n  rpc call(bytes) -> bytes\n}\ndirect provide /demo/direct 2 abi 1 trust trusted-native symbol clevis_plugin_direct_v1\n", "does not match"),
+        // bad symbol
+        ("provide /demo/direct 1 {\n  description Direct service\n  rpc call(bytes) -> bytes\n}\ndirect provide /demo/direct 1 abi 1 trust trusted-native symbol \"bad\"\n", "invalid direct symbol"),
+        // malformed syntax
+        ("direct provide /demo/direct 1 abi 1\n", "direct syntax"),
+    ];
+    for (body, expected) in cases {
+        let text = format!(
+            "plugin demo-direct 0.1.0\ndescription Direct ABI plugin\nlayer v-kernel\n{body}"
+        );
+        let error = Manifest::parse(&text).expect_err("expected rejection");
+        assert!(
+            error.to_string().contains(expected),
+            "expected {expected:?} in {error}"
+        );
+    }
+
+    // required flag must match import optional flag
+    let mismatch = r#"
+plugin direct-consumer 0.1.0
+description Direct consumer plugin
+layer v-kernel
+backend native
+import /demo/direct 1 optional {
+  description Direct import
+  rpc call(bytes) -> bytes
+}
+direct import /demo/direct 1 abi 1 trust trusted-native required
+"#;
+    let error = Manifest::parse(mismatch).expect_err("expected flag mismatch");
+    assert!(error.to_string().contains("required flag must match"));
+
+    let duplicate_provide = r#"
+plugin demo-direct 0.1.0
+description Direct ABI plugin
+layer v-kernel
+backend native
+provide /demo/direct 1 {
+  description Direct service
+  rpc call(bytes) -> bytes
+}
+direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1
+direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1
+"#;
+    let error = Manifest::parse(duplicate_provide).expect_err("duplicate direct provide");
+    assert!(error.to_string().contains("duplicate direct provide"));
+
+    let direct_lifecycle = r#"
+plugin demo-direct 0.1.0
+description Direct lifecycle conflict
+layer v-kernel
+backend native
+provide /demo/direct 1 {
+  description Direct service
+  rpc call(bytes) -> bytes
+}
+direct provide /demo/direct 1 abi 1 trust trusted-native symbol clevis_plugin_direct_v1
+initial {
+  description Init
+  rpc initial(bytes) -> bytes
+}
+"#;
+    let error = Manifest::parse(direct_lifecycle).expect_err("direct + lifecycle");
+    assert!(error
+        .to_string()
+        .contains("cannot be combined with initial/close"));
+}

@@ -44,6 +44,8 @@
 | `provide` | `provide <path> <u32-version> { ... }` | 可选，可多个 | 见 §5 |
 | `initial` | `initial { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/initial/<id>`；标准方法 `rpc initial(bytes) -> bytes` 自动调用 |
 | `close` | `close { ... }` | 可选 | 必须在 `plugin` 之后；生成 `/common/close/<id>`；必须恰好 `rpc close(bytes) -> bytes` |
+| `direct provide` | `direct provide <path> <u32-version> abi <u32> trust trusted-native symbol <ident>` | 可选（实验性） | direct C ABI v1 原型声明；必须配对普通 `provide`；要求 `layer v-kernel` + `backend native`；不能与 `initial`/`close` 同用；需匹配 mount 且禁止普通插件使用 `/system`/`/common` |
+| `direct import` | `direct import <path> <u32-version> abi <u32> trust trusted-native required\|optional` | 可选（实验性） | 必须配对普通 `import` 且 required 与 optional 一致；ABI 必须为 1；未接入 Runtime，仅 `DirectRegistry` 原型使用 |
 
 说明：
 - 接口 version（`import`/`provide` 路径后的数字）是 **u32 且 ≥1**；插件 version（`plugin` 行）是字符串。

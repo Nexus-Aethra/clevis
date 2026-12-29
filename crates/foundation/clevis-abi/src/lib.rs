@@ -77,6 +77,128 @@ impl PluginDescriptor {
     pub const SIZE: usize = std::mem::size_of::<Self>();
 }
 
+// ---------------------------------------------------------------------------
+// Direct C ABI v1 (design: docs/design/07_CLEVIS_DIRECT_ABI_AND_MEMORY_SERVICE.md)
+// ---------------------------------------------------------------------------
+
+/// Direct in-process C ABI version. This is intentionally separate from the
+/// routed `ABI_VERSION`; direct descriptors are only accepted from the same
+/// process native backend and never cross an RPC serialization boundary.
+pub const DIRECT_ABI_VERSION: u32 = 1;
+pub const DIRECT_DESCRIPTOR_SYMBOL: &[u8] = b"clevis_plugin_direct_v1\0";
+pub const DIRECT_TRUST_TRUSTED_NATIVE: &str = "trusted-native";
+pub const DIRECT_HOST_SERVICES_ABI_VERSION: u32 = 1;
+
+/// Direct thread-safety capability bits advertised by a service/descriptor.
+pub const DIRECT_CAP_THREAD_SAFE: u64 = 1 << 0;
+pub const DIRECT_CAP_REENTRANT_CALLBACKS: u64 = 1 << 1;
+
+/// Direct call status codes (fixed-width C `int32_t`).
+pub const DIRECT_STATUS_OK: i32 = 0;
+pub const DIRECT_STATUS_INVALID_ARGUMENT: i32 = 1;
+pub const DIRECT_STATUS_NOT_FOUND: i32 = 2;
+pub const DIRECT_STATUS_PERMISSION_DENIED: i32 = 3;
+pub const DIRECT_STATUS_UNSUPPORTED_VERSION: i32 = 4;
+pub const DIRECT_STATUS_STALE_GENERATION: i32 = 5;
+pub const DIRECT_STATUS_BUSY: i32 = 6;
+pub const DIRECT_STATUS_OUT_OF_MEMORY: i32 = 7;
+pub const DIRECT_STATUS_DEVICE_ERROR: i32 = 8;
+pub const DIRECT_STATUS_NOT_SUPPORTED: i32 = 9;
+pub const DIRECT_STATUS_INTERNAL: i32 = 10;
+
+/// One service described by a direct descriptor. `vtable` points at a
+/// plugin-owned, fixed-width C function table whose first two fields are
+/// `{ u32 struct_size; u32 abi_version; }` and whose layout is identified by
+/// the manifest service path/version.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClevisDirectService {
+    pub struct_size: u32,
+    pub api_version: u32,
+    pub path_ptr: *const u8,
+    pub path_len: usize,
+    pub vtable: *const c_void,
+    pub vtable_size: usize,
+    pub capabilities: u64,
+}
+
+unsafe impl Send for ClevisDirectService {}
+unsafe impl Sync for ClevisDirectService {}
+
+impl ClevisDirectService {
+    pub const SIZE: usize = std::mem::size_of::<Self>();
+}
+
+/// Direct plugin descriptor returned by `clevis_plugin_direct_v1`.
+///
+/// All strings are UTF-8 byte slices with explicit pointers + lengths; all
+/// pointers are valid for the lifetime of the loaded dynamic library.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClevisDirectDescriptor {
+    pub struct_size: u32,
+    pub direct_abi_version: u32,
+    pub interface_hash: u64,
+    pub artifact_hash: [u8; 32],
+    pub plugin_id_ptr: *const u8,
+    pub plugin_id_len: usize,
+    pub version_ptr: *const u8,
+    pub version_len: usize,
+    pub capabilities: u64,
+    pub service_count: u32,
+    pub services: *const ClevisDirectService,
+    pub host_services_abi_version: u32,
+    pub reserved: u32,
+}
+
+unsafe impl Send for ClevisDirectDescriptor {}
+unsafe impl Sync for ClevisDirectDescriptor {}
+
+impl ClevisDirectDescriptor {
+    pub const SIZE: usize = std::mem::size_of::<Self>();
+}
+
+pub type DirectLogFn = unsafe extern "C" fn(
+    host_ctx: *mut c_void,
+    level: u32,
+    message_ptr: *const u8,
+    message_len: usize,
+);
+pub type DirectMetricFn =
+    unsafe extern "C" fn(host_ctx: *mut c_void, name_ptr: *const u8, name_len: usize, value: u64);
+pub type DirectReportErrorFn = unsafe extern "C" fn(
+    host_ctx: *mut c_void,
+    code: i32,
+    message_ptr: *const u8,
+    message_len: usize,
+);
+
+/// Minimal direct host services injected into a same-process plugin. Callbacks
+/// are copied by value by the plugin; `host_ctx` is host-owned and stable for
+/// the generation.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClevisHostServices {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub host_ctx: *mut c_void,
+    pub plugin_generation: u64,
+    pub plugin_id_ptr: *const u8,
+    pub plugin_id_len: usize,
+    pub log: Option<DirectLogFn>,
+    pub metric: Option<DirectMetricFn>,
+    pub report_error: Option<DirectReportErrorFn>,
+}
+
+unsafe impl Send for ClevisHostServices {}
+unsafe impl Sync for ClevisHostServices {}
+
+impl ClevisHostServices {
+    pub const SIZE: usize = std::mem::size_of::<Self>();
+}
+
+pub type DirectDescriptorFn = unsafe extern "C" fn() -> *const ClevisDirectDescriptor;
+
 pub type PluginEntryFn = unsafe extern "C" fn() -> PluginApi;
 pub type PluginDescriptorFn = unsafe extern "C" fn() -> *const PluginDescriptor;
 
@@ -443,5 +565,27 @@ mod tests {
         assert_eq!(bridge_call, service_call + callback);
         // bridge_call is the final field; the struct size ends right after it.
         assert_eq!(std::mem::size_of::<HostApi>(), bridge_call + callback);
+    }
+    #[test]
+    fn direct_abi_layout_is_fixed_width_and_matches_c_header() {
+        assert_eq!(DIRECT_ABI_VERSION, 1);
+        assert_eq!(std::mem::size_of::<ClevisDirectService>(), 48);
+        assert_eq!(std::mem::size_of::<ClevisDirectDescriptor>(), 112);
+        assert_eq!(std::mem::size_of::<ClevisHostServices>(), 64);
+        assert_eq!(
+            std::mem::offset_of!(ClevisDirectDescriptor, direct_abi_version),
+            4
+        );
+        assert_eq!(
+            std::mem::offset_of!(ClevisDirectDescriptor, artifact_hash),
+            16
+        );
+        assert_eq!(std::mem::offset_of!(ClevisDirectDescriptor, services), 96);
+        assert_eq!(std::mem::offset_of!(ClevisDirectService, vtable), 24);
+        assert_eq!(
+            std::mem::offset_of!(ClevisHostServices, plugin_generation),
+            16
+        );
+        assert_eq!(std::mem::offset_of!(ClevisHostServices, log), 40);
     }
 }
