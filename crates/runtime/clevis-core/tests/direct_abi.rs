@@ -4,8 +4,8 @@ use clevis_abi::{
 };
 use clevis_bridge_protocol::ExecutionTarget;
 use clevis_core::{
-    inspect_library, validate_direct_policy, BackendKind, DirectError, DirectExecution,
-    DirectLoadOptions, DirectRegistry,
+    inspect_library, validate_direct_policy, validate_direct_policy_with_options, BackendKind,
+    DirectError, DirectExecution, DirectLoadOptions, DirectRegistry,
 };
 use clevis_manifest::Manifest;
 use clevis_trust::{artifact_hash_hex, TrustMode};
@@ -697,6 +697,41 @@ direct provide /test/direct/calc 1 abi 1 trust trusted-native symbol missing_dir
         validate_direct_policy(&protected_service, &DirectExecution::NativeLocal),
         Err(DirectError::PolicyDenied(_))
     ));
+
+    // System direct plugins may use /system or /common services, with a
+    // matching mount when present; the public ordinary wrapper rejects them.
+    let mut system_manifest = provider_manifest.clone();
+    system_manifest.plugin.mount = None;
+    system_manifest.provides[0].path = "/system/direct/calc".into();
+    system_manifest.direct_provides[0].path = "/system/direct/calc".into();
+    assert!(matches!(
+        validate_direct_policy(&system_manifest, &DirectExecution::NativeLocal),
+        Err(DirectError::PolicyDenied(_))
+    ));
+    validate_direct_policy_with_options(&system_manifest, &DirectExecution::NativeLocal, true)
+        .expect("system direct provide without mount is allowed");
+    let mut system_bad_mount = system_manifest.clone();
+    system_bad_mount.plugin.mount = Some("/test/direct".into());
+    assert!(matches!(
+        validate_direct_policy_with_options(&system_bad_mount, &DirectExecution::NativeLocal, true),
+        Err(DirectError::PolicyDenied(_))
+    ));
+
+    // Ordinary direct plugins cannot import protected shared services; system
+    // plugins may import trusted direct services.
+    let mut protected_import = consumer_manifest.clone();
+    protected_import.imports[0].path = "/common/storage".into();
+    protected_import.direct_imports[0].path = "/common/storage".into();
+    assert!(matches!(
+        validate_direct_policy(&protected_import, &DirectExecution::NativeLocal),
+        Err(DirectError::PolicyDenied(_))
+    ));
+    let mut system_import = protected_import.clone();
+    system_import.plugin.mount = None;
+    system_import.provides[0].path = "/system/direct/consumer".into();
+    system_import.direct_provides[0].path = "/system/direct/consumer".into();
+    validate_direct_policy_with_options(&system_import, &DirectExecution::NativeLocal, true)
+        .expect("system direct plugin may import protected service");
 
     // Default options are fail-closed (Strict without a trust store rejects
     // unsigned fixtures); tests explicitly opt into Permissive above.

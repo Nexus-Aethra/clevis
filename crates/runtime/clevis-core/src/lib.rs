@@ -23,8 +23,9 @@ pub use backend::{
 };
 pub use clevis_kernel_api::VKernelId;
 pub use direct::{
-    validate_direct_policy, DirectError, DirectExecution, DirectLoadOptions, DirectMetrics,
-    DirectPlugin, DirectRegistry, DirectServiceHandle, ResolvedImport,
+    validate_direct_policy, validate_direct_policy_with_options, DirectError, DirectExecution,
+    DirectLoadOptions, DirectMetrics, DirectPlugin, DirectRegistry, DirectServiceHandle,
+    ResolvedImport,
 };
 pub use events::{EventBus, EventBusStats};
 pub use invocation::{

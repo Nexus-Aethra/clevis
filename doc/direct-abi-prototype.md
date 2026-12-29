@@ -67,12 +67,14 @@ Validation rules:
   `clevis-trust::verify_library` by default (`DirectLoadOptions::default()`
   uses `TrustMode::Strict`; unsigned fixtures explicitly opt into
   `Permissive`), descriptor symbol from manifest.
-- Path policy: ordinary direct plugins require a `mount` grant, direct
-  provide/import paths must stay under that mount and cannot touch
-  `/system/**`, `/common/**` or reserved lifecycle paths; system direct plugins
-  require a `/system` or `/common` mount and system services. Direct calls
-  bypass routed HostApi per-call grants, so only trusted-native local plugins
-  are accepted.
+- Path policy: ordinary direct plugins require a `mount` grant and their
+  direct provides must stay under that mount; ordinary direct provides/imports
+  cannot touch `/system/**`, `/common/**` or reserved lifecycle paths. System
+  direct plugins (`is_system=true`) must use `/system` or `/common` for their
+  direct provides (if a mount is present it must be under `/system` or
+  `/common`); their direct imports may reference trusted direct services
+  declared in the manifest. Direct calls bypass routed HostApi per-call grants,
+  so only trusted-native local plugins are accepted.
 - Execution-domain policy: only `DirectExecution::NativeLocal` (same process,
   native backend, v-kernel, trusted-native). `Process`, `Wasm`, `Worker`,
   `PluginBridge`, `RemoteGroup(_)` are rejected with `DirectError::PolicyDenied`.
@@ -130,7 +132,9 @@ Commands and results:
 
 - The prototype is a standalone `DirectRegistry` API and is not yet wired into
   `Runtime::load_plugin`/`PluginSpec` manifest ingestion or host CLI config; a
-  future change must call `validate_direct_policy` from the runtime load path.
+  future change must call `validate_direct_policy_with_options(manifest,
+  execution, is_system)` from the runtime load path (the public
+  `validate_direct_policy` wrapper applies the ordinary/non-system policy).
 - `DirectRegistry` does not execute routed `initial`/`close` hooks; v0 rejects
   manifests that combine direct declarations with lifecycle blocks. Direct
   calls bypass routed HostApi permissions/grants and only accept trusted-native

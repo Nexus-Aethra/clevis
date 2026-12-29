@@ -15,4 +15,4 @@ pub use types::{
     DirectError, DirectExecution, DirectLoadOptions, DirectMetrics, DirectPlugin,
     DirectServiceHandle, ResolvedImport,
 };
-pub use validation::validate_direct_policy;
+pub use validation::{validate_direct_policy, validate_direct_policy_with_options};

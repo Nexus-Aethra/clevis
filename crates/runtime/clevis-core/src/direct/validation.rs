@@ -19,7 +19,7 @@ pub fn validate_direct_policy(
     validate_direct_policy_with_options(manifest, execution, false)
 }
 
-pub(crate) fn validate_direct_policy_with_options(
+pub fn validate_direct_policy_with_options(
     manifest: &Manifest,
     execution: &DirectExecution,
     is_system: bool,
