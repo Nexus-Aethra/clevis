@@ -18,3 +18,14 @@ jobs:
         run: cargo check --workspace --all-targets --locked
       - name: Test workspace (lib and bins)
         run: cargo test --workspace --lib --bins --locked
+      - name: Verify Common-Controls v6 manifest embedded in executables
+        shell: pwsh
+        run: |
+          cargo build -p clevis-host -p clevis-desktop --bins --locked
+          if ($LASTEXITCODE -ne 0) { throw "binary build failed ($LASTEXITCODE)" }
+          foreach ($exe in @("target/debug/clevis-host.exe", "target/debug/clevis-desktop.exe")) {
+            $ascii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+            if (-not $ascii.Contains("Microsoft.Windows.Common-Controls") -or -not $ascii.Contains('version="6.0.0.0"')) {
+              throw "$exe is missing embedded Common-Controls v6 manifest (needed for TaskDialogIndirect)"
+            }
+          }
