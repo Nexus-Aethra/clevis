@@ -7,7 +7,7 @@
 
 ## 当前实现状态
 
-- TUI 位于 `clevis-cli`，依赖 ratatui/crossterm；`clevis-host` 保持 headless。
+- TUI 位于 `clevis-cli`，依赖 ratatui/crossterm；`clevis-host` 只提供 Kernel 控制服务。
 - 数据通过认证控制 socket 的 `/system/host/control` 方法 `snapshot.current` 获取；兼容旧 `/system/cli/snapshot`。自动读取 `<socket>.token`，也可用 `--token`/`--token-file`/`CLEVIS_CONTROL_TOKEN`。
 - 插件节点路径优先取快照中的 effective `mount`；旧清单没有挂载信息时回退到 service path 最长公共前缀。单接口插件直接挂方法；多接口插件先挂接口节点再挂方法。
 - tree/list 共享稳定节点键、选择、搜索和详情模型；Tab 切换模式。

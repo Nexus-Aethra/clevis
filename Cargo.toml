@@ -21,6 +21,8 @@ members = [
   "crates/app/clevis-host",
   "crates/app/clevis-cli",
   "crates/app/clevis-worker",
+  "crates/app/clevis-desktop",
+  "crates/app/clevis-packager",
   "crates/app/clevis-ui-gpui",
   "plugins/example/plugin-a",
   "plugins/example/plugin-b",

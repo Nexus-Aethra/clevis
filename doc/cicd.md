@@ -1,92 +1,39 @@
-# CICD artifact plugin (`/common/cicd`)
+# CICD release packaging
 
-`cicd` is a kernel-internal plugin under `plugins/common/cicd` that selects
-which repository plugins go into each release artifact and builds the selected
-artifacts. Because it is a kernel-internal plugin, it is loaded by the legacy
-`clevis-host serve --config <clevis.conf>` host (the `--headless` v-kernel
-control plane only loads `kernel-public` services and `v-kernel` plugins and
-does not expose `/common/cicd`).
-
-A GitHub Actions job can copy `cicd.example.json` to `cicd.json` at the
-workspace root (or pass an explicit config path), stage a **package repository**
-tree containing every plugin manifest and built library, start the legacy
-`clevis-host serve --config <clevis.conf>` host (not `--headless`), grant the
-plugin permissions, and invoke it.
-
-The package repository root is scanned by `/common/plugins-repo` to resolve
-selected plugin ids, versions, mount points, and archive paths. It must mirror
-the canonical repository layout, for example
-`package-repo/sys/nexusdb/{plugin.clevis,libclevis_system_nexusdb.so}` and
-`package-repo/common/storage-data/{plugin.clevis,libclevis_common_storage_data.so}`.
-In a GitHub Actions build, copy each `plugin.clevis` and its compiled shared
-library into `package-repo/<category>/<plugin>/` after building the workspace.
-
-The `clevis.conf` `plugin_dir` is the runtime plugin directory loaded by the
-legacy host. Keep only host-loadable control plugins there (`sys/nexusdb`,
-`sys/cli-control`, `common/storage`, `common/plugins-repo`, `common/cicd` for a
-minimal build) and point `CLEVIS_HOST_PLUGIN_DIR` at the full package repository so
-`/common/plugins-repo` can see every selectable plugin (including
-`common/storage-data`, which legacy host discovery does not load from
-`plugin_dir`).
+`plugins/common/cicd` owns the installer/bundle planning and archive builders.
+Release CI no longer starts a host or grants `/common/cicd`: the standalone
+`clevis-packager` binary (`crates/app/clevis-packager`) links the cicd library,
+scans a staged package repository (`--repo`), resolves the selected profile and
+writes the artifacts directly.
 
 ```bash
-# clevis.conf: plugin_dir /path/to/runtime-plugins, data_dir /path/to/data,
-#              control_socket /abs/path/to/control.sock, trust_policy permissive
-SOCK=/abs/path/to/control.sock
-export CLEVIS_HOST_PLUGIN_DIR=/abs/path/to/package-repo
-clevis-host serve --config clevis.conf &
-# wait for "$SOCK" and "$SOCK.token" to appear, then:
-clevis grant cli          /common/cicd         --socket "$SOCK"
-clevis grant cli          /common/plugins-repo --socket "$SOCK"
-clevis grant cicd         /common/plugins-repo --socket "$SOCK"
-clevis grant plugins-repo /common/storage      --socket "$SOCK"
-
-clevis call /common/cicd profiles --socket "$SOCK" --payload '{"workspace":"."}'
-clevis call /common/cicd plan     --socket "$SOCK" --payload '{"workspace":".","profile":"core","kinds":["installer"]}'
-clevis call /common/cicd build    --socket "$SOCK" --payload '{"workspace":".","profile":"core","artifacts":["clevis-linux","clevis-linux-rpm"]}'
+python3 scripts/stage-release-repo.py --workspace . --target-dir target/release \
+  --stage-dir .ci-release --version 0.1.0 --config-template cicd.example.json
+target/release/clevis-packager --workspace . --config .ci-release/cicd.json \
+  --profile core --artifacts clevis-linux,clevis-linux-rpm \
+  --out-dir .ci-release/dist --repo .ci-release/package-repo --overwrite
 ```
 
 `cicd.example.json` selects the core plugin ids from the canonical repository
 (`nexusdb`, `plugin-bridge`, `cli-control`, `storage`, `storage-data`,
 `plugins-repo`, `clevis-gateway`, `registry`, `cicd`, `ui-bridge`,
-`ui-renderer`), so all of them must be present in the staged package repository.
-Its `core` profile defines a plugin bundle plus native Linux and Windows
-installers, and the same profile can be narrowed per CI job with `artifacts`
-names or `kinds`.
-
-Grants are not persisted by manifest `import` declarations. Grants for plugin
-callers such as `cicd` and `plugins-repo` are written to the host control
-snapshot under `data_dir` and survive restarts that reuse the same `data_dir`.
-Reserved caller grants such as `cli` are not persisted, so when starting a
-fresh CI host or a new `data_dir`, apply the `cli` grants before calling the
-plugin.
-
-The plugin imports `/common/plugins-repo` (`list` and `export_bundle`). It does
-not write plugin files itself for bundles; `plugins-repo` remains the single
-owner of the portable plugin/bundle archive format and transaction rules.
+`ui-renderer`). `stage-release-repo.py` copies each `plugin.clevis` and built
+library into `package-repo/<category>/<plugin>/`, rewrites `artifact` filenames
+for Windows `.dll` builds, and normalizes `-`/`_` in the version to `.`.
 
 ## GitHub Actions release workflow
 
-`.github/workflows/release.yml` runs on `v*` tag pushes (and manually via
-`workflow_dispatch` with an optional `version` input):
+`.github/workflows/release.yml` runs on `v*` tag pushes and
+`workflow_dispatch`:
 
-- `linux` job builds the release workspace, stages the minimal runtime plugin
-  directory plus the full `package-repo`, starts legacy `clevis-host serve`
-  (with `CLEVIS_HOST_PLUGIN_DIR` pointing at `package-repo`), grants the CI
-  callers, and invokes `cicd build` for `clevis-core`, `clevis-linux` and
-  `clevis-linux-rpm`.
+- `linux` job builds the release workspace (including `clevis-desktop` and
+  `clevis-packager`), stages the package repository, and runs `clevis-packager`
+  for `clevis-linux` (DEB) and `clevis-linux-rpm` (RPM).
 - `windows` job builds on `windows-latest`, installs NSIS, stages the same
-  package repository with `.dll` artifacts (rewriting manifest `artifact`
-  filenames to the built library name), starts the legacy host, and invokes
-  `cicd build` for `clevis-windows`.
-- On tag pushes a final job downloads both jobs' artifacts, writes
-  `SHA256SUMS`, creates/updates the GitHub Release and uploads all assets.
-
-`scripts/stage-release-repo.py` is the cross-platform staging helper used by
-both jobs. It also normalizes `-` and `_` in the release tag version to `.`
-(for example `v0.9.9-test` -> `0.9.9.test`) so every artifact uses an RPM-safe
-version and consistent asset filename. `workflow_dispatch` runs build and
-uploads GitHub Actions workflow artifacts without creating a GitHub Release.
+  repository with `.dll` artifacts, and runs `clevis-packager` for
+  `clevis-windows` (NSIS setup executable).
+- On tag pushes a final job writes `SHA256SUMS`, creates or updates the GitHub
+  Release and uploads all artifacts.
 
 ## Artifact kinds and installer formats
 
@@ -94,9 +41,9 @@ uploads GitHub Actions workflow artifacts without creating a GitHub Release.
 |---|---|---|
 | `plugin_bundle` | `<name>-<version>.zip` | Calls `plugins-repo.export_bundle` with the resolved plugin ids (ZIP layout `clevis-package.json`, `bundle.clevis`, `plugins/<plugin_id>/...`). Bundles of ordinary external plugins are directly importable with `plugins-repo.import_archive`; bundles containing `/system` or `/common` plugins are release-packaging payloads for the installer/system-managed directories because external import rejects system mounts. |
 | `installer` (`zip` / `tar.gz`) | `<name>-<version>-<platform>.zip` or `.tar.gz` | Portable framework installer staging directory: framework binaries, selected plugin repository trees, `VERSION`, `clevis-installer.json`, and `install.sh` (Linux) or `install.ps1` (Windows). |
-| `installer` (`deb`) | `<name>_<version>_<arch>.deb` | Native Debian package (`amd64` or `arm64`) built on a Unix host with `dpkg-deb`. Installs to `/opt/clevis`, creates `/usr/bin/clevis` and `/usr/bin/clevis-host` symlinks, and writes `/opt/clevis/.config` with `plugin_repo=/opt/clevis/plugins`. Non-interactive: no plugin repository prompt. |
-| `installer` (`rpm`) | `<name>-<version>-1.<arch>.rpm` | Native RPM package (`x86_64` or `aarch64`) built in-process with the `rpm` crate (no `rpmbuild` required). Uses the same `/opt/clevis` layout, symlinks, and `.config` as the DEB package. |
-| `installer` (`exe`) | `<name>-<version>-windows-setup.exe` | Native Windows NSIS setup executable built on a Windows host with `makensis` (or `CLEVIS_MAKENSIS`). Shows an install-directory page (default `%LOCALAPPDATA%\Clevis`), installs the payload, writes `.config` with `plugin_repo=$INSTDIR\plugins`, persists `CLEVISHOME` / `CLEVIS_PLUGIN_DIR` as user environment variables, and includes an uninstaller. Prompts before updating an existing `VERSION`. |
+| `installer` (`deb`) | `<name>_<version>_<arch>.deb` | Native Debian package (`amd64` or `arm64`) built on a Unix host with `dpkg-deb`. Installs to `/opt/clevis`, creates `/usr/bin/clevis`, `/usr/bin/clevis-host`, `/usr/bin/clevis-desktop` symlinks, installs `.desktop` entries and icons, and writes `/opt/clevis/.config` with `plugin_repo=/opt/clevis/plugins`. |
+| `installer` (`rpm`) | `<name>-<version>-1.<arch>.rpm` | Native RPM package (`x86_64` or `aarch64`) built in-process with the `rpm` crate (no `rpmbuild` required). Uses the same `/opt/clevis` layout, symlinks, `.desktop` entries, icons and `.config` as the DEB package. |
+| `installer` (`exe`) | `<name>-<version>-windows-setup.exe` | Native Windows NSIS setup executable built on a Windows host with `makensis` (or `CLEVIS_MAKENSIS`). Shows an install-directory page (default `%LOCALAPPDATA%\Clevis`), installs the payload, creates Desktop `Clevis.lnk` and Start Menu `Clevis` / `Clevis Compact` shortcuts using the shipped R icon, writes `.config` with `plugin_repo=$INSTDIR\plugins`, and includes an uninstaller. Prompts before updating an existing `VERSION`. |
 
 Bundles and installers are versioned independently from the framework version
 argument (`version` on each artifact). A plugin bundle only contains the plugins
@@ -110,7 +57,7 @@ start with a digit and must not contain `_`; RPM versions must not contain `-`
 or `_`). `install_scripts` is only supported for portable `zip` / `tar.gz`
 installers.
 
-Native builds require the host target binaries (`clevis`, `clevis-host`) to
+Native builds require the target binaries (`clevis`, `clevis-host`, `clevis-desktop`) to
 match the package platform. In a GitHub Actions matrix, run Linux jobs on
 Linux runners to produce `.deb` / `.rpm`, and Windows jobs on Windows runners
 to produce the `.exe`. `CLEVIS_MAKENSIS` can point at an explicit `makensis`
@@ -126,6 +73,9 @@ Portable archive (`zip` / `tar.gz`):
   clevis-installer.json
   bin/clevis(.exe)
   bin/clevis-host(.exe)
+  bin/clevis-desktop(.exe)
+  share/icons/clevis.ico
+  share/icons/clevis.png
   plugins/<plugin rel_path>/...
   install.sh | install.ps1
 ```
@@ -139,9 +89,16 @@ Native packages (`deb` / `rpm`):
   .config                 # plugin_repo=/opt/clevis/plugins, framework_version=...
   bin/clevis
   bin/clevis-host
+  bin/clevis-desktop
+  share/icons/clevis.ico
+  share/icons/clevis.png
   plugins/<plugin rel_path>/...
 /usr/bin/clevis -> /opt/clevis/bin/clevis
 /usr/bin/clevis-host -> /opt/clevis/bin/clevis-host
+/usr/bin/clevis-desktop -> /opt/clevis/bin/clevis-desktop
+/usr/share/applications/clevis.desktop
+/usr/share/applications/clevis-compact.desktop
+/usr/share/icons/hicolor/256x256/apps/clevis.png
 ```
 
 Native Windows setup (`exe`) installs the same payload layout under the

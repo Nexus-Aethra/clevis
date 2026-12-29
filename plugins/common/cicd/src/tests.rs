@@ -446,7 +446,8 @@ fn windows_installer_script_contains_payload_and_config() {
     assert!(script.contains("plugin_repo=$INSTDIR\\plugins"));
     assert!(script.contains("framework_version=1.2.3"));
     assert!(script.contains("CLEVISHOME"));
-    assert!(script.contains("CLEVIS_PLUGIN_DIR"));
+    assert!(script.contains("clevis-desktop.exe"));
+    assert!(script.contains("CreateShortCut"));
     assert!(script.contains("WriteUninstaller"));
     assert!(script.contains("Name \"Clevis 1.2.3\""));
 }

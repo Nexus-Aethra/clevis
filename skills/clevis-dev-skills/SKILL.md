@@ -144,7 +144,7 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 | 导出 IDL IR | `$CLEVIS idl export <plugin-dir> [--out FILE]` |
 | 生成多语言 SDK | `$CLEVIS sdk generate <dir> --lang rust\|c\|cpp\|typescript\|python\|go --mode client\|server\|both\|types\|docs --out DIR [--package P] [--transport T]`；`sdk check` 同参数；`sdk pack` 只落盘并标 `packed:true` |
 | 构建/安装插件 | `$CLEVIS build <src> --backend cargo --out DIR` → `<out>/<id>/<version>-<sha12>/`；`$CLEVIS install <artifactDir> --socket S`（或 `update` / `plugin install`） |
-| 启动宿主 | 普通：`$HOST serve --config clevis.conf`（**必须**有 `sys/nexusdb`）；vkernel：`$HOST serve --headless --config-root CFG --plugin-dir DIR` |
+| 启动宿主 | 普通：`$HOST serve --config clevis.conf`（**必须**有 `sys/nexusdb`）；vkernel：`$HOST serve --config-root CFG --plugin-dir DIR [--default-plugins A,B]` |
 | 授权 | `$CLEVIS grant <id> <path> --socket S`；`revoke`；`scope list\|get\|set\|remove` |
 | 声明式部署 | `$CLEVIS apply -f res.yaml [--dry-run] [--prune] [--namespace NS] --socket S` |
 | 调接口 | `$CLEVIS call <service> <method> [--payload TEXT\|--hex HEX] [--as CALLER] --socket S` |
@@ -182,6 +182,6 @@ $CLEVIS call /common/clevis-gateway invoke --payload '{"service":"/demo/a","meth
 - apply 用 `apiVersion: clevis/v1`，kind 仅 `Plugin`/`Grant`/`Delete`；`Plugin.spec.manifest` 是**路径**不是内联 DSL；`Grant` 以 `metadata.name` 为被授权插件并**整组替换**其直接 grant；`Delete.spec.targetKind` 为 `Plugin|Grant`；`--dry-run`/`--prune` 是 CLI 参数。
 - 报错速查：`AUTH_FAILED` → token/socket 不匹配；`PERMISSION_DENIED` → 缺 grant/scope 或 `/system` 边界；`POLICY_DENIED` → 插件 `import` 未声明目标路径；`NOT_FOUND` → 无路由/mount 改了/未启用；`mount conflict` / `provider conflict` → 路径冲突；`service ... is outside mount` → provide 不在 mount 下。完整表见 [references/cli-workflows.md](references/cli-workflows.md)。
 - worker（plugin-bridge）进程内插件可用普通 RPC/state/event/async/stream/caller，但 `shm_*`、gateway、kernel data/service 返回 `NOT_SUPPORTED`，`grant/revoke` 与 `bridge_call` 被拒；不要把这些插件放进 worker。没有独立 `clevis-worker` 二进制，也没有 `CLEVIS_WORKER`/`bridge_worker` 配置；worker 由 `plugin-bridge` 内嵌运行时以 `clevis-host plugin-process` 启动。
-- `/common/cicd` 是 `kernel-internal` 插件，只由 legacy `clevis-host serve --config` 加载，不出现在 `serve --headless` v-kernel 控制面；构建 installers 需按平台运行（Linux 出 deb/rpm，Windows 出 exe，需要 `dpkg-deb`/`makensis`）。
+- `/common/cicd` 是 `kernel-internal` 插件，只由 由独立的 `clevis-packager` 打包器使用，不再通过宿主控制面加载；构建 installers 需按平台运行（Linux 出 deb/rpm，Windows 出 exe，需要 `dpkg-deb`/`makensis`）。
 - 文档可能滞后（`PluginApi` 没有 `status` 函数；旧资料称 `initial` 不会自动执行已过时，现标准 `initial` 会自动调用）。**以源码与实测为准**，参考文件已按当前源码校正。
 - 代码生成器已知缺陷：`clevis sdk generate --lang typescript --mode both` 当前会把 Rust 调试结构拼进 `PROVIDES` 导致生成的 TS 文件不可编译（`sdk check` 只比对内容 hash，不做编译检查）；使用 TypeScript SDK 前必须实编译/审阅产物，或优先用 C/C++/Python/Rust。

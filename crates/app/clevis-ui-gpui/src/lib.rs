@@ -29,10 +29,7 @@ pub use screenshot_stub::{capture_window, window_geometry, Capture};
 
 use app::ClevisUi;
 use control::ControlClient;
-use gpui::{
-    px, size, AnyWindowHandle, App, AppContext as _, Bounds, TaskExt as _, WindowBounds,
-    WindowOptions,
-};
+use gpui::{px, size, AnyWindowHandle, App, AppContext as _, Bounds, WindowBounds, WindowOptions};
 use interaction::{
     ActivationCommand, ClickCommand, InteractionState, SharedInteraction, TextInputCommand,
 };
@@ -303,21 +300,19 @@ impl Drop for UiHandle {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UiWindowModel {
-    Single,
-    VKernelWindows,
+fn compact_window_requested() -> bool {
+    std::env::var("CLEVIS_UI_WINDOW_MODE")
+        .map(|value| value.trim().eq_ignore_ascii_case("compact"))
+        .unwrap_or(false)
 }
 
-fn ui_window_model_from_env() -> UiWindowModel {
-    match std::env::var("CLEVIS_UI_WINDOW_MODEL")
-        .map(|value| value.trim().to_ascii_lowercase())
-        .ok()
-        .as_deref()
-    {
-        Some("vkernel" | "vkernel-windows" | "per-vkernel") => UiWindowModel::VKernelWindows,
-        _ => UiWindowModel::Single,
-    }
+fn default_window_bounds(cx: &mut App) -> Bounds<gpui::Pixels> {
+    let window_size = if compact_window_requested() {
+        size(px(900.), px(640.))
+    } else {
+        size(px(1640.), px(920.))
+    };
+    Bounds::centered(None, window_size, cx)
 }
 
 fn new_shared_interaction() -> SharedInteraction {
@@ -387,7 +382,6 @@ fn run_ui(
     stop: Arc<AtomicBool>,
     registry: WindowRegistry,
 ) -> Result<(), String> {
-    let model = ui_window_model_from_env();
     let stop_after_run = stop.clone();
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -396,95 +390,19 @@ fn run_ui(
             if reduce_motion_requested() {
                 cx.set_reduce_motion(true);
             }
-            match model {
-                UiWindowModel::Single => {
-                    open_single_window(
-                        cx,
-                        socket,
-                        token,
-                        appearance,
-                        appearance_state,
-                        stop,
-                        registry,
-                    );
-                }
-                UiWindowModel::VKernelWindows => {
-                    spawn_window_sync(
-                        cx,
-                        socket,
-                        token,
-                        appearance,
-                        appearance_state,
-                        stop,
-                        registry,
-                    );
-                }
-            }
+            spawn_window_sync(
+                cx,
+                socket,
+                token,
+                appearance,
+                appearance_state,
+                stop,
+                registry,
+            );
             cx.activate(true);
         });
     stop_after_run.store(true, Ordering::Relaxed);
     Ok(())
-}
-
-fn open_single_window(
-    cx: &mut App,
-    socket: PathBuf,
-    token: Option<String>,
-    appearance: AppearanceSettings,
-    appearance_state: Arc<Mutex<AppearanceRuntime>>,
-    stop: Arc<AtomicBool>,
-    registry: WindowRegistry,
-) {
-    let client = ControlClient::new(socket, token);
-    let interaction = new_shared_interaction();
-    let bounds = Bounds::centered(None, size(px(1640.), px(920.)), cx);
-    let registry_for_window = registry;
-    let interaction_for_window = interaction.clone();
-    let title = "Clevis Control".to_string();
-    let title_for_window = title.clone();
-    cx.open_window(
-        WindowOptions {
-            focus: true,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_decorations: Some(gpui::WindowDecorations::Client),
-            ..Default::default()
-        },
-        move |window, cx| {
-            let window_id = window.window_handle().window_id().as_u64();
-            window.set_window_title(&title_for_window);
-            if let Ok(mut slots) = registry_for_window.lock() {
-                slots.insert(
-                    String::new(),
-                    WindowSlot {
-                        scope: None,
-                        title: title_for_window.clone(),
-                        window_id,
-                        interaction: interaction_for_window.clone(),
-                    },
-                );
-            }
-            let shared_appearance = appearance_state.clone();
-            let stop = stop.clone();
-            let entity = cx.new(|cx| {
-                ClevisUi::new(
-                    cx,
-                    client,
-                    appearance,
-                    shared_appearance,
-                    stop,
-                    interaction_for_window,
-                    None,
-                    title_for_window,
-                    false,
-                )
-            });
-            let _ = entity.update(cx, |this, cx| {
-                this.observe_appearance(window, cx);
-            });
-            entity
-        },
-    )
-    .detach_and_log_err(cx);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -648,8 +566,7 @@ fn spawn_window_sync(
                     let window_stop = Arc::new(AtomicBool::new(false));
                     let focus = first_open;
                     first_open = false;
-                    let bounds =
-                        cx.update(|cx| Bounds::centered(None, size(px(1640.), px(920.)), cx));
+                    let bounds = cx.update(default_window_bounds);
                     let options = WindowOptions {
                         focus,
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -730,8 +647,8 @@ fn spawn_window_sync(
 #[cfg(test)]
 mod tests {
     use super::{
-        new_shared_interaction, parse_reduce_motion, ui_window_model_from_env, AppearanceRuntime,
-        UiHandle, UiWindowInfo, UiWindowModel, WindowRegistry, WindowSlot,
+        compact_window_requested, new_shared_interaction, parse_reduce_motion, AppearanceRuntime,
+        UiHandle, UiWindowInfo, WindowRegistry, WindowSlot,
     };
     use crate::interaction;
     use std::collections::BTreeMap;
@@ -880,17 +797,15 @@ mod tests {
     }
 
     #[test]
-    fn window_model_defaults_to_single_and_honors_vkernel_env() {
-        assert_eq!(UiWindowModel::Single, UiWindowModel::Single);
-        // Environment-independent default check: unknown/unset names stay single.
-        let previous = std::env::var_os("CLEVIS_UI_WINDOW_MODEL");
-        std::env::remove_var("CLEVIS_UI_WINDOW_MODEL");
-        assert_eq!(ui_window_model_from_env(), UiWindowModel::Single);
-        std::env::set_var("CLEVIS_UI_WINDOW_MODEL", "vkernel");
-        assert_eq!(ui_window_model_from_env(), UiWindowModel::VKernelWindows);
+    fn compact_window_defaults_to_standard_and_honors_compact_env() {
+        let previous = std::env::var_os("CLEVIS_UI_WINDOW_MODE");
+        std::env::remove_var("CLEVIS_UI_WINDOW_MODE");
+        assert!(!compact_window_requested());
+        std::env::set_var("CLEVIS_UI_WINDOW_MODE", "compact");
+        assert!(compact_window_requested());
         match previous {
-            Some(value) => std::env::set_var("CLEVIS_UI_WINDOW_MODEL", value),
-            None => std::env::remove_var("CLEVIS_UI_WINDOW_MODEL"),
+            Some(value) => std::env::set_var("CLEVIS_UI_WINDOW_MODE", value),
+            None => std::env::remove_var("CLEVIS_UI_WINDOW_MODE"),
         }
     }
 }

@@ -56,45 +56,17 @@ jobs:
             --workspace . --target-dir target/release \
             --stage-dir .ci-release --version "$RELEASE_VERSION" \
             --config-template cicd.example.json
-      - name: Build artifacts with /common/cicd
+      - name: Build release artifacts
         run: |
           set -euo pipefail
           STAGE="$PWD/.ci-release"
-          SOCK="$STAGE/control.sock"
-          CLI="$PWD/target/release/clevis"
-          HOST="$PWD/target/release/clevis-host"
-          export CLEVIS_HOST_PLUGIN_DIR="$STAGE/package-repo"
-          "$HOST" serve --config "$STAGE/clevis.conf" > "$STAGE/host.log" 2>&1 &
-          HOST_PID=$!
-          cleanup() {
-            kill "$HOST_PID" 2>/dev/null || true
-            wait "$HOST_PID" 2>/dev/null || true
-          }
-          trap cleanup EXIT
-          for _ in $(seq 1 150); do
-            if [ -S "$SOCK" ] && [ -f "$SOCK.token" ]; then
-              break
-            fi
-            if ! kill -0 "$HOST_PID" 2>/dev/null; then
-              cat "$STAGE/host.log"
-              exit 1
-            fi
-            sleep 0.2
-          done
-          if [ ! -S "$SOCK" ] || [ ! -f "$SOCK.token" ]; then
-            cat "$STAGE/host.log"
-            exit 1
-          fi
-          "$CLI" grant cli /common/cicd --socket "$SOCK"
-          "$CLI" grant cli /common/plugins-repo --socket "$SOCK"
-          "$CLI" grant cicd /common/plugins-repo --socket "$SOCK"
-          "$CLI" grant plugins-repo /common/storage --socket "$SOCK"
-          "$CLI" call /common/cicd status --socket "$SOCK"
-          "$CLI" call /common/cicd build --socket "$SOCK" \
-            --payload '{"workspace":".","config":".ci-release/cicd.json","profile":"core","artifacts":["clevis-core","clevis-linux","clevis-linux-rpm"],"out_dir":".ci-release/dist","overwrite":true}' \
+          PACKAGER="$PWD/target/release/clevis-packager"
+          "$PACKAGER" --workspace . --config "$STAGE/cicd.json" --profile core \
+            --artifacts clevis-linux,clevis-linux-rpm \
+            --out-dir "$STAGE/dist" --repo "$STAGE/package-repo" --overwrite \
             > "$STAGE/build.json"
           cat "$STAGE/build.json"
-          for pattern in '*.deb' '*.rpm' '*.zip'; do
+          for pattern in '*.deb' '*.rpm'; do
             if ! find "$STAGE/dist" -maxdepth 1 -type f -name "$pattern" -print -quit | grep -q .; then
               echo "missing expected release artifact: $pattern" >&2
               exit 1
@@ -152,51 +124,19 @@ jobs:
         run: |
           python scripts/stage-release-repo.py --workspace . --target-dir target/release --stage-dir .ci-release --version $env:RELEASE_VERSION --config-template cicd.example.json
           if ($LASTEXITCODE -ne 0) { throw "staging failed ($LASTEXITCODE)" }
-      - name: Build Windows installer with /common/cicd
+      - name: Build Windows installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $ws = (Get-Location).Path
           $stage = Join-Path $ws '.ci-release'
-          $sock = Join-Path $stage 'control.sock'
-          $cli = Join-Path $ws 'target\release\clevis.exe'
-          $hostExe = Join-Path $ws 'target\release\clevis-host.exe'
-          $env:CLEVIS_HOST_PLUGIN_DIR = Join-Path $stage 'package-repo'
-          $hostLog = Join-Path $stage 'host.log'
-          $hostErr = Join-Path $stage 'host.err.log'
-          $proc = Start-Process -FilePath $hostExe -ArgumentList @('serve', '--config', (Join-Path $stage 'clevis.conf')) -WorkingDirectory $ws -RedirectStandardOutput $hostLog -RedirectStandardError $hostErr -PassThru -WindowStyle Hidden
-          try {
-            $ready = $false
-            for ($i = 0; $i -lt 150; $i++) {
-              if ((Test-Path "$sock.token") -and (Test-Path "$sock.port")) { $ready = $true; break }
-              if ($proc.HasExited) { break }
-              Start-Sleep -Milliseconds 200
-            }
-            if (-not $ready) {
-              Get-Content $hostLog -ErrorAction SilentlyContinue
-              Get-Content $hostErr -ErrorAction SilentlyContinue
-              throw 'clevis-host did not become ready'
-            }
-            $commands = @(
-              @('grant', 'cli', '/common/cicd', '--socket', $sock),
-              @('grant', 'cli', '/common/plugins-repo', '--socket', $sock),
-              @('grant', 'cicd', '/common/plugins-repo', '--socket', $sock),
-              @('grant', 'plugins-repo', '/common/storage', '--socket', $sock),
-              @('call', '/common/cicd', 'status', '--socket', $sock),
-              @('call', '/common/cicd', 'build', '--socket', $sock, '--payload', '{"workspace":".","config":".ci-release/cicd.json","profile":"core","artifacts":["clevis-windows"],"out_dir":".ci-release/dist","overwrite":true}')
-            )
-            foreach ($command in $commands) {
-              & $cli @command
-              if ($LASTEXITCODE -ne 0) { throw "clevis $($command -join ' ') failed ($LASTEXITCODE)" }
-            }
-            $exe = Get-ChildItem -Path (Join-Path $stage 'dist') -Filter '*.exe' -File -ErrorAction SilentlyContinue
-            if (-not $exe) { throw 'Windows installer was not produced' }
-          } finally {
-            if (-not $proc.HasExited) {
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-              $proc.WaitForExit(5000) | Out-Null
-            }
-          }
+          $packager = Join-Path $ws 'target\release\clevis-packager.exe'
+          & $packager --workspace $ws --config (Join-Path $stage 'cicd.json') --profile core `
+            --artifacts clevis-windows --out-dir (Join-Path $stage 'dist') `
+            --repo (Join-Path $stage 'package-repo') --overwrite
+          if ($LASTEXITCODE -ne 0) { throw "clevis-packager failed ($LASTEXITCODE)" }
+          $exe = Get-ChildItem -Path (Join-Path $stage 'dist') -Filter '*.exe' -File -ErrorAction SilentlyContinue
+          if (-not $exe) { throw 'Windows installer was not produced' }
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:

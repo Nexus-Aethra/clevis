@@ -93,7 +93,7 @@ Runtime 同时维护 `routes`（key=effective path）与 `logical_routes`（key=
 
 **系统插件**：`trust_class=system` 的来源包括受管目录 `sys/**`、`common/**`，以及通过 `clevis plugin admit <id> --mount /system/<path>` 签名验证后提升的插件。`/system` 无法由普通 grant/apply 改动。
 
-普通 `serve` 宿主启动时强制加载 `<plugin_dir>/sys/nexusdb`（缺了直接 fatal）；常规还建议暂存 `<plugin_dir>/sys/cli-control`（提供 `/system/cli/{grant,revoke,reload,status,snapshot}`）。`serve --headless`（vkernel）不要求 `sys/nexusdb`，只按需放 `sys/plugin-bridge`。
+普通 `serve` 宿主启动时强制加载 `<plugin_dir>/sys/nexusdb`（缺了直接 fatal）；常规还建议暂存 `<plugin_dir>/sys/cli-control`（提供 `/system/cli/{grant,revoke,reload,status,snapshot}`）。`clevis-host serve`（vkernel）不要求 `sys/nexusdb`，只按需放 `sys/plugin-bridge`。
 
 ## 6. 权限模型：调用一个服务的完整条件
 

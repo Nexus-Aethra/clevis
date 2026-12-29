@@ -45,7 +45,7 @@ Verified on a real Windows host (`x86_64-pc-windows-msvc`, Rust `1.100.1`):
 - **UI**: `capture_window` / `window_geometry` are stubs on non-Linux platforms; GPUI window creation/IME/DPI and screenshot capture have not been validated on a real Windows desktop.
 - **Packaging**: Windows NSIS packaging requires `makensis` and MinGW gcc (`CLEVIS_MAKENSIS` / `CLEVIS_MINGW_GCC` overrides); the installer has not been built or executed on the verification host.
 - **Scripts**: `scripts/*.sh` verification/e2e drivers remain bash-only; there are no PowerShell equivalents yet.
-- **v-kernel headless**: `clevis-host serve --headless` remains Unix-only.
+- **Kernel host**: `clevis-host serve` now uses the cross-platform control IPC (Unix domain socket on Linux, loopback TCP + token on Windows) and boots the default v-kernel instance.
 - **Worker DLL lifecycle**: upgrading a plugin whose DLL is loaded by a worker relies on writing a new immutable package path (loaded DLLs cannot be overwritten on Windows); hot-reload-in-place semantics remain to be checked end to end on Windows.
 
 ## Earlier Phase 0 notes (superseded where noted)

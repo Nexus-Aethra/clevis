@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the legacy-host runtime plugin directory and full package repository for cicd release builds."""
+"""Stage the full package repository and generated cicd config for release builds."""
 
 from __future__ import annotations
 
@@ -23,18 +23,6 @@ PLUGIN_LAYOUT = (
     ("ui/ui-bridge", "clevis_ui_bridge"),
     ("ui/render/r-gpui", "clevis_ui_renderer"),
 )
-
-# Legacy serve only needs control-plane/loadable plugins; plugins-repo sees the
-# full package-repo tree through CLEVIS_PLUGIN_DIR so every release plugin can be
-# selected by cicd without loading storage-data/ui plugins into the host itself.
-RUNTIME_PLUGIN_PATHS = (
-    "sys/nexusdb",
-    "sys/cli-control",
-    "common/storage",
-    "common/plugins-repo",
-    "common/cicd",
-)
-
 
 def platform_name() -> str:
     if sys.platform.startswith("win"):
@@ -129,12 +117,9 @@ def main() -> int:
     stage_dir.mkdir(parents=True)
 
     platform = platform_name()
-    runtime_root = stage_dir / "runtime-plugins"
     package_root = stage_dir / "package-repo"
     for rel, stem in PLUGIN_LAYOUT:
         stage_plugin(workspace, target_dir, package_root, rel, stem, platform)
-        if rel in RUNTIME_PLUGIN_PATHS:
-            stage_plugin(workspace, target_dir, runtime_root, rel, stem, platform)
 
     version = normalize_version(args.version)
     template_path = workspace / args.config_template
@@ -144,19 +129,6 @@ def main() -> int:
             artifact["version"] = version
     (stage_dir / "cicd.json").write_text(json.dumps(template, indent=2) + "\n", encoding="utf-8")
 
-    data_dir = stage_dir / "data"
-    data_dir.mkdir()
-    socket_path = stage_dir / "control.sock"
-    config = "\n".join(
-        [
-            f"plugin_dir {runtime_root.as_posix()}",
-            f"data_dir {data_dir.as_posix()}",
-            f"control_socket {socket_path.as_posix()}",
-            "trust_policy permissive",
-            "",
-        ]
-    )
-    (stage_dir / "clevis.conf").write_text(config, encoding="utf-8")
     print(f"staged {len(PLUGIN_LAYOUT)} plugins for {platform} in {stage_dir}")
     return 0
 

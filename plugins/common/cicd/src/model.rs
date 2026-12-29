@@ -124,6 +124,13 @@ impl Platform {
         }
     }
 
+    pub fn desktop_binary_name(self) -> &'static str {
+        match self {
+            Self::Linux => "clevis-desktop",
+            Self::Windows => "clevis-desktop.exe",
+        }
+    }
+
     pub fn install_script_name(self) -> &'static str {
         match self {
             Self::Linux => "install.sh",
@@ -272,6 +279,7 @@ pub fn installer_filename(
 pub struct BinariesSpec {
     pub clevis: Option<String>,
     pub clevis_host: Option<String>,
+    pub clevis_desktop: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -330,6 +338,8 @@ pub struct InstallerPlan {
     pub bin_dir: String,
     pub clevis_binary: String,
     pub clevis_host_binary: String,
+    #[serde(default)]
+    pub clevis_desktop_binary: Option<String>,
     pub install_scripts: bool,
 }
 

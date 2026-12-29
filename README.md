@@ -102,9 +102,11 @@ crates/
     clevis-plugin-sdk/               export macro, HostContext, descriptor/stream/event/shm helpers
     clevis-build/                    BuildBackend trait + Cargo/npm/Git/Local backends
   app/                               application layer
-    clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · control/ · system/ · commands/
+    clevis-host/                     Kernel control host (`serve`) + generic `plugin-process` entry
+    clevis-desktop/                  cross-platform desktop launcher (opens Kernel and default v-kernel GPUI window; `--compact` small window)
+    clevis-packager/                 standalone release packager for DEB/RPM/NSIS installers
     clevis-cli/                      CLI commands and actionable TUI
-    clevis-ui-gpui/                  GPUI renderer library embedded by the optional ui-renderer plugin
+    clevis-ui-gpui/                  GPUI renderer library embedded by the ui-renderer v-kernel plugin
 plugins/
   example/
     plugin-a/                        /demo/a (v1 / v2 feature core demo plugin)
@@ -134,20 +136,16 @@ Dependency direction is strictly downward: `foundation → runtime → app`. Plu
 ### 03.2 Core Data Flow
 
 ~~~text
-Operator (CLI / TUI / YAML)
-        │  Unix control socket
+Operator (clevis-desktop / CLI / TUI)
+        │  control IPC (Unix socket on Linux; loopback TCP + token on Windows)
         ▼
-clevis-host ── PluginStateStore ── ControlPlaneClient ── HostSystem
+clevis-host serve ── Kernel (profile · metadata · catalog · stores · kernel-public services)
         │
-        ▼
-clevis-core
-  ├─ RegistrySnapshot (ArcSwap)          lock-free hot path reads
-  ├─ Lease.active_calls                  protects in-flight calls
-  ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor validation + HostApi v11
-        │
-        ▼
-Plugin .so ── /demo/a · /demo/b · /common/storage · /common/plugins-repo · /common/cicd · /common/clevis-gateway · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/plugin-bridge · /system/nexusdb
+        ├─ default v-kernel ── ui-bridge · ui-renderer · ui-demo · plugin-bridge
+        └─ isolated v-kernel runtimes (independent plugins, grants, bridge socket and workers)
+             │
+             ▼
+Plugin .so / .dll ── /ui/bridge · /ui/render/r-gpui · /ui/ui-demo · /system/plugin-bridge · /system/nexusdb · /system/storage-data
 ~~~
 
 ---

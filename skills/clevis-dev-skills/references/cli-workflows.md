@@ -63,7 +63,7 @@ ln -sf $BIN/libclevis_plugin_b.so $P/example/plugin-b/
 - **默认 socket**：
   - 普通控制命令（`plugin/call/grant/revoke/scope/apply/config/snapshot/audit/migrate/trust verify/registry/launch/autostart/install/update/backend`）未传 `--socket` 时用 **CWD 的 `.clevis-control.sock`** → 始终显式传 `--socket`。
   - `vkernel`：`--socket` > `CLEVIS_CONTROL_SOCKET` > profile `control_socket`（默认 `<data_dir>/run/clevis-host.sock`）> 兜底 `.clevis-control.sock`。
-  - `serve --config`：host conf 的 `control_socket`，否则 `<confdir>/.clevis-control.sock`；`serve --headless`：`<data_dir>/run/clevis-host.sock`。
+  - `serve --config`：host conf 的 `control_socket`，否则 `<confdir>/.clevis-control.sock`；`clevis-host serve`：`<data_dir>/run/clevis-host.sock`。
 - host 启动时在 socket 旁生成 `<socket>.token`（0600，64 hex）；socket 权限 0600。
 - **SUN_LEN 上限约 107 字节**：把运行目录放 `/tmp/<短名>`（如 `/tmp/cw`、`/tmp/vk`）；路径过长 host 日志报 `error: path must be shorter than SUN_LEN`。
 - socket 不存在：客户端裸 IO 错 `error: No such file or directory (os error 2)`。token 错误：`error: AUTH_FAILED: control socket authentication failed`。
@@ -119,12 +119,11 @@ $CLEVIS init --config-root /tmp/vk/cfg --data-dir /tmp/vk/u
 
 ```text
 $HOST serve [--config FILE] [--plugin-dir DIR] [--data-dir DIR] [--autostart-dir DIR] [--control-socket PATH]
-$HOST serve --headless [--config-root DIR | --config FILE] [--plugin-dir DIR] [--control-socket PATH]
-$HOST headless  [--config-root DIR | --config FILE] [--plugin-dir DIR] [--control-socket PATH]
+$HOST serve [--config-root DIR | --config FILE] [--plugin-dir DIR] [--data-dir DIR] [--control-socket PATH] [--default-plugins A,B]
 ```
 
 - **普通 serve**：加载全部插件；**强制要求 `<plugin_dir>/sys/nexusdb`**，缺了直接 fatal：`error: load .../sys/nexusdb/plugin.clevis: io error: No such file or directory`。常规再放 `sys/cli-control`。健康启动日志包含 `control socket: ...`、`control token file: ...`、`loaded services: /common/..., /demo/a, ..., /system/nexusdb/..., /system/cli/...`。
-- **headless**（vkernel）：日志 `headless kernel ready (no UI/autostart)`；不要求 `sys/nexusdb`（只按需放 `sys/plugin-bridge`）。
+- **Kernel 宿主**（vkernel）：日志 `kernel ready; v-kernels: N`；按 `--plugin-dir` 发现插件，`--default-plugins` 指定默认实例插件集并自动创建/启动默认 v-kernel。
 - 发现阶段任何坏清单/缺 `.so` 都是 fatal（无 socket）。依赖不满足（缺 provider）则日志 `plugin plugin-a: pending dependency (no provider provides /demo/b v1); not activated`，host 继续运行但插件不激活。
 - 等待：
 
@@ -283,11 +282,11 @@ $CLEVIS migrate status --socket "$S"               # {"sql":{"current_version":3
 
 ## 7. vkernel 速览（实测）
 
-headless 宿主 + 每 v-kernel 独立运行时；`instance` 是 `vkernel` 的别名。
+Kernel 宿主 + 每 v-kernel 独立运行时；`instance` 是 `vkernel` 的别名。
 
 ```bash
 $CLEVIS init --config-root /tmp/vk/cfg --data-dir /tmp/vk/u
-$HOST serve --headless --config-root /tmp/vk/cfg --plugin-dir /tmp/vk/plugins &
+$HOST serve --config-root /tmp/vk/cfg --plugin-dir /tmp/vk/plugins &
 SOCK=/tmp/vk/u/run/clevis-host.sock   # 等待 $SOCK 与 $SOCK.token
 VK=("$CLEVIS" vkernel --config-root /tmp/vk/cfg)
 "${VK[@]}" create alpha --display-name Alpha --kernel-services nexusdb,storage-data \
@@ -324,7 +323,7 @@ VK=("$CLEVIS" vkernel --config-root /tmp/vk/cfg)
 | `error: plugin <dir>: expected exactly one .so in <dir>, found N` | 缺/多 `.so` | 每个插件目录恰好 1 个 `.so` |
 | `error: trust check plugin X: signature required for plugin X` | strict 下普通插件未签名 | `trust keygen`+`trust sign`，host conf 配 `trusted_keys`；`sys/`/`common/` 免签 |
 | `CONTROL_ERROR: trust check X: untrusted signer for plugin X` | permissive 但带不受信 `.sig` | 删 `.sig` 或把公钥加入 `trusted_keys` |
-| `error: load .../sys/nexusdb/plugin.clevis: io error: ...` | 普通 serve 缺强制系统插件 | 暂存 `sys/nexusdb`（headless 不需要） |
+| `error: load .../sys/nexusdb/plugin.clevis: io error: ...` | 普通 serve 缺强制系统插件 | 暂存 `sys/nexusdb`（Kernel 宿主不强制要求） |
 | `error: path must be shorter than SUN_LEN` | socket 路径过长 | 运行目录用 `/tmp/<短名>` |
 | `cargo binary ... not applicable to 'stable' toolchain` | rustup 默认 stable 损坏 | 前置 1.100.1 PATH/RUSTC/RUSTUP_TOOLCHAIN |
 | `CONTROL_ERROR: scope /team/alpha: required_trust must be ordinary, got permissive` | scope `--trust` 填错 | 用 `ordinary`/`system` |

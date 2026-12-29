@@ -15,7 +15,7 @@ mod support;
 use support::*;
 
 /// Handles kernel/v-kernel control methods (JSON payloads). The same handler
-/// is used by the headless control socket and direct tests.
+/// is used by the kernel control socket and direct tests.
 pub fn handle_control(
     kernel: &Arc<Kernel>,
     target_hint: Option<&VKernelId>,

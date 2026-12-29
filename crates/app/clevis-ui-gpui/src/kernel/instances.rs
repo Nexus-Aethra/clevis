@@ -159,7 +159,7 @@ pub fn core_instances_surface(view: &AdminView<'_>) -> UiSurface {
                     ),
                     text(
                         "clevis.core.instances.unavailable.hint",
-                        "Connect this UI to a kernel host (headless socket) to manage v-kernels.",
+                        "Connect this UI to a kernel host control socket to manage v-kernels.",
                         UiTextStyle::Small,
                     ),
                 ],

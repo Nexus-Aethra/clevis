@@ -53,6 +53,10 @@ pub fn build_installer_archive(
         "clevis-host binary",
         Path::new(&installer.clevis_host_binary),
     )?;
+    let clevis_desktop_binary = match installer.clevis_desktop_binary.as_deref() {
+        Some(path) => Some(validate_binary("clevis-desktop binary", Path::new(path))?),
+        None => None,
+    };
 
     let mut files = Vec::new();
     let mut total_plugin_bytes = 0u64;
@@ -119,6 +123,30 @@ pub fn build_installer_archive(
             size: file_len(&clevis_host_binary)?,
         },
     });
+    if let Some(desktop_binary) = &clevis_desktop_binary {
+        files.push(ArchiveEntry {
+            path: format!("bin/{}", installer.platform.desktop_binary_name()),
+            mode: if installer.platform == Platform::Windows {
+                0o644
+            } else {
+                0o755
+            },
+            data: EntryData::File {
+                path: desktop_binary.clone(),
+                size: file_len(desktop_binary)?,
+            },
+        });
+    }
+    files.push(ArchiveEntry {
+        path: "share/icons/clevis.ico".into(),
+        mode: 0o644,
+        data: EntryData::Bytes(crate::native_installer::DESKTOP_ICON_ICO.to_vec()),
+    });
+    files.push(ArchiveEntry {
+        path: "share/icons/clevis.png".into(),
+        mode: 0o644,
+        data: EntryData::Bytes(crate::native_installer::DESKTOP_ICON_PNG.to_vec()),
+    });
 
     let include_scripts = installer.format.is_portable() && installer.install_scripts;
     let metadata = json!({
@@ -140,6 +168,7 @@ pub fn build_installer_archive(
         "binaries": {
             "clevis": format!("bin/{clevis_name}"),
             "clevis_host": format!("bin/{host_name}"),
+            "clevis_desktop": clevis_desktop_binary.as_ref().map(|_| format!("bin/{}", installer.platform.desktop_binary_name())),
         },
         "install_scripts": if include_scripts {
             vec![installer.platform.install_script_name()]
@@ -686,6 +715,10 @@ mkdir -p "${install_dir}/bin" "${repo_dir}"
 cp "${PKG_ROOT}/bin/clevis" "${install_dir}/bin/clevis"
 cp "${PKG_ROOT}/bin/clevis-host" "${install_dir}/bin/clevis-host"
 chmod 755 "${install_dir}/bin/clevis" "${install_dir}/bin/clevis-host"
+if [[ -f "${PKG_ROOT}/bin/clevis-desktop" ]]; then
+  cp "${PKG_ROOT}/bin/clevis-desktop" "${install_dir}/bin/clevis-desktop"
+  chmod 755 "${install_dir}/bin/clevis-desktop"
+fi
 cp -R "${PKG_ROOT}/plugins/." "${repo_dir}/"
 printf '%s\n' "${PKG_VERSION}" > "${install_dir}/VERSION"
 cat > "${install_dir}/.config" <<EOF
@@ -732,6 +765,9 @@ $BinDir = Join-Path $InstallDir 'bin'
 New-Item -ItemType Directory -Force -Path $BinDir, $RepoDir | Out-Null
 Copy-Item -LiteralPath (Join-Path $PkgRoot 'bin\clevis.exe') -Destination (Join-Path $BinDir 'clevis.exe') -Force
 Copy-Item -LiteralPath (Join-Path $PkgRoot 'bin\clevis-host.exe') -Destination (Join-Path $BinDir 'clevis-host.exe') -Force
+if (Test-Path -LiteralPath (Join-Path $PkgRoot 'bin\clevis-desktop.exe')) {
+  Copy-Item -LiteralPath (Join-Path $PkgRoot 'bin\clevis-desktop.exe') -Destination (Join-Path $BinDir 'clevis-desktop.exe') -Force
+}
 Copy-Item -Path (Join-Path $PkgRoot 'plugins\*') -Destination $RepoDir -Recurse -Force
 Set-Content -LiteralPath (Join-Path $InstallDir 'VERSION') -Value $PkgVersion -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $InstallDir '.config') -Value ("plugin_repo=$RepoDir`nframework_version=$PkgVersion`n") -Encoding UTF8

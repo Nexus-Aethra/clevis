@@ -100,9 +100,11 @@ crates/
     clevis-plugin-sdk/               导出宏、HostContext、descriptor/stream/event/shm 辅助
     clevis-build/                    BuildBackend trait + Cargo/npm/Git/Local 后端
   app/                               应用层
-    clevis-host/                     main.rs · config.rs · adapter.rs · apply.rs · control/ · system/ · commands/
+    clevis-host/                     Kernel 控制宿主（`serve`）与通用 `plugin-process` 入口
+    clevis-desktop/                  跨平台桌面引导程序（拉起 Kernel 并打开默认 v-kernel 的 GPUI 窗口；`--compact` 小窗）
+    clevis-packager/                 独立发布打包器（DEB/RPM/NSIS 安装包）
     clevis-cli/                      CLI 命令与可操作 TUI
-    clevis-ui-gpui/                  GPUI 渲染库（由可选插件 ui-renderer 内嵌到宿主）
+    clevis-ui-gpui/                  GPUI 渲染库（由 v-kernel 插件 ui-renderer 内嵌）
 plugins/
   example/
     plugin-a/                        /demo/a（v1 / v2 feature 核心演示插件）
@@ -132,20 +134,16 @@ plugins/
 ### 03.2 核心数据流
 
 ~~~text
-Operator (CLI / TUI / YAML)
-        │  Unix control socket
+Operator (clevis-desktop / CLI / TUI)
+        │  控制 IPC（Linux Unix socket；Windows 回环 TCP + token）
         ▼
-clevis-host ── PluginStateStore ── ControlPlaneClient ── HostSystem
+clevis-host serve ── Kernel（profile · metadata · catalog · stores · kernel-public 服务）
         │
-        ▼
-clevis-core
-  ├─ RegistrySnapshot (ArcSwap)          无锁热路径读取
-  ├─ Lease.active_calls                  保护在途调用
-  ├─ Generation Manager                  Prepare / Commit / Drain / Retire
-  └─ NativeLoader                        dlopen + descriptor 校验 + HostApi v11
-        │
-        ▼
-Plugin .so ── /demo/a · /demo/b · /common/storage · /common/plugins-repo · /common/cicd · /common/clevis-gateway · /ui/bridge · /ui/ui-demo · /system/cli-control · /system/plugin-bridge · /system/nexusdb
+        ├─ default v-kernel ── ui-bridge · ui-renderer · ui-demo · plugin-bridge
+        └─ 隔离的 v-kernel 运行时（独立插件、授权、bridge socket 与 worker）
+             │
+             ▼
+Plugin .so / .dll ── /ui/bridge · /ui/render/r-gpui · /ui/ui-demo · /system/plugin-bridge · /system/nexusdb · /system/storage-data
 ~~~
 
 ---
