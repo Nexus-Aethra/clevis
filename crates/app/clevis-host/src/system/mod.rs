@@ -1,11 +1,15 @@
 mod autostart;
 mod discovery;
+mod repo_enable;
 mod snapshot;
 
 use discovery::{discover_plugins, resolve_cli_path};
 pub(crate) use discovery::{
     find_single_library, is_host_managed_plugin_path, path_for_record, path_records,
     resolve_plugin_path,
+};
+pub(crate) use repo_enable::{
+    apply_enabled_overrides, load_enabled_overrides, record_enabled_override,
 };
 use snapshot::build_snapshot;
 pub(crate) use snapshot::now_ms;
@@ -268,6 +272,13 @@ impl HostSystem {
                     .map_err(|e| format!("delete stale plugin {}: {e}", old.plugin_id))?;
             }
         }
+
+        // Apply the repository enable list so a persisted enable/disable intent
+        // written by the plugins-repo manager or control plane really controls
+        // loading on the next start. System and reserved identities are never
+        // overridden.
+        let overrides = load_enabled_overrides(&config.plugin_dir);
+        apply_enabled_overrides(&mut plugins, &overrides);
 
         let all_paths = compute_paths(&plugins, &manifests)?;
 

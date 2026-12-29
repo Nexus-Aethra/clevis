@@ -38,3 +38,10 @@
 - 外部导入只接受普通插件：保留 id（`host`/`cli`/`cli-control`/`nexusdb`）与 `/system`、`/common` mount 均返回 `FORBIDDEN`；系统插件由框架安装器/受管系统目录安装。`export_plugin`/`export_bundle` 出于发布打包需要允许导出库存中的系统插件，但这类包不能通过普通 `import_archive`/`import_path` 装回。
 - 导入前先规划并全量校验所有插件，任何冲突/非法项都会在写入前返回错误；落盘使用临时目录 + 原子 rename，替换失败恢复备份。
 - 文件提交（备份仍保留时）与仓库 `EntryMeta` 写入处于同一事务：先提交插件目录，再调用元数据写入回调；回调失败会回滚全部已提交目录（新增目录删除、被替换目录从备份恢复），并返回原始错误或 `ROLLBACK_FAILED`（文件回滚失败）。元数据写入内部若部分 `EntryMeta` 写入失败，会逆序恢复旧值或删除新增 key；该恢复也失败时返回 `METADATA_ROLLBACK_FAILED`。只有文件与元数据都成功后才删除备份目录。
+
+
+## 启用意图（enable list）
+
+`set_enabled` 除了把 `desired_enabled` 写入仓库元数据，还会原子写入 `<repo_root>/.clevis-repo/enabled.json`（格式 `{"format_version":1,"entries":{"<plugin_id>":true|false}}`）。`trust_class=system` 的插件会被 `FORBIDDEN` 拒绝，不能从仓库禁用；保留身份另由导入/discovery 校验拒绝。
+
+legacy `clevis-host serve` 下次启动时会读取该文件并覆盖普通插件的 `enabled` 状态（system/reserved 身份不覆盖；缺失、损坏或未知 `format_version` 的文件记录日志后忽略）；控制面 `plugin.enable`、`plugin.disable`、`plugin.unload` 及历史恢复触发的启停也会同步写入同一文件（先写启用意图，后续操作失败时把启用意图回滚到操作前值并记录错误审计）。`CLEVIS_HOST_PLUGIN_DIR` 仅由 legacy `clevis-host serve` 导出给仓库插件定位 `<plugin_dir>`；`serve --headless` 不使用该变量。

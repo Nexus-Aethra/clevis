@@ -350,6 +350,53 @@ pub(crate) fn set_enabled(
     action: &str,
 ) -> Result<Vec<u8>, String> {
     let request: EnablePayload = parse_payload(payload)?;
+    let plugin_id = request.plugin_id.clone();
+    if RESERVED_IDS.contains(&plugin_id.as_str()) {
+        return Err(format!(
+            "system plugin {plugin_id} cannot be {action}d online"
+        ));
+    }
+    let previous_enabled = system
+        .plugins
+        .get(&plugin_id)
+        .ok_or_else(|| format!("plugin not found: {plugin_id}"))?
+        .enabled;
+    // Write the shared repository enable list before mutating runtime/control
+    // state so a persistence failure leaves the plugin untouched.
+    if let Err(error) =
+        crate::system::record_enabled_override(&system.config.plugin_dir, &plugin_id, enable)
+    {
+        let message = format!("persist repository enable intent: {error}");
+        system.audit(actor, action, &plugin_id, "error", &message);
+        return Err(message);
+    }
+    let result = apply_set_enabled(system, actor, payload, enable, action);
+    if let Err(error) = &result {
+        if let Err(rollback) = crate::system::record_enabled_override(
+            &system.config.plugin_dir,
+            &plugin_id,
+            previous_enabled,
+        ) {
+            system.audit(
+                actor,
+                action,
+                &plugin_id,
+                "error",
+                &format!("{error}; rollback repository enable intent failed: {rollback}"),
+            );
+        }
+    }
+    result
+}
+
+fn apply_set_enabled(
+    system: &mut HostSystem,
+    actor: &str,
+    payload: &[u8],
+    enable: bool,
+    action: &str,
+) -> Result<Vec<u8>, String> {
+    let request: EnablePayload = parse_payload(payload)?;
     let plugin_id = request.plugin_id;
     if RESERVED_IDS.contains(&plugin_id.as_str()) {
         return Err(format!(
