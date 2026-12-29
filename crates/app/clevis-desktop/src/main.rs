@@ -79,25 +79,25 @@ fn run() -> Result<(), String> {
             send_control(&socket, &token, Some("default"), "vkernel.stop", "{}")
                 .map_err(|error| format!("stop default v-kernel: {error}"))?;
             std::thread::sleep(Duration::from_millis(120));
-        }
-        update_ui_window_mode(&socket, &token, args.compact)?;
-        if send_control(&socket, &token, Some("default"), "vkernel.start", "{}").is_err() {
+            update_ui_window_mode(&socket, &token, args.compact)?;
+        } else {
             let create_payload = serde_json::json!({
                 "id": "default",
                 "display_name": "Default",
                 "plugins": ["ui-bridge", "ui-renderer"],
             });
-            let _ = send_control(
+            send_control(
                 &socket,
                 &token,
                 None,
                 "vkernel.create",
                 &create_payload.to_string(),
-            );
+            )
+            .map_err(|error| format!("create missing default v-kernel: {error}"))?;
             update_ui_window_mode(&socket, &token, args.compact)?;
-            send_control(&socket, &token, Some("default"), "vkernel.start", "{}")
-                .map_err(|error| format!("start default v-kernel: {error}"))?;
         }
+        send_control(&socket, &token, Some("default"), "vkernel.start", "{}")
+            .map_err(|error| format!("start default v-kernel: {error}"))?;
         return Ok(());
     }
     spawn_host(&host, &plugin_dir, &profile, args.compact)

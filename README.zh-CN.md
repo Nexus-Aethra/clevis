@@ -72,7 +72,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 多语言 SDK | ✅ | Rust / C / C++ / TypeScript / Python / Go 生成器，client/server/both/types/docs 模式与 `sdk check` |
 | 插件后端 | ◐ | capability token 签发与策略已实现；Native 可执行；Process/Wasm token 已定义，隔离运行时属 Stage 3 |
 | TUI | ✅ | 聚焦两层路径预览、k9s 风格深色配色、500ms 刷新；命令面板、操作、审计/历史/配置浮层 |
-| UI 组合 | ✅ | `/ui/bridge` 中继按所有者隔离的声明式 surface 与动作回调；settings surface 支持可选 `category`（缺省 `core`，旧 surface 兼容）；可选内嵌插件 `ui-renderer` 挂载在 `/ui/render/r-gpui`（GPUI 渲染库，位于 `/ui/render/*` 渲染端命名空间）提供设置中心（左侧 Core 默认选中的动态分类边栏 + 右侧内容区、多 settings surface 按分类共存、统一 220ms 打开/关闭壳层动画并遵守 GPUI reduce_motion/`CLEVIS_UI_REDUCE_MOTION`），并在同一窗口组合适配深层路径的逐级文件夹导航与紧凑面包屑（进入下级、Up/root 返回上级）、带 `Clevis Host` 根节点和箭头边的初始有向依赖图（支持缩放/拖拽与聚焦高亮关系线）、右栏动态 Inspector 简介（Open details 后中栏进入完整多级详情并可返回依赖图）、可隐藏 Activity 与远端插件 UI，并通过 `/ui/render/r-gpui` 提供自截屏、面向 Agent 的 `elements`（含 graph_node、text_input 与分类项）可交互元素列表、稳定 ID `click` 点击分发与 `type_text` 单行文本注入；协议 v1 支持向后兼容的 `text_input`（Enter 提交、可选失焦 `change_action`、IME/CJK 输入）；协议 v1 另新增向后兼容的可选 `image`/`svg` 节点（仅内联 PNG/SVG base64 data URI）、窗口根层 `overlay`（anchor/z/tween/motion，受窗口裁剪，不新开 OS 窗口）、`scroll` 滚动容器与 `UiContribution.chrome`（`plain` 隐藏远端 REMOTE 归属条）；仅测试用的 `CLEVIS_UI_DEMO_FIXTURE=media` fixture 发布三栏 home surface、内嵌 PNG/SVG 与右下桌宠 overlay，由 `scripts/e2e-ui-media.sh` 验收；UI chrome 支持 `CLEVIS_UI_LANG`/系统 locale 的英文与简体中文本地化，并配置 CJK 字体 fallback 栈 |
+| 历史（旧 HostSystem） UI 组合 | ✅ | `/ui/bridge` 中继按所有者隔离的声明式 surface 与动作回调；settings surface 支持可选 `category`（缺省 `core`，旧 surface 兼容）；可选内嵌插件 `ui-renderer` 挂载在 `/ui/render/r-gpui`（GPUI 渲染库，位于 `/ui/render/*` 渲染端命名空间）提供设置中心（左侧 Core 默认选中的动态分类边栏 + 右侧内容区、多 settings surface 按分类共存、统一 220ms 打开/关闭壳层动画并遵守 GPUI reduce_motion/`CLEVIS_UI_REDUCE_MOTION`），并在同一窗口组合适配深层路径的逐级文件夹导航与紧凑面包屑（进入下级、Up/root 返回上级）、带 `Clevis Host` 根节点和箭头边的初始有向依赖图（支持缩放/拖拽与聚焦高亮关系线）、右栏动态 Inspector 简介（Open details 后中栏进入完整多级详情并可返回依赖图）、可隐藏 Activity 与远端插件 UI，并通过 `/ui/render/r-gpui` 提供自截屏、面向 Agent 的 `elements`（含 graph_node、text_input 与分类项）可交互元素列表、稳定 ID `click` 点击分发与 `type_text` 单行文本注入；协议 v1 支持向后兼容的 `text_input`（Enter 提交、可选失焦 `change_action`、IME/CJK 输入）；协议 v1 另新增向后兼容的可选 `image`/`svg` 节点（仅内联 PNG/SVG base64 data URI）、窗口根层 `overlay`（anchor/z/tween/motion，受窗口裁剪，不新开 OS 窗口）、`scroll` 滚动容器与 `UiContribution.chrome`（`plain` 隐藏远端 REMOTE 归属条）；仅测试用的 `CLEVIS_UI_DEMO_FIXTURE=media` fixture 发布三栏 home surface、内嵌 PNG/SVG 与右下桌宠 overlay，由 `scripts/e2e-ui-media.sh` 验收；UI chrome 支持 `CLEVIS_UI_LANG`/系统 locale 的英文与简体中文本地化，并配置 CJK 字体 fallback 栈 |
 
 ---
 
@@ -520,7 +520,10 @@ xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-launch.sh
 clevis-host serve --plugin-dir .clevis/plugins --default-plugins ui-bridge,ui-renderer
 ~~~
 
-### 09.3 手工验证清单
+### 09.3 验证清单（现行 Kernel 与历史 HostSystem 说明）
+
+> 表中标注“历史（旧 HostSystem）”的行仅记录旧版验收结果，在现行 Kernel 宿主上不可作为当前通过依据（对应脚本已标记 `LEGACY` 且不进入 CI/release）。
+手工验证清单
 
 | 检查项 | 命令 / 期望 |
 | --- | --- |
@@ -528,26 +531,26 @@ clevis-host serve --plugin-dir .clevis/plugins --default-plugins ui-bridge,ui-re
 | 依赖边界 | `cargo tree -p clevis-host \| grep nexusdb` 为空 |
 | 生成绑定 | `clevis rpc check` 覆盖全部插件通过（含 `initial`/`close` 生命周期常量与 storage 插件） |
 | 默认系统挂载 | 启动后服务包含 `/system/nexusdb/*`；加载 `plugins/common/storage` 后包含 `/common/storage` |
-| 共享存储与生命周期 | `./scripts/verify-storage.sh` 通过：path→namespace 映射透明、跨 path 访问被拒绝、`/common/initial/storage-demo` 可外部调用、reload/disable 时同步 close/initial 交接保留内存状态并落盘 |
+| 历史（旧 HostSystem） 共享存储与生命周期 | `./scripts/verify-storage.sh` 通过：path→namespace 映射透明、跨 path 访问被拒绝、`/common/initial/storage-demo` 可外部调用、reload/disable 时同步 close/initial 交接保留内存状态并落盘 |
 | 插件仓库与 CI/CD | `clevis plugin load`/`catalog` 与 `clevis vkernel install` 管理内核级全局仓库；`/common/plugins-repo` 导出/导入可移植单体/批量 ZIP（SHA-256/事务校验）；`/common/cicd` 按选择清单构筑 `plugin_bundle`/`installer`（portable、DEB、RPM、Windows NSIS） |
-| 共享注册表 | `./scripts/verify-registry.sh` 通过：普通插件只能写自己的 owner 命名空间，`cli`/`host` 可代管；launch id 冲突与 resolve 正确；条目重启持久化；registry v2 旧条目与 v1 迁移保持兼容 |
-| 启动引导与自动启动 | `./scripts/verify-autostart.sh` 通过：控制面/持久化、每个 host 周期触发一次、重启再次触发、禁用跳过、失败/缺失目标不阻塞后续入口、移除后停止；`xvfb-run ... ./scripts/e2e-ui-launch.sh` 通过真实 GPUI 设置中心分类与 UI 打包 e2e；`./scripts/verify-package.sh` 通过安装包内自动启动内容/登记/卸载与 host 重启触发验收 |
-| 自动启动存储兼容 | registry v2 结构与旧条目不变；自动启动记录为 `autostart_dir` 下的版本化 JSON 文件（`--autostart-dir` > 配置 `autostart_dir` > `CLEVIS_AUTOSTART_DIR` > `<data_dir>/autostart`），损坏/未知版本记录被跳过并记录日志/审计，不破坏 registry 状态 |
-| 受控网关 | `./scripts/verify-gateway.sh` 本轮已运行通过：`/common/clevis-gateway` 信任分类、grant/import 与系统边界拒绝、`discover/describe`（含 `input_schema`）、typed/optional/bytes 调用、真实调用方与 mount 传播、错误路径、大 payload 审计脱敏与 scope 继承 grant 均符合预期 |
+| 历史（旧 HostSystem） 共享注册表 | `./scripts/verify-registry.sh` 通过：普通插件只能写自己的 owner 命名空间，`cli`/`host` 可代管；launch id 冲突与 resolve 正确；条目重启持久化；registry v2 旧条目与 v1 迁移保持兼容 |
+| 历史（旧 HostSystem） 启动引导与自动启动 | `./scripts/verify-autostart.sh` 通过：控制面/持久化、每个 host 周期触发一次、重启再次触发、禁用跳过、失败/缺失目标不阻塞后续入口、移除后停止；`xvfb-run ... ./scripts/e2e-ui-launch.sh` 通过真实 GPUI 设置中心分类与 UI 打包 e2e；`./scripts/verify-package.sh` 通过安装包内自动启动内容/登记/卸载与 host 重启触发验收 |
+| 历史（旧 HostSystem） 自动启动存储兼容 | registry v2 结构与旧条目不变；自动启动记录为 `autostart_dir` 下的版本化 JSON 文件（`--autostart-dir` > 配置 `autostart_dir` > `CLEVIS_AUTOSTART_DIR` > `<data_dir>/autostart`），损坏/未知版本记录被跳过并记录日志/审计，不破坏 registry 状态 |
+| 历史（旧 HostSystem） 受控网关 | `./scripts/verify-gateway.sh` 本轮已运行通过：`/common/clevis-gateway` 信任分类、grant/import 与系统边界拒绝、`discover/describe`（含 `input_schema`）、typed/optional/bytes 调用、真实调用方与 mount 传播、错误路径、大 payload 审计脱敏与 scope 继承 grant 均符合预期 |
 | 配置与环境变量 | 字面量 / `$VAR` / `${VAR}` 均可解析；缺失变量启动报错 |
 | Shard 锁 | 同一数据目录改 shard 数报 `shard count mismatch` |
 | 权限边界 | 普通插件申请 `/system/nexusdb/*` 或 `/system/agent-b` 被拒绝；即使权限表被写坏运行时也拒绝系统调用 |
 | 聚合授权 | `grant plugin-b /team/alpha` 覆盖后代；`/team/alpha2` 不匹配；revoke 后拒绝 |
-| Scope 策略 | `scope set /team/alpha --default-grants /team/alpha/a` 出现在 `inherited_grants` 并生效，移除后拒绝；`/system` 默认授权一次配置供全部系统插件继承 |
-| 系统准入 | 未签名 `plugin admit` 被拒绝；签名准入设置 `trust_class=system`、路由 `/system/**` 且重启保持；被篡改库 fail-closed |
+| 历史（旧 HostSystem） Scope 策略 | `scope set /team/alpha --default-grants /team/alpha/a` 出现在 `inherited_grants` 并生效，移除后拒绝；`/system` 默认授权一次配置供全部系统插件继承 |
+| 历史（旧 HostSystem） 系统准入 | 未签名 `plugin admit` 被拒绝；签名准入设置 `trust_class=system`、路由 `/system/**` 且重启保持；被篡改库 fail-closed |
 | Apply | 改挂载为 `/team/alpha/a` 后 `clevis snapshot` 立即显示，重启保持 |
 | 热重载 | 旧 in-flight 调用在 v1 完成，新调用走 v2，失败候选不影响当前 generation |
 | 控制认证 | socket 与 token 文件权限 0600；错误 token 返回 `AUTH_FAILED`；校验 peer UID |
 | 信任 | 严格策略下 `clevis trust verify plugin-a` 通过；未签名包被拒绝 |
-| 快照恢复 | `clevis snapshot restore <seq>` 恢复目标路由/配置；`replay` 只输出计划 |
+| 历史（旧 HostSystem） 快照恢复 | `clevis snapshot restore <seq>` 恢复目标路由/配置；`replay` 只输出计划 |
 | 状态迁移 | 插件 state schema 1→2 reload 通过 `migrate_state` 保留数据 |
-| 安装 | `clevis build` + `plugin install` 写入不可变包；重启从 `.clevis-packages` 加载 |
-| UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）提供 Core 默认分类的设置中心边栏/内容区、按 `category` 分组的多 surface 布局与统一打开/关闭壳层动画，其中内置本地“启动引导”分类（`shell.settings.category.launch`）列出所有 launch 入口并以稳定 ID 暴露打包/自动启动按钮，`./scripts/e2e-ui-launch.sh` 在真实 GPUI 窗口验证；同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click|type_text` 支持自截屏、Agent 交互与 `text_input` 单行文本注入（Enter 提交与可选失焦 `change_action`）；`xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-media.sh` 在 `CLEVIS_UI_DEMO_FIXTURE=media` 下断言：elements 含三栏（left `list_item` / center `text_input` / right `image`+`svg` / `overlay`）、`type_text`、点击图片更新 `last_media`、点击 overlay 递增计数、截图 `codex.png`/`pet-a.png`/`pet-b.png` 的像素断言（PNG 四象限色、SVG 紫/青渐变、洋红桌宠 bbox 位于右下且两帧中心位移 > 1px），并用真实 X11 鼠标点击 overlay；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome（含启动引导）为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
+| 历史（旧 HostSystem） 安装 | `clevis build` + `plugin install` 写入不可变包；重启从 `.clevis-packages` 加载 |
+| 历史（旧 HostSystem） UI 桥与渲染端 | `./scripts/verify-ui.sh` 通过；可选内嵌插件 `ui-renderer`（挂载 `/ui/render/r-gpui`）提供 Core 默认分类的设置中心边栏/内容区、按 `category` 分组的多 surface 布局与统一打开/关闭壳层动画，其中内置本地“启动引导”分类（`shell.settings.category.launch`）列出所有 launch 入口并以稳定 ID 暴露打包/自动启动按钮，`./scripts/e2e-ui-launch.sh` 在真实 GPUI 窗口验证；同一窗口组合逐级文件夹导航、可缩放/聚焦的带根节点有向依赖图、动态 Inspector 与详情页以及 `ui-demo` surface，并通过 `clevis call /ui/render/r-gpui screenshot|elements|click|type_text` 支持自截屏、Agent 交互与 `text_input` 单行文本注入（Enter 提交与可选失焦 `change_action`）；`xvfb-run -a -s "-screen 0 2000x1200x24" ./scripts/e2e-ui-media.sh` 在 `CLEVIS_UI_DEMO_FIXTURE=media` 下断言：elements 含三栏（left `list_item` / center `text_input` / right `image`+`svg` / `overlay`）、`type_text`、点击图片更新 `last_media`、点击 overlay 递增计数、截图 `codex.png`/`pet-a.png`/`pet-b.png` 的像素断言（PNG 四象限色、SVG 紫/青渐变、洋红桌宠 bbox 位于右下且两帧中心位移 > 1px），并用真实 X11 鼠标点击 overlay；`CLEVIS_UI_LANG=zh` 或 zh_CN locale 下 chrome（含启动引导）为简体中文且元素 ID/动作不变，CJK 字体 fallback 正常渲染 |
 
 ---
 
@@ -568,7 +571,7 @@ clevis-host serve --plugin-dir .clevis/plugins --default-plugins ui-bridge,ui-re
 | [plugins/common/registry](plugins/common/registry) | `/common/registry` 共享注册表（owner 命名空间、launch intent resolve、storage 持久化） |
 | [plugins/common/clevis-gateway](plugins/common/clevis-gateway) | `/common/clevis-gateway` 受控网关（discover/describe/invoke、真实调用方 grant/import/系统边界、审计、JSON↔bincode/schema） |
 | [plugins/ui/ui-bridge](plugins/ui/ui-bridge)、[plugins/ui/ui-demo](plugins/ui/ui-demo)、[plugins/ui/render/r-gpui](plugins/ui/render/r-gpui) | UI 组合中继、示例贡献者与可选内嵌渲染插件 |
-| [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-p4.sh](scripts/verify-p4.sh)、[scripts/verify-p5.sh](scripts/verify-p5.sh)、[scripts/verify-plugin-bridge.sh](scripts/verify-plugin-bridge.sh)、[scripts/verify-vkernel.sh](scripts/verify-vkernel.sh)、[scripts/verify-vkernel-bridge.sh](scripts/verify-vkernel-bridge.sh)、[scripts/verify-registry.sh](scripts/verify-registry.sh)、[scripts/verify-package.sh](scripts/verify-package.sh)、[scripts/verify-autostart.sh](scripts/verify-autostart.sh)、[scripts/verify-gateway.sh](scripts/verify-gateway.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/e2e-ui-input.sh](scripts/e2e-ui-input.sh)、[scripts/e2e-ui-launch.sh](scripts/e2e-ui-launch.sh)、[scripts/e2e-ui-media.sh](scripts/e2e-ui-media.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储、注册表/打包/自动启动、受控网关与 UI 端到端验收/演示 |
+| 历史（旧 HostSystem） [scripts/demo.sh](scripts/demo.sh)、[scripts/verify-extended.sh](scripts/verify-extended.sh)、[scripts/verify-permissions.sh](scripts/verify-permissions.sh)、[scripts/verify-storage.sh](scripts/verify-storage.sh)、[scripts/verify-p4.sh](scripts/verify-p4.sh)、[scripts/verify-p5.sh](scripts/verify-p5.sh)、[scripts/verify-plugin-bridge.sh](scripts/verify-plugin-bridge.sh)、[scripts/verify-vkernel.sh](scripts/verify-vkernel.sh)、[scripts/verify-vkernel-bridge.sh](scripts/verify-vkernel-bridge.sh)、[scripts/verify-registry.sh](scripts/verify-registry.sh)、[scripts/verify-package.sh](scripts/verify-package.sh)、[scripts/verify-autostart.sh](scripts/verify-autostart.sh)、[scripts/verify-gateway.sh](scripts/verify-gateway.sh)、[scripts/verify-ui.sh](scripts/verify-ui.sh)、[scripts/e2e-ui-input.sh](scripts/e2e-ui-input.sh)、[scripts/e2e-ui-launch.sh](scripts/e2e-ui-launch.sh)、[scripts/e2e-ui-media.sh](scripts/e2e-ui-media.sh)、[scripts/demo-ui.sh](scripts/demo-ui.sh) | 核心、扩展、权限、共享存储、注册表/打包/自动启动、受控网关与 UI 端到端验收/演示 |
 | [doc/clevis-design.md](doc/clevis-design.md) | 总体设计文档 |
 | [doc/common-storage.md](doc/common-storage.md) | `/common` 共享命名空间、storage path 映射与 `initial`/`close` 生命周期交接契约 |
 | [doc/cicd.md](doc/cicd.md) | `/common/cicd` 配置、profile、制品类型与安装包布局 |

@@ -1001,7 +1001,26 @@ mod tests {
 
         let audit = handle_control(&kernel, None, "cli", "audit.list", b"{\"limit\":10}").unwrap();
         let audit: serde_json::Value = serde_json::from_slice(&audit).unwrap();
-        assert!(audit["events"].is_array());
+        let events = audit["events"].as_array().unwrap();
+        assert!(
+            events.len() >= 2,
+            "expected audit events from instance creation: {audit}"
+        );
+        let some_action = events[0]["action"].as_str().unwrap().to_string();
+        let positive = handle_control(
+            &kernel,
+            None,
+            "cli",
+            "audit.list",
+            json!({"limit": 20, "action": some_action})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let positive: serde_json::Value = serde_json::from_slice(&positive).unwrap();
+        let matched = positive["events"].as_array().unwrap();
+        assert!(!matched.is_empty());
+        assert!(matched.iter().all(|e| e["action"] == json!(some_action)));
         let filtered = handle_control(
             &kernel,
             None,

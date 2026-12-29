@@ -45,7 +45,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Path-based routing | ✅ | Effective mounted routes + logical interface routes; segment-boundary mount validation; priority-based provider selection; aggregate-node prefix grants |
 | Structured IDL | ✅ | `struct` fields + `rpc/rpc_async/stream/subscribe/mmap` declarations; stable IR JSON export |
 | Typed RPC | ✅ | bincode `encode_typed / decode_typed`; protocol version validation and legacy `bytes` compatibility |
-| Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; reload blocks new leases, drains, runs old `close`, candidate automatic `initial`, then switches routes; failed candidates restore old generation state (or fail closed as `resident_retired`) |
+| Legacy: Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; reload blocks new leases, drains, runs old `close`, candidate automatic `initial`, then switches routes; failed candidates restore old generation state (or fail closed as `resident_retired`) |
 | Rollback | ✅ | Synchronized rollback drains and `close`s the current generation, restores the previous generation (including remote worker slot and its `initial` state restore), then retires the old current generation; snapshot restore also switches routes back |
 | Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
 | v-kernel lifecycle | ✅ | Kernel-global plugin catalog + per-v-kernel pinned installs; `vkernel install/uninstall/config get\|set/start/stop` and grant/revoke; instance restart reloads updated pins |
@@ -62,7 +62,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Permission storage | ✅ | SQL `grants` explicit grants + `scope_policies` defaults; effective = direct + inherited; Runtime uses `ArcSwap` explicit/inherited stores |
 | Permission boundary | ✅ | Explicit `trust_class`; ordinary plugins can never mount or receive `/system/**`; system admission requires verified signature unless from host-managed `system/**`; runtime guard blocks system calls |
 | Aggregate-node scopes | ✅ | Grant on `/team/alpha` covers its whole subtree (segment boundary); scope policy grants inherited by plugins mounted below; remove/remount recomputes effective permissions |
-| System admission | ✅ | `plugin.admit` verifies signature/hash and promotes a plugin to `trust_class=system`; tampered artifacts fail closed on restart; audit recorded |
+| Legacy: System admission | ✅ | `plugin.admit` verifies signature/hash and promotes a plugin to `trust_class=system`; tampered artifacts fail closed on restart; audit recorded |
 | Control socket auth | ✅ | Unix socket + token file mode 0600, peer UID check, authenticated `ControlEnvelope`; audit table records actions |
 | Plugin state | ✅ | `host.state_get/set/delete` → host adapter → KV `state\0...`; schema migration hook on reload |
 | System persistence | ✅ | `/system/nexusdb` mounted by default, SQL schema v3 migrations, `trust_class`, `scope_policies`, audit/applied tables, snapshots by seq |
@@ -538,30 +538,31 @@ The demo assembles plugin packages under `.clevis/plugins` and writes an environ
 clevis-host serve --plugin-dir .clevis/plugins --default-plugins ui-bridge,ui-renderer
 ~~~
 
-### 09.3 Manual Checklist
+### 09.3 Verification Checklist (Kernel & Historical HostSystem Notes)
+
+> **Historical rows:** rows prefixed `Legacy` below record pre-removal HostSystem acceptance results and **do not pass** on the current Kernel-only host (those scripts are marked `LEGACY` at the top and are not run by CI/release). Current Kernel checks are Unit tests, Plugin repo & CI/CD, Desktop packaging, GPUI desktop entry and Control auth.
 
 | Check | Command / Expectation |
-| --- | --- |
-| Unit tests | `cargo test --workspace` passes |
+| Current: Unit tests | `cargo test --workspace` passes |
 | Dependency boundary | `cargo tree -p clevis-host` contains no `nexusdb` |
 | Generated bindings | `clevis rpc check` passes for all plugins (including `initial`/`close` lifecycle constants and storage plugins) |
 | Default system mount | Services include `/system/nexusdb/*` after startup; staging `plugins/common/storage` adds `/common/storage` |
-| Shared storage & lifecycle | `./scripts/verify-storage.sh` passes: transparent path→namespace mapping, cross-path rejection, external `/common/initial/storage-demo` call, and synchronized close/initial handoff preserving in-memory state across reload/disable |
-| Plugin repo & CI/CD | `clevis plugin load`/`catalog` and `clevis vkernel install` manage the kernel-global repository; `/common/plugins-repo` exports/imports portable single/bundle ZIPs with SHA-256/transaction checks; `/common/cicd` plans/builds selected `plugin_bundle` and `installer` targets (portable, DEB, RPM, Windows NSIS) |
-| Shared registry | `./scripts/verify-registry.sh` passes: owner isolation, privileged overrides, localized metadata, automatic v1→v2 migration, launch conflict/resolution and restart persistence |
-| Controlled gateway | `./scripts/verify-gateway.sh` ran and passed this round: `/common/clevis-gateway` trust classification, grant/import and system-boundary denials, `discover/describe` (including `input_schema`), typed/optional/bytes calls, real caller and mount propagation, error paths, large-payload audit redaction and scope-inherited grants all behave as documented |
-| Desktop packaging | `scripts/verify-vkernel.sh` covers the Kernel host end-to-end; `scripts/verify-p4.sh` / `verify-p5.sh` cover Kernel repository and GPUI; `clevis-packager` builds installers from staged repo. Other legacy `verify-*.sh` / `demo*.sh` scripts still exercise removed HostSystem flows and are marked legacy at the top of each script (not run by CI/release). |
-| GPUI desktop entry | `clevis-desktop` opens the default v-kernel window (1640×920) and `--compact`/`window_mode=compact` switches an already-running Kernel to 900×640; verified under Xvfb with release host + `ui-renderer` |
-| Startup autostart compatibility | Registry v2 schema/entries stay unchanged; autostart records are versioned JSON files under `autostart_dir` (`--autostart-dir` > config `autostart_dir` > `CLEVIS_AUTOSTART_DIR` > `<data_dir>/autostart`), corrupt/unknown records are skipped with logs/audit rather than corrupting registry state |
+| Legacy: Shared storage & lifecycle | `./scripts/verify-storage.sh` (legacy, not migrated) historical scope: transparent path→namespace mapping, cross-path rejection, external `/common/initial/storage-demo` call, and synchronized close/initial handoff preserving in-memory state across reload/disable |
+| Current: Plugin repo & CI/CD | `clevis plugin load`/`catalog` and `clevis vkernel install` manage the kernel-global repository; `/common/plugins-repo` exports/imports portable single/bundle ZIPs with SHA-256/transaction checks; `/common/cicd` plans/builds selected `plugin_bundle` and `installer` targets (portable, DEB, RPM, Windows NSIS) |
+| Legacy: Shared registry | `./scripts/verify-registry.sh` (legacy, not migrated) historical scope: owner isolation, privileged overrides, localized metadata, automatic v1→v2 migration, launch conflict/resolution and restart persistence |
+| Legacy: Controlled gateway | `./scripts/verify-gateway.sh` (legacy, not migrated) historical scope: `/common/clevis-gateway` trust classification, grant/import and system-boundary denials, `discover/describe` (including `input_schema`), typed/optional/bytes calls, real caller and mount propagation, error paths, large-payload audit redaction and scope-inherited grants all behave as documented |
+| Current: Desktop packaging | `scripts/verify-vkernel.sh` covers the Kernel host end-to-end; `scripts/verify-p4.sh` / `verify-p5.sh` cover Kernel repository and GPUI; `clevis-packager` builds installers from staged repo. Other legacy `verify-*.sh` / `demo*.sh` scripts still exercise removed HostSystem flows and are marked legacy at the top of each script (not run by CI/release). |
+| Current: GPUI desktop entry | `clevis-desktop` opens the default v-kernel window (1640×920) and `--compact`/`window_mode=compact` switches an already-running Kernel to 900×640; verified under Xvfb with release host + `ui-renderer` |
+| Legacy: Startup autostart | Removed with HostSystem (`launch.entries` returns empty list); historical `autostart_dir` config key is not accepted by the 9-key profile `clevis.conf` |
 | Config & env vars | literal / `$VAR` / `${VAR}` all resolve; missing env var fails startup |
 | Shard lock | Reopening a data dir with another shard count reports `shard count mismatch` |
 | Permission boundary | Ordinary plugin requesting `/system/nexusdb/*` or `/system/agent-b` is rejected; runtime denies system calls even with malformed grants |
 | Aggregate grant | `grant plugin-b /team/alpha` allows descendants; boundary `/team/alpha2` does not match; revoke removes access |
-| Scope policy | `scope set /team/alpha --default-grants /team/alpha/a` appears in `inherited_grants` and takes effect; removal revokes it; `/system` defaults update once for all system plugins |
-| System admission | Unsigned `plugin admit` is rejected; signed admission sets `trust_class=system`, route `/system/**`, survives restart; tampered library fails closed |
-| Apply | Changing mount to `/team/alpha/a` appears immediately in `clevis snapshot` and survives restart |
-| Hot reload | Old in-flight calls complete on v1, new calls use v2, failed candidates keep the current generation |
-| Control auth | Socket and token file are 0600; wrong token returns `AUTH_FAILED`; peer UID checked |
+| Legacy: Scope policy | `scope set /team/alpha --default-grants /team/alpha/a` appears in `inherited_grants` and takes effect; removal revokes it; `/system` defaults update once for all system plugins |
+| Legacy: System admission | Unsigned `plugin admit` is rejected; signed admission sets `trust_class=system`, route `/system/**`, survives restart; tampered library fails closed |
+| Legacy: Apply | Changing mount to `/team/alpha/a` appears immediately in `clevis snapshot` and survives restart |
+| Legacy: Hot reload | Old in-flight calls complete on v1, new calls use v2, failed candidates keep the current generation |
+| Current: Control auth | Socket and token file are 0600; wrong token returns `AUTH_FAILED`; peer UID checked |
 | Trust | `clevis trust verify plugin-a` passes under strict policy; unsigned packages rejected in strict mode |
 | Snapshot restore | `clevis snapshot restore <seq>` reloads target route/config; `replay` only prints plan |
 | State migration | Plugin state schema 1→2 reload preserves values through `migrate_state` hook |
