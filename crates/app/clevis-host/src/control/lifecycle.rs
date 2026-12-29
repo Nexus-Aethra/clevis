@@ -455,6 +455,8 @@ pub(crate) fn set_enabled(
                 .map_err(|e| format!("persist plugin {plugin_id}: {e}"))?;
             system.plugins.insert(plugin_id.clone(), updated);
         }
+        crate::system::record_enabled_override(&system.config.plugin_dir, &plugin_id, true)
+            .map_err(|e| format!("persist repository enable intent: {e}"))?;
         system.recompute_inherited_permissions();
         system.sync_plugin_mounts();
         system.write_snapshot("enable")?;
@@ -490,6 +492,8 @@ pub(crate) fn set_enabled(
         .put_plugin(&updated)
         .map_err(|e| format!("persist plugin {plugin_id}: {e}"))?;
     system.plugins.insert(plugin_id.clone(), updated);
+    crate::system::record_enabled_override(&system.config.plugin_dir, &plugin_id, false)
+        .map_err(|e| format!("persist repository enable intent: {e}"))?;
     system.write_snapshot(action)?;
     system.audit(
         actor,
