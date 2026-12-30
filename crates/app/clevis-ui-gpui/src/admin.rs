@@ -2331,6 +2331,23 @@ fn launch_entry_panel(entry: &LaunchEntryView, locale: &str) -> UiNode {
     )
 }
 
+fn desktop_launcher_path() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let root = if dir.file_name().and_then(|name| name.to_str()) == Some("bin") {
+        dir.parent()?
+    } else {
+        dir
+    };
+    let candidates = [
+        root.join("bin").join("clevis-desktop.exe"),
+        root.join("bin").join("clevis-desktop"),
+        root.join("clevis-desktop.exe"),
+        root.join("clevis-desktop"),
+    ];
+    candidates.into_iter().find(|path| path.is_file())
+}
+
 fn launch_surface(view: &AdminView) -> UiSurface {
     let locale = launch_locale();
     let total = view.launch_entries.len();
@@ -2382,7 +2399,7 @@ fn launch_surface(view: &AdminView) -> UiSurface {
         row("launch.header", 2, header),
         text(
             "launch.description",
-            "Startup entries from /common/registry with package generation and host autostart control.",
+            "Desktop entry and optional /common/registry startup entries.",
             UiTextStyle::Muted,
         ),
     ];
@@ -2424,15 +2441,27 @@ fn launch_surface(view: &AdminView) -> UiSurface {
         ));
     }
     if view.launch_entries.is_empty() {
-        children.push(text(
-            "launch.empty.title",
-            "No launch entries registered.",
-            UiTextStyle::Muted,
+        let desktop = desktop_launcher_path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "clevis-desktop launcher not found next to clevis-host".into());
+        children.push(panel(
+            "launch.desktop.panel",
+            Some(UiTone::Info),
+            vec![
+                label("launch.desktop.heading", "Desktop entry"),
+                text("launch.desktop.title", "Clevis Desktop", UiTextStyle::Strong),
+                raw_text("launch.desktop.path", desktop, UiTextStyle::Small),
+                text(
+                    "launch.desktop.note",
+                    "The Clevis / Clevis Compact shortcuts start the installer-provided clevis-desktop launcher, which spawns clevis-host directly. It is not registered as a /common/registry kind=launch entry, and Kernel mode does not manage legacy launch entries or autostart.",
+                    UiTextStyle::Muted,
+                ),
+            ],
         ));
         children.push(text(
-            "launch.empty.hint",
-            "Register a kind=launch entry in /common/registry to manage startup guides and packages.",
-            UiTextStyle::Small,
+            "launch.empty.title",
+            "No Kernel-managed launch entries.",
+            UiTextStyle::Muted,
         ));
     } else {
         let start = page * LAUNCH_PAGE_SIZE;
@@ -3026,20 +3055,13 @@ mod launch_tests {
             UiNode::Text { text, .. } => {
                 assert_eq!(
                     text,
-                    &crate::i18n::localize("No launch entries registered.")
+                    &crate::i18n::localize("No Kernel-managed launch entries.")
                 );
             }
             other => panic!("unexpected empty node: {other:?}"),
         }
-        match find_node(root, "launch.empty.hint").expect("empty hint") {
-            UiNode::Text { text, .. } => assert_eq!(
-                text,
-                &crate::i18n::localize(
-                    "Register a kind=launch entry in /common/registry to manage startup guides and packages."
-                )
-            ),
-            other => panic!("unexpected empty hint: {other:?}"),
-        }
+        assert!(find_node(root, "launch.desktop.panel").is_some());
+        assert!(find_node(root, "launch.desktop.note").is_some());
         match find_node(root, "launch.error.badge").expect("error badge") {
             UiNode::Badge { text, tone, .. } => {
                 assert_eq!(text, &crate::i18n::localize("ERROR"));

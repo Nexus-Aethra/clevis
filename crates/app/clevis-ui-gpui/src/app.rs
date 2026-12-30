@@ -1745,6 +1745,29 @@ impl ClevisUi {
                     }
                 }
             }
+            "data_dir.pick" => {
+                let title = crate::i18n::localize("Select new data directory");
+                match crate::folder_picker::pick_folder(&title) {
+                    Ok(Some(path)) => {
+                        self.pending = Some(PendingAction {
+                            label: format!("Migrate data_dir to {path}"),
+                            method: "data_dir.migrate".into(),
+                            payload: json!({"new_data_dir": path}),
+                        });
+                        self.notice = Some(Notice {
+                            text: "Confirm the migration to the selected directory".into(),
+                            tone: UiTone::Info,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.notice = Some(Notice {
+                            text: format!("Folder picker unavailable: {error}"),
+                            tone: UiTone::Danger,
+                        });
+                    }
+                }
+            }
             "data_dir.migrate.request" => {
                 let target = self
                     .input_text(

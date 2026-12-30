@@ -580,8 +580,11 @@ fn data_location_surface_shows_profile_paths_and_safe_migration_confirmation() {
     clevis_ui::validate_contribution(&surface.contribution).unwrap();
     let text = serde_json::to_string(&surface.contribution).unwrap();
     assert!(text.contains("/srv/clevis/data"));
-    assert!(text.contains("clevis-data v1"));
+    assert!(text.contains("data_dir.pick"));
     assert!(text.contains("DATA_DIR_CHANGE_REQUIRES_STOP"));
+    assert!(text.contains("clevis.data.confirm.panel"));
+    assert!(!text.contains("clevis.data.migrate.guide"));
+    assert!(!text.contains("clevis.data.target"));
     assert!(!text.contains("store_uid"));
 }
 

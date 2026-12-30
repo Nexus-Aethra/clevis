@@ -40,7 +40,7 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> i32 {
     1
 }
 
-fn find_own_window() -> Result<HWND, String> {
+pub(crate) fn find_own_window() -> Result<HWND, String> {
     CANDIDATES.with(|list| list.borrow_mut().clear());
     let pid = std::process::id();
     unsafe {

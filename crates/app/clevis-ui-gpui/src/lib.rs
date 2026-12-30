@@ -2,6 +2,7 @@ mod admin;
 mod app;
 mod components;
 mod control;
+mod folder_picker;
 mod general;
 mod graph;
 mod i18n;
