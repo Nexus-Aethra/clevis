@@ -605,7 +605,7 @@ fn long_compressed_ids_pass_identifier_validation_and_do_not_collide() {
         }),
     };
     let root = UiNode::Column {
-        id: "wrap".into(),
+        id: format!("w{}", "w".repeat(55)), // 56 chars so root + inst_a + child > 120 bytes
         gap: Some(2),
         children: vec![
             UiNode::Component {
