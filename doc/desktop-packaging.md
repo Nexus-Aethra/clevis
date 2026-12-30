@@ -126,7 +126,7 @@ clevis launch system.status --socket .clevis-ui/control.sock
 3. 对 `/ui/render/r-gpui info` 先调用 `activate`，让已有窗口回到前台；
 4. 调用目标 RPC，并记录审计事件（actor `cli`、action `launch`、target entry id、outcome `ok`/`denied`）。
 
-**Kernel 宿主启动流程（现行）**：旧 HostSystem 的 `HostSystem::start` / `run_startup_autostart()` 已删除。现在安装包提供 `clevis-desktop` 引导程序：首次运行初始化 profile，拉起 `clevis-host serve --plugin-dir <install_root>/plugins --default-plugins ui-bridge,ui-renderer`，宿主自动创建并启动 `default` v-kernel，其中 `ui-renderer` 插件打开 GPUI 窗口；`--compact` 通过该 v-kernel 的 `ui-renderer` 配置项 `window_mode` 切换 900×640 小窗。已有 Kernel 进程时只设置配置并重启 `default` 实例。以下旧自动启动记录格式与 `clevis launch` 链路仅作为历史设计保留，当前 Kernel 宿主不执行 host autostart 且 `launch.entries` 返回空列表：
+**Kernel 宿主启动流程（现行）**：旧 HostSystem 的 `HostSystem::start` / `run_startup_autostart()` 已删除。现在安装包提供 `clevis-desktop` 引导程序：首次运行初始化 profile，拉起 `clevis-host serve --plugin-dir <install_root>/plugins --default-plugins ui-bridge,ui-renderer`，宿主自动创建并启动 `default` v-kernel，其中 `ui-renderer` 插件打开 GPUI 窗口；`--compact` 通过该 v-kernel 的 `ui-renderer` 配置项 `window_mode` 切换 900×640 小窗。已有 Kernel 进程时只设置配置并重启 `default` 实例。**Windows 托盘**：`clevis-desktop` 在 Windows 上完成首次引导后不退出，而是创建隐藏窗口与 `Shell_NotifyIconW` 通知区域图标（`share/icons/clevis.ico`），右键菜单提供 `Clevis Host: 运行中/未运行` 状态、`打开主窗口`、`打开小窗 (900×640)`、`重启 Clevis Host`（`host.shutdown` 后重新拉起宿主与默认实例）和 `退出 Clevis`（`host.shutdown` 并移除图标）；双击图标打开主窗口，再次运行 `clevis-desktop`（含 `Clevis Compact` 快捷方式）通过命名互斥量与隐藏窗口消息通知已有托盘重开窗口。以下旧自动启动记录格式与 `clevis launch` 链路仅作为历史设计保留，当前 Kernel 宿主不执行 host autostart 且 `launch.entries` 返回空列表：
 
 1. 扫描 `<autostart_dir>/*.json`（按文件名稳定排序），解析并校验 `AutostartRecord`；
 2. 以已认证的 `cli` 身份 `/common/registry resolve` 对应 `entry_id`；

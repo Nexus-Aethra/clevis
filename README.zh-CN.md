@@ -54,7 +54,7 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 插件进程隔离 | ✅ | `/system/plugin-bridge` 按路径策略把插件 generation 路由到 worker 组；插件内嵌 worker 运行时并以通用 `plugin-process` 模式重启宿主可执行文件（无独立 `clevis-worker` 二进制）；远端 generation 调用经 bridge 转发并走宿主路由与授权 |
 | 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
 | 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化；registry v2 schema 保持不变，自动启动登记使用独立版本化存储 |
-| Kernel 桌面入口 | ✅ | 安装包包含 `clevis-host`（Kernel 宿主）、`clevis-desktop`（GPUI 入口）、CLI 与插件；不再有 headless/旧 HostSystem 模式或宿主启动自动拉起；`clevis-desktop --compact` 通过向已运行 Kernel 的默认 v-kernel 写入 `ui-renderer.window_mode=compact` 切换 900×640 小窗 |
+| Kernel 桌面入口 | ✅ | 安装包包含 `clevis-host`（Kernel 宿主）、`clevis-desktop`（GPUI 入口）、CLI 与插件；不再有 headless/旧 HostSystem 模式或宿主启动自动拉起；`clevis-desktop --compact` 通过向已运行 Kernel 的默认 v-kernel 写入 `ui-renderer.window_mode=compact` 切换 900×640 小窗；Windows 下 `clevis-desktop` 常驻通知区域托盘图标，右键菜单可打开主窗口/小窗、重启 `clevis-host` 或退出，再次启动快捷方式会通知已有托盘重开窗口 |
 | 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v11 |
 | 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`；标准 `rpc initial(bytes) -> bytes` 在加载/重载（及失败回滚恢复）后自动调用，用于恢复 `close` 持久化的内存状态；`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
