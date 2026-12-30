@@ -110,6 +110,7 @@ pub struct ClevisUi {
     kernel_create_open: bool,
     kernel_tree_density: crate::kernel::TreeDensity,
     kernel_detail_plugin: Option<String>,
+    kernel_instance_menu: Option<String>,
     window_title: String,
     multi_window: bool,
     pending: Option<PendingAction>,
@@ -335,6 +336,7 @@ impl ClevisUi {
             kernel_create_open: false,
             kernel_tree_density: crate::kernel::TreeDensity::default(),
             kernel_detail_plugin: None,
+            kernel_instance_menu: None,
             window_title,
             multi_window,
             pending: None,
@@ -634,6 +636,7 @@ impl ClevisUi {
             kernel_create_open: self.kernel_create_open,
             kernel_tree_density: self.kernel_tree_density,
             kernel_detail_plugin: self.kernel_detail_plugin.as_deref(),
+            kernel_instance_menu: self.kernel_instance_menu.as_deref(),
         }
     }
 
@@ -1448,6 +1451,7 @@ impl ClevisUi {
                 }
             }
             "admin.settings.category" => {
+                self.kernel_instance_menu = None;
                 if let Some(category) = payload
                     .as_ref()
                     .and_then(|payload| payload.get("category"))
@@ -1530,6 +1534,7 @@ impl ClevisUi {
                 }
             }
             "kernel.view_instance" => {
+                self.kernel_instance_menu = None;
                 if let Some(id) = payload
                     .as_ref()
                     .and_then(|payload| payload.get("id"))
@@ -1589,6 +1594,24 @@ impl ClevisUi {
             }
             "kernel.sidebar.toggle" => {
                 self.kernel_sidebar_collapsed = !self.kernel_sidebar_collapsed;
+                self.kernel_instance_menu = None;
+            }
+            "kernel.instance.menu.toggle" if payload.is_some() => {
+                let id = payload
+                    .as_ref()
+                    .and_then(|value| value.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !id.is_empty() {
+                    if self.kernel_instance_menu.as_deref() == Some(id) {
+                        self.kernel_instance_menu = None;
+                    } else {
+                        self.kernel_instance_menu = Some(id.to_string());
+                    }
+                }
+            }
+            "kernel.instance.menu.close" => {
+                self.kernel_instance_menu = None;
             }
             "kernel.create.open" => {
                 self.kernel_create_open = true;
@@ -1670,6 +1693,7 @@ impl ClevisUi {
             }
             "vkernel.start" | "vkernel.stop" | "vkernel.enable" | "vkernel.disable"
             | "vkernel.switch" => {
+                self.kernel_instance_menu = None;
                 let id = payload
                     .as_ref()
                     .and_then(|payload| payload.get("id"))
@@ -2159,11 +2183,7 @@ fn render_slot_layout(
     if !left.is_empty() {
         middle = middle.child(render_slot_column(
             "clevis-ui-slot-left",
-            Some(if ui.kernel_sidebar_collapsed {
-                px(52.)
-            } else {
-                px(272.)
-            }),
+            Some(px(272.)),
             &left,
             ui,
             theme,

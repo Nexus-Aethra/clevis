@@ -43,6 +43,7 @@ pub struct AdminView<'a> {
     pub kernel_create_open: bool,
     pub kernel_tree_density: crate::kernel::TreeDensity,
     pub kernel_detail_plugin: Option<&'a str>,
+    pub kernel_instance_menu: Option<&'a str>,
 }
 
 fn id_part(value: &str) -> String {
@@ -2244,10 +2245,10 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     if !view.settings_open {
         return Vec::new();
     }
-    let mut surfaces = vec![
-        top_surface(view),
-        crate::kernel::instance_selector_surface(view),
-    ];
+    let mut surfaces = vec![top_surface(view)];
+    if !view.kernel_sidebar_collapsed {
+        surfaces.push(crate::kernel::instance_selector_surface(view));
+    }
     if view.kernel_create_open {
         surfaces.push(crate::kernel::create_vkernel_surface(view));
     } else {
@@ -2460,6 +2461,7 @@ mod launch_tests {
             kernel_create_open: false,
             kernel_tree_density: crate::kernel::TreeDensity::default(),
             kernel_detail_plugin: None,
+            kernel_instance_menu: None,
         }
     }
 
