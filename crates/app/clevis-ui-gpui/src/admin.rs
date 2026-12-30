@@ -39,6 +39,10 @@ pub struct AdminView<'a> {
     pub kernel_tree_mode: crate::kernel::TreeViewMode,
     pub kernel_tree_folder: &'a str,
     pub kernel_repo_folder: &'a str,
+    pub kernel_sidebar_collapsed: bool,
+    pub kernel_create_open: bool,
+    pub kernel_tree_density: crate::kernel::TreeDensity,
+    pub kernel_detail_plugin: Option<&'a str>,
 }
 
 fn id_part(value: &str) -> String {
@@ -2243,27 +2247,36 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     let mut surfaces = vec![
         top_surface(view),
         crate::kernel::instance_selector_surface(view),
-        crate::kernel::instance_tree_surface(view),
-        crate::kernel::create_vkernel_surface(view),
-        crate::kernel::repo_browser_surface(view),
     ];
-    if view.kernel_tree_mode == crate::kernel::TreeViewMode::Graph {
-        if let Some(center) = center_surface(view) {
-            surfaces.push(center);
-        }
+    if view.kernel_create_open {
+        surfaces.push(crate::kernel::create_vkernel_surface(view));
+    } else {
+        surfaces.push(crate::kernel::instance_tree_surface(view));
+    }
+    surfaces.push(crate::kernel::repo_browser_surface(view));
+    surfaces.push(launch_surface(view));
+    surfaces.push(general::general_surface(view.appearance, view.system_dark));
+    surfaces.push(crate::kernel::data_location_surface(view));
+
+    // Legacy graph/detail/inspector/audit canvases belong to the main window,
+    // not settings. Tagging window = "main" keeps them out of every settings page.
+    let mut main_surfaces: Vec<UiSurface> = Vec::new();
+    if let Some(center) = center_surface(view) {
+        main_surfaces.push(center);
     }
     if let Some(snapshot) = view.snapshot {
         let target = view.focused.or(view.selected);
         if let Some(plugin) = selected_plugin(snapshot, target) {
-            surfaces.push(inspector_surface(view, plugin));
+            main_surfaces.push(inspector_surface(view, plugin));
         }
     }
     if view.show_activity {
-        surfaces.push(audit_surface(view));
+        main_surfaces.push(audit_surface(view));
     }
-    surfaces.push(launch_surface(view));
-    surfaces.push(general::general_surface(view.appearance, view.system_dark));
-    surfaces.push(crate::kernel::data_location_surface(view));
+    for mut surface in main_surfaces {
+        surface.contribution.window = "main".into();
+        surfaces.push(surface);
+    }
     surfaces
 }
 
@@ -2443,6 +2456,10 @@ mod launch_tests {
             kernel_tree_mode: crate::kernel::TreeViewMode::default(),
             kernel_tree_folder: "",
             kernel_repo_folder: "",
+            kernel_sidebar_collapsed: false,
+            kernel_create_open: false,
+            kernel_tree_density: crate::kernel::TreeDensity::default(),
+            kernel_detail_plugin: None,
         }
     }
 
@@ -2499,7 +2516,11 @@ mod launch_tests {
             .filter(|surface| {
                 !matches!(
                     surface.contribution.surface_id.as_str(),
-                    "clevis.launch" | "clevis.general" | "clevis.kernel" | "clevis.data"
+                    "clevis.launch"
+                        | "clevis.general"
+                        | "clevis.kernel"
+                        | "clevis.kernel.repo"
+                        | "clevis.data"
                 )
             })
             .collect();

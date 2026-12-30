@@ -325,9 +325,16 @@ try:
     wait_element("alpha", "shell.settings.category.data")
     click("alpha", "shell.settings.category.core")
     wait_element_gone("alpha", "shell.settings.category.kernel")
-    wait_element("alpha", "local:clevis.instances.refresh")
+    wait_element("alpha", "local:clevis.instances.toggle")
+    wait_element("alpha", "local:clevis.instances.create")
+    # Plugin repo has its own dedicated settings page now
+    click("alpha", "shell.settings.category.repo")
     wait_element("alpha", "local:clevis.repo.refresh")
+    click("alpha", "shell.settings.category.core")
+    # Plus button opens the standalone create page
+    click("alpha", "local:clevis.instances.create")
     wait_element("alpha", "local:clevis.kernel.create.id")
+    wait_element("alpha", "local:clevis.kernel.create.back")
     wait_element("alpha", "local:clevis.kernel.row.alpha.stop", predicate=lambda item: item["disabled"] is False)
     alpha_start = wait_element("alpha", "local:clevis.kernel.row.alpha.start")
     assert alpha_start["disabled"] is True, alpha_start
@@ -336,7 +343,13 @@ try:
     if alpha_switch["disabled"]:
         pass
     else:
-        click("alpha", "local:clevis.kernel.row.alpha.switch")
+        alpha_item = wait_until(
+        "alpha item in sidebar",
+        lambda: next((e for e in elements("alpha")[0] if e["id"].startswith("local:clevis.instances.item.alpha_")), None),
+    )
+    click("alpha", alpha_item["id"])
+    alpha_switch_el = wait_element("alpha", "local:clevis.kernel.row.alpha.switch", predicate=lambda i: not i["disabled"])
+    click("alpha", alpha_switch_el["id"])
     wait_until(
         "alpha becomes current",
         lambda: vk(["list"]) if vk(["list"])["current"] == "alpha" else None,
@@ -403,7 +416,13 @@ try:
         lambda: vk(["list"]) if vk(["list"])["current"] == "beta" else None,
     )
     wait_element("alpha", "local:clevis.kernel.row.beta.switch", predicate=lambda item: item["disabled"] is True)
-    click("alpha", "local:clevis.kernel.row.alpha.switch")
+    alpha_item = wait_until(
+        "alpha item in sidebar",
+        lambda: next((e for e in elements("alpha")[0] if e["id"].startswith("local:clevis.instances.item.alpha_")), None),
+    )
+    click("alpha", alpha_item["id"])
+    alpha_switch_el = wait_element("alpha", "local:clevis.kernel.row.alpha.switch", predicate=lambda i: not i["disabled"])
+    click("alpha", alpha_switch_el["id"])
     wait_until(
         "current alpha",
         lambda: vk(["list"]) if vk(["list"])["current"] == "alpha" else None,

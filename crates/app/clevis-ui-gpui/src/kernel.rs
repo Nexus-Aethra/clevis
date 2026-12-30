@@ -1,9 +1,9 @@
-//! Unified settings page for instances, their plugin trees and the plugin repo.
+//! Settings surfaces for the instance tree (`core`), the standalone plugin
+//! repository page (`repo`) and data location (`data`).
 //!
 //! Data comes from the kernel control plane through the UI worker:
-//! `vkernel.list`, `vkernel.plugins`, `kernel.services`, `kernel.plugins`,
-//! `kernel.repo_catalog`, `data_dir.show`. Mutations go through `vkernel.*` /
-//! `data_dir.migrate`. All instance-related panels live in one merged category.
+//! `vkernel.list`, `vkernel.plugins`, `kernel.plugins`, `kernel.repo_catalog`,
+//! `data_dir.show`. Mutations go through `vkernel.*` / `data_dir.migrate`.
 
 mod data;
 mod explorer;
@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 pub const DATA_SETTINGS_CATEGORY: &str = "data";
+pub const REPO_SETTINGS_CATEGORY: &str = "repo";
 
 /// View mode for the selected instance's plugin tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,7 +35,14 @@ pub enum TreeViewMode {
     #[default]
     Folders,
     Tree,
-    Graph,
+}
+
+/// Density of plugin rows inside the instance tree body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TreeDensity {
+    #[default]
+    Brief,
+    Detailed,
 }
 
 /// Complete control-plane view polled by the UI worker. Errors keep the last
@@ -49,7 +57,7 @@ pub struct KernelUiState {
     pub plugins_error: Option<String>,
     pub repo: Option<RepoCatalogResponse>,
     pub repo_error: Option<String>,
-    /// Plugin tree for the instance currently selected in the Core page.
+    /// Plugin tree for the instance currently selected in the Core sidebar.
     pub plugin_tree: Option<VKernelPluginTreeResponse>,
     pub plugin_tree_error: Option<String>,
     pub data_dir: Option<DataDirInfo>,

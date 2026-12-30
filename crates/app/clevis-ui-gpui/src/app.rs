@@ -106,6 +106,10 @@ pub struct ClevisUi {
     kernel_tree_mode: crate::kernel::TreeViewMode,
     kernel_tree_folder: String,
     kernel_repo_folder: String,
+    kernel_sidebar_collapsed: bool,
+    kernel_create_open: bool,
+    kernel_tree_density: crate::kernel::TreeDensity,
+    kernel_detail_plugin: Option<String>,
     window_title: String,
     multi_window: bool,
     pending: Option<PendingAction>,
@@ -327,6 +331,10 @@ impl ClevisUi {
             kernel_tree_mode: crate::kernel::TreeViewMode::default(),
             kernel_tree_folder: String::new(),
             kernel_repo_folder: String::new(),
+            kernel_sidebar_collapsed: false,
+            kernel_create_open: false,
+            kernel_tree_density: crate::kernel::TreeDensity::default(),
+            kernel_detail_plugin: None,
             window_title,
             multi_window,
             pending: None,
@@ -622,16 +630,23 @@ impl ClevisUi {
             kernel_tree_mode: self.kernel_tree_mode,
             kernel_tree_folder: &self.kernel_tree_folder,
             kernel_repo_folder: &self.kernel_repo_folder,
+            kernel_sidebar_collapsed: self.kernel_sidebar_collapsed,
+            kernel_create_open: self.kernel_create_open,
+            kernel_tree_density: self.kernel_tree_density,
+            kernel_detail_plugin: self.kernel_detail_plugin.as_deref(),
         }
     }
 
     fn settings_categories_with(&self, local: &[UiSurface]) -> Vec<String> {
         settings_categories(
-            local.iter().chain(
-                self.remote_surfaces
-                    .iter()
-                    .filter(|surface| surface.contribution.window == "settings"),
-            ),
+            local
+                .iter()
+                .filter(|surface| surface.contribution.window == "settings")
+                .chain(
+                    self.remote_surfaces
+                        .iter()
+                        .filter(|surface| surface.contribution.window == "settings"),
+                ),
         )
     }
 
@@ -738,10 +753,10 @@ impl ClevisUi {
                     editable: None,
                 });
             }
-            for surface in local
-                .iter()
-                .filter(|surface| surface.contribution.category_or_default() == active.as_str())
-            {
+            for surface in local.iter().filter(|surface| {
+                surface.contribution.window == "settings"
+                    && surface.contribution.category_or_default() == active.as_str()
+            }) {
                 collect_surface_elements(surface, &ActionOrigin::Local, &mut elements);
             }
             let mut remote: Vec<&UiSurface> = self
@@ -1439,6 +1454,7 @@ impl ClevisUi {
                     .and_then(Value::as_str)
                 {
                     self.settings.select_category(category);
+                    self.kernel_create_open = false;
                 }
             }
             "admin.graph.zoom_in" => {
@@ -1524,6 +1540,8 @@ impl ClevisUi {
                 {
                     self.kernel_view_instance = Some(id.clone());
                     self.kernel_tree_folder.clear();
+                    self.kernel_create_open = false;
+                    self.kernel_detail_plugin = None;
                     let _ = self.cmd_tx.send(WorkerCommand::SelectKernelView { id });
                 }
             }
@@ -1535,7 +1553,6 @@ impl ClevisUi {
                 {
                     self.kernel_tree_mode = match mode {
                         "tree" => crate::kernel::TreeViewMode::Tree,
-                        "graph" => crate::kernel::TreeViewMode::Graph,
                         _ => crate::kernel::TreeViewMode::Folders,
                     };
                 }
@@ -1547,13 +1564,17 @@ impl ClevisUi {
                     .and_then(Value::as_str)
                 {
                     self.kernel_tree_folder = clean_folder_path(path);
-                    if payload
+                    self.kernel_detail_plugin = None;
+                    if let Some(mode) = payload
                         .as_ref()
                         .and_then(|value| value.get("mode"))
                         .and_then(Value::as_str)
-                        == Some("folders")
                     {
-                        self.kernel_tree_mode = crate::kernel::TreeViewMode::Folders;
+                        self.kernel_tree_mode = match mode {
+                            "tree" => crate::kernel::TreeViewMode::Tree,
+                            "folders" => crate::kernel::TreeViewMode::Folders,
+                            _ => self.kernel_tree_mode,
+                        };
                     }
                 }
             }
@@ -1564,6 +1585,41 @@ impl ClevisUi {
                     .and_then(Value::as_str)
                 {
                     self.kernel_repo_folder = clean_folder_path(path);
+                }
+            }
+            "kernel.sidebar.toggle" => {
+                self.kernel_sidebar_collapsed = !self.kernel_sidebar_collapsed;
+            }
+            "kernel.create.open" => {
+                self.kernel_create_open = true;
+            }
+            "kernel.create.close" => {
+                self.kernel_create_open = false;
+            }
+            "kernel.tree.density" => {
+                self.kernel_tree_density = match payload
+                    .as_ref()
+                    .and_then(|value| value.get("density"))
+                    .and_then(Value::as_str)
+                {
+                    Some("detailed") => crate::kernel::TreeDensity::Detailed,
+                    _ => crate::kernel::TreeDensity::Brief,
+                };
+            }
+            "kernel.tree.plugin" => {
+                let plugin_id = payload
+                    .as_ref()
+                    .and_then(|value| value.get("plugin_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if plugin_id.is_empty()
+                    || self.kernel_detail_plugin.as_deref() == Some(plugin_id.as_str())
+                {
+                    self.kernel_detail_plugin = None;
+                } else {
+                    self.kernel_detail_plugin = Some(plugin_id);
                 }
             }
             "kernel.create" => {
@@ -1595,6 +1651,8 @@ impl ClevisUi {
                     }
                     self.kernel_view_instance = Some(id.clone());
                     self.kernel_tree_folder.clear();
+                    self.kernel_create_open = false;
+                    self.kernel_detail_plugin = None;
                     let _ = self
                         .cmd_tx
                         .send(WorkerCommand::SelectKernelView { id: id.clone() });
@@ -2101,7 +2159,11 @@ fn render_slot_layout(
     if !left.is_empty() {
         middle = middle.child(render_slot_column(
             "clevis-ui-slot-left",
-            Some(px(272.)),
+            Some(if ui.kernel_sidebar_collapsed {
+                px(52.)
+            } else {
+                px(272.)
+            }),
             &left,
             ui,
             theme,
@@ -2656,7 +2718,10 @@ impl Render for ClevisUi {
                 effective_settings_category(self.settings.category(), &categories).to_string();
             let mut entries: Vec<(UiSurface, ActionOrigin)> = local
                 .into_iter()
-                .filter(|surface| surface.contribution.category_or_default() == active.as_str())
+                .filter(|surface| {
+                    surface.contribution.window == "settings"
+                        && surface.contribution.category_or_default() == active.as_str()
+                })
                 .map(|surface| (surface, ActionOrigin::Local))
                 .collect();
             let remote: Vec<UiSurface> = self

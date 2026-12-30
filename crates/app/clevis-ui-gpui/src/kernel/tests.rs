@@ -5,7 +5,7 @@ use crate::admin::AdminView;
 use crate::model::DetailPage;
 use crate::render::AppearanceSettings;
 use clevis_rpc::{VKernelInfo, VKernelPluginNode, VKernelPluginTreeResponse};
-use clevis_ui::{UiIcon, UiNode, UiSlot, UiTone};
+use clevis_ui::{UiIcon, UiNode, UiSlot, UiSurface, UiTone};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -76,6 +76,10 @@ fn view_with<'a>(
         kernel_tree_mode: TreeViewMode::Folders,
         kernel_tree_folder: "",
         kernel_repo_folder: "",
+        kernel_sidebar_collapsed: false,
+        kernel_create_open: false,
+        kernel_tree_density: TreeDensity::default(),
+        kernel_detail_plugin: None,
     }
 }
 
@@ -137,7 +141,7 @@ fn alpha_tree_plugins() -> Vec<VKernelPluginNode> {
 }
 
 #[test]
-fn instance_selector_lists_instances_and_kernel_services_in_core() {
+fn instance_selector_lists_instances_with_activity_buttons_and_no_services_card() {
     let state = KernelUiState {
         list: Some(sample_list()),
         services: Some(KernelServicesResponse {
@@ -162,44 +166,38 @@ fn instance_selector_lists_instances_and_kernel_services_in_core() {
     assert_eq!(surface.contribution.slot, UiSlot::Left);
     clevis_ui::validate_contribution(&surface.contribution).unwrap();
 
-    let items: Vec<&UiNode> = nodes(&surface.contribution.root)
-        .into_iter()
-        .filter(|node| matches!(node, UiNode::ListItem { action, .. } if action == "kernel.view_instance"))
-        .collect();
-    assert_eq!(items.len(), 2);
-    let mut beta_selected = false;
-    for item in items {
-        if let UiNode::ListItem {
-            payload, selected, ..
-        } = item
-        {
-            if payload
-                .as_ref()
-                .and_then(|p| p.get("id"))
-                .and_then(|v| v.as_str())
-                == Some("beta")
-            {
-                beta_selected = *selected;
-            }
-        }
-    }
-    assert!(
-        beta_selected,
-        "viewed instance must be highlighted in selector"
-    );
     let text = serde_json::to_string(&surface.contribution).unwrap();
-    assert!(text.contains("nexusdb"));
+    assert!(!text.contains("clevis.kernel.services.panel"));
+    assert!(text.contains("kernel.create.open"));
+    assert!(text.contains("kernel.sidebar.toggle"));
+    assert!(text.contains("clevis.kernel.row.beta.start"));
     assert!(!text.contains("store_uid"));
 
-    let unavailable = KernelUiState {
-        list_error: Some("UNKNOWN_CONTROL_METHOD: vkernel.list".into()),
-        ..Default::default()
+    // Selected instance switch buttons live in the tree body, not selector.
+    let view_beta = AdminView {
+        kernel_view_instance: Some("alpha"),
+        ..view
     };
-    let view = view_with(&unavailable, &selected, None, None);
-    let surface = instance_selector_surface(&view);
-    let text = serde_json::to_string(&surface.contribution).unwrap();
-    assert!(text.contains("clevis.kernel.unavailable.panel"));
-    assert!(text.contains("UNKNOWN_CONTROL_METHOD"));
+    let alpha_surface = instance_selector_surface(&view_beta);
+    let text_alpha = serde_json::to_string(&alpha_surface.contribution).unwrap();
+    assert!(text_alpha.contains("clevis.kernel.row.alpha.start"));
+    assert!(!text_alpha.contains("clevis.kernel.row.beta.start"));
+
+    // Collapsed sidebar shrinks to icon/short buttons and still offers expand + create.
+    let mut collapsed_view = view;
+    collapsed_view.kernel_sidebar_collapsed = true;
+    let collapsed = instance_selector_surface(&collapsed_view);
+    clevis_ui::validate_contribution(&collapsed.contribution).unwrap();
+    let collapsed_nodes = nodes(&collapsed.contribution.root);
+    assert!(!collapsed_nodes
+        .iter()
+        .any(|node| matches!(node, UiNode::ListItem { .. })));
+    assert!(collapsed_nodes.iter().any(
+        |node| matches!(node, UiNode::Button { action, label, .. } if action == "kernel.sidebar.toggle" && label == "»")
+    ));
+    assert!(collapsed_nodes.iter().any(
+        |node| matches!(node, UiNode::Button { action, .. } if action == "kernel.create.open")
+    ));
 }
 
 #[test]
@@ -249,7 +247,11 @@ fn instance_tree_folders_mode_browses_folders_and_switches_instances() {
     let surface = instance_tree_surface(&view);
     let text = serde_json::to_string(&surface.contribution).unwrap();
     assert!(text.contains("r-gpui"));
+    view.kernel_tree_density = TreeDensity::Detailed;
+    let surface = instance_tree_surface(&view);
+    let text = serde_json::to_string(&surface.contribution).unwrap();
     assert!(text.contains("/ui/render/r-gpui"));
+    view.kernel_tree_density = TreeDensity::Brief;
 
     // Switching inspected instance to beta renders beta's tree and ignores alpha's.
     let mut state2 = state.clone();
@@ -274,7 +276,7 @@ fn instance_tree_folders_mode_browses_folders_and_switches_instances() {
     assert!(text.contains("\"title\":\"demo\""), "{text}");
     assert!(!text.contains("r-gpui"));
     assert!(!text.contains("plugin-bridge"));
-    assert!(text.contains("clevis.kernel.row.beta.switch"));
+    assert!(!text.contains("clevis.kernel.row.beta.switch"));
     view.kernel_tree_folder = "/demo";
     let surface = instance_tree_surface(&view);
     let text = serde_json::to_string(&surface.contribution).unwrap();
@@ -282,7 +284,7 @@ fn instance_tree_folders_mode_browses_folders_and_switches_instances() {
 }
 
 #[test]
-fn instance_tree_modes_render_indented_tree_and_graph_and_cap_budget() {
+fn instance_tree_modes_render_indented_tree_and_density_modes_and_cap_budget() {
     let mut plugins = alpha_tree_plugins();
     for index in 0..120 {
         plugins.push(VKernelPluginNode {
@@ -323,17 +325,37 @@ fn instance_tree_modes_render_indented_tree_and_graph_and_cap_budget() {
         .collect();
     assert!(depths.iter().any(|d| d.unwrap_or(0) >= 1));
 
-    view.kernel_tree_mode = TreeViewMode::Graph;
-    let surface = instance_tree_surface(&view);
-    clevis_ui::validate_contribution(&surface.contribution).unwrap();
-    let graph_nodes: Vec<&UiNode> = nodes(&surface.contribution.root)
-        .into_iter()
-        .filter(|node| matches!(node, UiNode::Graph { .. }))
-        .collect();
-    assert_eq!(graph_nodes.len(), 1);
-    if let UiNode::Graph { nodes, .. } = graph_nodes[0] {
-        assert!(nodes.len() <= 64, "graph protocol allows at most 64 nodes");
-    }
+    // Brief vs Detailed density render different plugin row shapes.
+    view.kernel_tree_mode = TreeViewMode::Folders;
+    view.kernel_tree_folder = "/common".into();
+    view.kernel_tree_density = TreeDensity::Brief;
+    let brief = instance_tree_surface(&view);
+    clevis_ui::validate_contribution(&brief.contribution).unwrap();
+    let brief_items = nodes(&brief.contribution.root);
+    assert!(brief_items.iter().any(|node| matches!(
+        node,
+        UiNode::ListItem { action, subtitle, .. }
+            if action == "kernel.tree.plugin" && subtitle.is_none()
+    )));
+    view.kernel_tree_density = TreeDensity::Detailed;
+    let detailed = instance_tree_surface(&view);
+    clevis_ui::validate_contribution(&detailed.contribution).unwrap();
+    let detailed_nodes = nodes(&detailed.contribution.root);
+    assert!(!detailed_nodes.iter().any(|node| matches!(
+        node,
+        UiNode::ListItem { action, .. } if action == "kernel.tree.plugin"
+    )));
+    assert!(detailed_nodes.iter().any(|node| matches!(
+        node,
+        UiNode::Button { action, .. } if action == "kernel.tree.plugin"
+    )));
+
+    // Selecting a plugin renders its inline detail card without touching layout slots.
+    view.kernel_detail_plugin = Some("storage".into());
+    let detail_view = instance_tree_surface(&view);
+    assert!(nodes(&detail_view.contribution.root).iter().any(
+        |node| matches!(node, UiNode::Panel { id, .. } if id == "clevis.instance.tree.detail.panel")
+    ));
 }
 
 #[test]
@@ -373,6 +395,7 @@ fn create_surface_only_offers_vkernel_catalog_buttons() {
     assert_eq!(buttons.len(), 2);
     let text = serde_json::to_string(&surface.contribution).unwrap();
     assert!(text.contains("clevis.kernel.create.submit"));
+    assert!(text.contains("kernel.create.close"));
     assert!(!text.contains("plugins-repo"));
     assert!(!text.contains("store_uid"));
 }
@@ -413,8 +436,11 @@ fn repo_browser_groups_by_repo_folders_and_toggles_vkernel_plugins() {
     selected.insert("storage".to_string());
     let view = view_with(&state, &selected, None, None);
     let surface = repo_browser_surface(&view);
-    assert_eq!(surface.contribution.category.as_deref(), Some("core"));
-    assert_eq!(surface.contribution.slot, UiSlot::Right);
+    assert_eq!(
+        surface.contribution.category.as_deref(),
+        Some(REPO_SETTINGS_CATEGORY)
+    );
+    assert_eq!(surface.contribution.slot, UiSlot::Center);
     clevis_ui::validate_contribution(&surface.contribution).unwrap();
     let text = serde_json::to_string(&surface.contribution).unwrap();
     assert!(text.contains("rev 3"));
@@ -557,11 +583,7 @@ fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
     let mut view = view_with(&state, &selected, None, None);
     view.kernel_view_instance = Some("alpha");
 
-    for mode in [
-        TreeViewMode::Folders,
-        TreeViewMode::Tree,
-        TreeViewMode::Graph,
-    ] {
+    for mode in [TreeViewMode::Folders, TreeViewMode::Tree] {
         view.kernel_tree_mode = mode;
         let surface = instance_tree_surface(&view);
         clevis_ui::validate_contribution(&surface.contribution)
@@ -573,4 +595,43 @@ fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
     let surface = instance_tree_surface(&view);
     let text = serde_json::to_string(&surface.contribution).unwrap();
     assert!(text.contains("clevis.folder.items.capped"));
+}
+
+#[test]
+fn local_surfaces_route_repo_and_create_pages_without_polluting_core_body() {
+    let state = KernelUiState {
+        list: Some(sample_list()),
+        plugin_tree: Some(sample_tree("alpha", true, alpha_tree_plugins())),
+        ..Default::default()
+    };
+    let selected = BTreeSet::new();
+    let mut view = view_with(&state, &selected, None, None);
+
+    let normal = crate::admin::local_surfaces(&view);
+    let ids: Vec<&str> = normal
+        .iter()
+        .map(|surface| surface.contribution.surface_id.as_str())
+        .collect();
+    assert!(ids.contains(&"clevis.instance.tree"));
+    assert!(!ids.contains(&"clevis.kernel.create.surface"));
+    assert!(!ids.contains(&"clevis.audit"));
+    assert!(!ids.contains(&"clevis.inspector"));
+    assert!(!ids.contains(&"clevis.map"));
+    assert_eq!(
+        settings_categories_test_ids(&normal),
+        vec!["core", "data", "general", "launch", "repo"]
+    );
+
+    view.kernel_create_open = true;
+    let creating = crate::admin::local_surfaces(&view);
+    let ids: Vec<&str> = creating
+        .iter()
+        .map(|surface| surface.contribution.surface_id.as_str())
+        .collect();
+    assert!(ids.contains(&"clevis.kernel.create.surface"));
+    assert!(!ids.contains(&"clevis.instance.tree"));
+}
+
+fn settings_categories_test_ids(surfaces: &[UiSurface]) -> Vec<String> {
+    crate::model::settings_categories(surfaces)
 }

@@ -157,6 +157,25 @@ pub(super) fn panel(
     }
 }
 
+pub(super) fn panel_grow(
+    id: &str,
+    tone: Option<UiTone>,
+    title: Option<&str>,
+    children: Vec<UiNode>,
+) -> UiNode {
+    UiNode::Panel {
+        id: id.into(),
+        title: title.map(i18n::localize),
+        tone,
+        grow: true,
+        padding: None,
+        max_width: None,
+        align: None,
+        elevated: false,
+        children,
+    }
+}
+
 pub(super) fn text_input(
     id: &str,
     label: &str,
