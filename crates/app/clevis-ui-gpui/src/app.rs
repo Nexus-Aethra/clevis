@@ -1651,6 +1651,8 @@ impl ClevisUi {
                     }
                     self.kernel_view_instance = Some(id.clone());
                     self.kernel_tree_folder.clear();
+                    self.kernel_create_open = false;
+                    self.kernel_detail_plugin = None;
                     let _ = self
                         .cmd_tx
                         .send(WorkerCommand::SelectKernelView { id: id.clone() });
