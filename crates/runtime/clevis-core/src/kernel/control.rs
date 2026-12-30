@@ -148,9 +148,9 @@ pub fn handle_control(
                 })?;
             let mut entries = Vec::new();
             for entry in catalog.entries.values() {
-                if entry.layer == clevis_manifest::Layer::KernelInternal {
-                    continue;
-                }
+                // Repository browser lists every catalog package by its mount
+                // path (including plugins-repo itself); the UI marks layer and
+                // only offers v-kernel plugins for instance selection.
                 let mount = display_mount_path(
                     entry.manifest.plugin.mount.as_deref(),
                     &entry.plugin_id,
