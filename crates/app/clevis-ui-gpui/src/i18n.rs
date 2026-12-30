@@ -80,6 +80,7 @@ fn localize_zh(text: &str) -> String {
         "Open" => "打开".into(),
         "Instance actions" => "实例操作".into(),
         "Close" => "关闭".into(),
+        "components" => "组件模板".into(),
         "Tree" => "树形视图".into(),
         "Folders" => "文件夹".into(),
         "Graph" => "关系图".into(),

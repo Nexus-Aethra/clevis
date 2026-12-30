@@ -1,6 +1,6 @@
 use super::*;
 use clevis_kernel_api::{
-    decode_response, encode_request, DataError, DataErrorCode, KernelDataRequest,
+    decode_response, encode_request, DataError, DataErrorCode, KernelDataOp, KernelDataRequest,
     KernelDataResponse, KERNEL_DATA_PROTOCOL_VERSION,
 };
 
@@ -69,6 +69,34 @@ impl HostContext {
             });
             Err(RpcError::new(error.code.as_str(), error.message))
         }
+    }
+
+    /// Checks whether `target_plugin` (or the calling plugin itself when `None`)
+    /// has an effective runtime permission grant on `service` via the kernel's
+    /// capability query channel on the existing `kernel_data_call` HostApi.
+    pub fn plugin_permission_allowed(
+        &self,
+        target_plugin: Option<&str>,
+        service: &str,
+    ) -> Result<bool, RpcError> {
+        static NEXT_PERMISSION_QUERY_ID: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_PERMISSION_QUERY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let request = KernelDataRequest::new(
+            id,
+            KernelDataOp::CheckPermission {
+                target: target_plugin.map(str::to_string),
+                service: service.to_string(),
+            },
+        );
+        let response = self.kernel_data_call(&request)?;
+        Ok(response
+            .payload
+            .as_deref()
+            .and_then(|bytes| bytes.first())
+            .copied()
+            .unwrap_or(0)
+            != 0)
     }
 
     /// Calls a selected, pinned kernel-public service logical interface.

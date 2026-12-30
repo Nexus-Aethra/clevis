@@ -6,12 +6,13 @@ mod state;
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 use clevis_ui::{
-    validate_action_callback_response, validate_identifier, ActionCallbackResponse, ActionRequest,
-    MountCheckRequest, PublishRequest, RemoveRequest, SyncRequest, MAX_RENDERER_REQUEST_BYTES,
+    expand_contribution, has_component_templates, validate_action_callback_response,
+    validate_identifier, ActionCallbackResponse, ActionRequest, MountCheckRequest, PublishRequest,
+    RemoveRequest, SyncRequest, MAX_RENDERER_REQUEST_BYTES,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use state::BridgeCore;
+use state::{component_permission_error, BridgeCore};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,11 +22,18 @@ struct UiBridge {
 }
 
 impl UiBridge {
+    fn allow_component_templates(&self, plugin_id: &str) -> bool {
+        self.host
+            .plugin_permission_allowed(Some(plugin_id), clevis_ui::UI_COMPONENT_TEMPLATE_PERMISSION)
+            .unwrap_or(false)
+    }
+
     fn handle_publish(&mut self, caller: &str, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
         ensure_contributor(caller)?;
         ensure_not_self(caller)?;
         let request: PublishRequest = decode_json(payload)?;
-        let response = self.core.publish(caller, request)?;
+        let allow = self.allow_component_templates(caller);
+        let response = self.core.publish_with_permissions(caller, request, allow)?;
         encode_json(&response)
     }
 
@@ -33,9 +41,17 @@ impl UiBridge {
         ensure_contributor(caller)?;
         ensure_not_self(caller)?;
         let request: MountCheckRequest = decode_json(payload)?;
-        clevis_ui::validate_contribution(&request.contribution)
+        let mut contribution = request.contribution;
+        if has_component_templates(&contribution) {
+            if !self.allow_component_templates(caller) {
+                return Err(component_permission_error(caller));
+            }
+            contribution = expand_contribution(&contribution)
+                .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        }
+        clevis_ui::validate_contribution(&contribution)
             .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
-        encode_json(&self.core.check_mount(caller, &request.contribution))
+        encode_json(&self.core.check_mount(caller, &contribution))
     }
 
     fn handle_remove(&mut self, caller: &str, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
@@ -90,12 +106,25 @@ impl UiBridge {
                     error
                 }
             })?;
-        let callback: ActionCallbackResponse = serde_json::from_slice(&reply).map_err(|error| {
-            RpcError::new(
-                "BAD_RESPONSE",
-                format!("decode action callback response: {error}"),
-            )
-        })?;
+        let mut callback: ActionCallbackResponse =
+            serde_json::from_slice(&reply).map_err(|error| {
+                RpcError::new(
+                    "BAD_RESPONSE",
+                    format!("decode action callback response: {error}"),
+                )
+            })?;
+        if let Some(updated) = callback.updated.take() {
+            if has_component_templates(&updated) {
+                if !self.allow_component_templates(&prepared.owner) {
+                    return Err(component_permission_error(&prepared.owner));
+                }
+                let expanded = expand_contribution(&updated)
+                    .map_err(|message| RpcError::new("INVALID_RESPONSE", message))?;
+                callback.updated = Some(expanded);
+            } else {
+                callback.updated = Some(updated);
+            }
+        }
         validate_action_callback_response(&callback, &prepared.surface_id)
             .map_err(|message| RpcError::new("INVALID_RESPONSE", message))?;
         if let Some(updated) = callback.updated {

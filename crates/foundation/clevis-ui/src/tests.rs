@@ -35,6 +35,7 @@ fn contribution(slot: UiSlot, children: Vec<UiNode>) -> UiContribution {
             elevated: false,
             children,
         },
+        components: Vec::new(),
     }
 }
 
@@ -106,6 +107,7 @@ fn validates_control_characters_and_limits() {
     }
     let doc = UiContribution {
         root: deep,
+        components: Vec::new(),
         ..contribution(UiSlot::Center, Vec::new())
     };
     assert!(validate_contribution(&doc)
@@ -337,6 +339,7 @@ fn snapshot_ordering_is_deterministic() {
             surface_id: surface_id.into(),
             slot,
             order,
+            components: Vec::new(),
             ..contribution(slot, Vec::new())
         },
     };
@@ -413,6 +416,7 @@ fn snapshot_ordering_groups_settings_categories() {
             window: "settings".into(),
             category: category.map(str::to_string),
             surface_id: owner.into(),
+            components: Vec::new(),
             ..contribution(UiSlot::Center, Vec::new())
         },
     };
@@ -1016,6 +1020,7 @@ fn legacy_documents_omit_chrome_and_new_fields() {
 fn image_and_svg_nodes_validate_and_round_trip() {
     let doc = UiContribution {
         chrome: Some(UiChrome::Plain),
+        components: Vec::new(),
         ..contribution(UiSlot::Center, vec![image_node("pic"), svg_node("glyph")])
     };
     validate_contribution(&doc).unwrap();

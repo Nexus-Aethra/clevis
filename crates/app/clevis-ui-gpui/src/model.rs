@@ -240,6 +240,7 @@ mod tests {
                     text: owner.into(),
                     style: UiTextStyle::Body,
                 },
+                components: Vec::new(),
             },
         }
     }

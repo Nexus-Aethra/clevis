@@ -110,6 +110,12 @@ fn validate_gap(gap: Option<u8>, label: &str) -> Result<(), String> {
 
 /// Validates a contribution against protocol v1 limits and node rules.
 pub fn validate_contribution(contribution: &UiContribution) -> Result<(), String> {
+    if !contribution.components.is_empty() {
+        return Err(
+            "contribution.components must be expanded with expand_contribution before validation"
+                .into(),
+        );
+    }
     if contribution.protocol != UI_PROTOCOL_VERSION {
         return Err(format!(
             "unsupported UI protocol version {} (expected {UI_PROTOCOL_VERSION})",
@@ -989,6 +995,12 @@ fn validate_node(
             for child in children {
                 validate_node(child, depth + 1, in_overlay, stats)?;
             }
+        }
+        UiNode::Component { .. } | UiNode::Each { .. } | UiNode::If { .. } => {
+            return Err(format!(
+                "node {} uses a template primitive (component/each/if) that must be expanded before validation",
+                node.id()
+            ));
         }
     }
     Ok(())

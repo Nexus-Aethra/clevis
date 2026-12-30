@@ -938,6 +938,13 @@ impl KernelCore {
                     .map_err(|error| self.map_store_error(ctx, error))?;
                 bincode_payload(&deleted)
             }
+            KernelDataOp::CheckPermission { .. } => {
+                info.object = "permission.check".into();
+                Err(DataError::new(
+                    DataErrorCode::AccessDenied,
+                    "permission introspection requires host capability query context",
+                ))
+            }
         }
     }
 
@@ -1273,5 +1280,6 @@ fn op_label(op: &KernelDataOp) -> &'static str {
         KernelDataOp::BlobPut { .. } => "blob.put",
         KernelDataOp::BlobGet { .. } => "blob.get",
         KernelDataOp::BlobDelete { .. } => "blob.delete",
+        KernelDataOp::CheckPermission { .. } => "permission.check",
     }
 }

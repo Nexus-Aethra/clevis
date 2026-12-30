@@ -20,6 +20,9 @@ const FIXTURE_RIGHT: &str = "demo.codex.right";
 const FIXTURE_PET: &str = "demo.pet";
 
 mod codex_page;
+mod l1_template;
+
+use l1_template::{build_l1_contribution, handle_l1_action, L1_SURFACE_ID};
 const FIXTURE_SURFACES: [&str; 4] = [FIXTURE_LEFT, FIXTURE_CENTER, FIXTURE_RIGHT, FIXTURE_PET];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,8 @@ struct UiDemo {
     fixture: bool,
     pet_clicks: u64,
     last_media: Option<String>,
+    l1_clicks: u64,
+    l1_published: bool,
 }
 
 impl UiDemo {
@@ -231,6 +236,7 @@ fn build_contribution(
                     ],
                 }],
             },
+            components: Vec::new(),
         }
 }
 
@@ -250,6 +256,7 @@ fn fixture_contribution(
         slot,
         order,
         root,
+        components: Vec::new(),
     }
 }
 
@@ -360,6 +367,52 @@ impl UiDemo {
     fn publish_best_effort(&mut self) {
         if let Err(error) = self.publish() {
             self.last_error = Some(error.to_string());
+        }
+    }
+
+    /// Publishes the L1 custom component example surface. Without the granted
+    /// `/ui/custom-components` permission ui-bridge answers
+    /// PERMISSION_DENIED; in that case keep only the standard demo surface and
+    /// remove any previously published template surface.
+    fn sync_l1(&mut self) {
+        let request = PublishRequest {
+            contribution: build_l1_contribution(self.l1_clicks),
+            instance_token: Some(self.instance_token.clone()),
+        };
+        let outcome = serde_json::to_vec(&request)
+            .map_err(|error| RpcError::new("ENCODE", error.to_string()))
+            .and_then(|payload| {
+                self.host.invoke(
+                    rpc::imports::ui_bridge::PATH,
+                    rpc::imports::ui_bridge::PUBLISH,
+                    payload,
+                )
+            });
+        match outcome {
+            Ok(_) => {
+                self.l1_published = true;
+            }
+            Err(_) => {
+                let was_published = self.l1_published;
+                if was_published {
+                    self.remove_l1();
+                }
+                self.l1_published = false;
+            }
+        }
+    }
+
+    fn remove_l1(&mut self) {
+        let request = clevis_ui::RemoveRequest {
+            surface_id: L1_SURFACE_ID.into(),
+            instance_token: Some(self.instance_token.clone()),
+        };
+        if let Ok(payload) = serde_json::to_vec(&request) {
+            let _ = self.host.invoke(
+                rpc::imports::ui_bridge::PATH,
+                rpc::imports::ui_bridge::REMOVE,
+                payload,
+            );
         }
     }
 
@@ -507,6 +560,10 @@ impl UiDemo {
                         .expect("pet fixture"),
                 )
             }
+            L1_SURFACE_ID => {
+                let result = handle_l1_action(&mut self.l1_clicks, &request)?;
+                (result, build_l1_contribution(self.l1_clicks))
+            }
             _ => {
                 return Err(RpcError::new(
                     "BAD_REQUEST",
@@ -542,9 +599,12 @@ impl Plugin for UiDemo {
             fixture,
             pet_clicks: 0,
             last_media: None,
+            l1_clicks: 0,
+            l1_published: false,
         };
         // Allow startup before an administrator grants ui-demo -> /ui/bridge.
         plugin.publish_best_effort();
+        plugin.sync_l1();
         Ok(plugin)
     }
 
@@ -557,6 +617,7 @@ impl Plugin for UiDemo {
 
     fn deactivate(&mut self) {
         self.remove_best_effort();
+        self.remove_l1();
     }
 
     fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
@@ -565,6 +626,7 @@ impl Plugin for UiDemo {
                 method if method == rpc::provides::ui_ui_demo::PING => Ok(b"pong ui-demo".to_vec()),
                 method if method == rpc::provides::ui_ui_demo::REPUBLISH => {
                     self.publish()?;
+                    self.sync_l1();
                     serde_json::to_vec(&self.contribution())
                         .map_err(|error| RpcError::new("ENCODE", error.to_string()))
                 }

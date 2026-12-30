@@ -379,3 +379,6 @@ clevis call /ui/render/r-gpui type_text --socket .clevis-ui/control.sock \
 - `elements` 快照同步暴露新节点：`icon`（带 action 时）、`icon_button`、`avatar`、`section_header`、`list_row`、`card`、`tool_call_card`、`empty_state`、`select`（kind 为 `button`，label 含 `detail`）与 `tab`；`click` 按稳定 ID 派发同一套受权限约束的动作，`type_text` 仍只作用于 `text_input`。
 - 兼容性：新节点是协议 v1 的可选扩展，旧文档线格式与行为不变。旧版 `ui-bridge`/`r-gpui` 因 `deny_unknown_fields` 不识别新 `type`，使用这些节点的文档必须先升级桥与渲染端；不使用新节点的旧文档可继续在旧版本工作。
 
+## 附：自定义组件模板（L1）
+
+授权插件可以在 `UiContribution.components` 中声明参数化的自定义组件模板（无需改动 `ui-render` 的积木枚举），由 `ui-bridge` 校验权限并展开成标准 `UiNode` 树后下发。详见 [ui-custom-components.md](./ui-custom-components.md)。

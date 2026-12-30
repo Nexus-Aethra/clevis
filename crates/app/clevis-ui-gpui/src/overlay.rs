@@ -692,6 +692,7 @@ mod tests {
                 slot,
                 order,
                 root,
+                components: Vec::new(),
             },
         }
     }

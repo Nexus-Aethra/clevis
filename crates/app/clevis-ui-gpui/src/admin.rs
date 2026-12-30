@@ -323,6 +323,7 @@ fn local_surface_in_category(
             slot,
             order,
             root,
+            components: Vec::new(),
         },
     }
 }
