@@ -80,6 +80,7 @@ fn view_with<'a>(
         kernel_create_open: false,
         kernel_tree_density: TreeDensity::default(),
         kernel_detail_plugin: None,
+        kernel_instance_menu: None,
     }
 }
 
@@ -141,63 +142,76 @@ fn alpha_tree_plugins() -> Vec<VKernelPluginNode> {
 }
 
 #[test]
-fn instance_selector_lists_instances_with_activity_buttons_and_no_services_card() {
+fn instance_selector_uses_more_menus_and_clean_collapsed_open_button() {
     let state = KernelUiState {
         list: Some(sample_list()),
-        services: Some(KernelServicesResponse {
-            format_version: 1,
-            base_revision: 1,
-            services: vec![KernelServiceView {
-                id: "nexusdb".into(),
-                enabled: true,
-                available: true,
-                phase: "available".into(),
-                version: Some("0.1.0".into()),
-                error: None,
-            }],
-        }),
         ..Default::default()
     };
     let selected = BTreeSet::new();
     let mut view = view_with(&state, &selected, None, None);
     view.kernel_view_instance = Some("beta");
+
     let surface = instance_selector_surface(&view);
     assert_eq!(surface.contribution.category.as_deref(), Some("core"));
     assert_eq!(surface.contribution.slot, UiSlot::Left);
     clevis_ui::validate_contribution(&surface.contribution).unwrap();
+    let surface_nodes = nodes(&surface.contribution.root);
+    assert_eq!(
+        surface_nodes
+            .iter()
+            .filter(|node| matches!(node, UiNode::IconButton { icon: UiIcon::More, action, .. } if action == "kernel.instance.menu.toggle"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        surface_nodes
+            .iter()
+            .filter(|node| matches!(node, UiNode::ListRow { action, .. } if action == "kernel.view_instance"))
+            .count(),
+        2
+    );
+    assert!(!serde_json::to_string(&surface.contribution.root)
+        .unwrap()
+        .contains("vkernel.start"));
+    assert!(!serde_json::to_string(&surface.contribution.root)
+        .unwrap()
+        .contains("clevis.kernel.services.panel"));
 
-    let text = serde_json::to_string(&surface.contribution).unwrap();
-    assert!(!text.contains("clevis.kernel.services.panel"));
-    assert!(text.contains("kernel.create.open"));
-    assert!(text.contains("kernel.sidebar.toggle"));
-    assert!(text.contains("clevis.kernel.row.beta.start"));
-    assert!(!text.contains("store_uid"));
+    view.kernel_instance_menu = Some("beta");
+    let menu_surface = instance_selector_surface(&view);
+    clevis_ui::validate_contribution(&menu_surface.contribution).unwrap();
+    let menu_text = serde_json::to_string(&menu_surface.contribution).unwrap();
+    assert!(menu_text.contains("clevis.instances.menu.beta.panel"));
+    assert!(menu_text.contains("clevis.kernel.row.beta.start"));
+    assert!(menu_text.contains("clevis.kernel.row.beta.switch"));
+    assert!(menu_text.contains("kernel.instance.menu.close"));
+    assert!(!menu_text.contains("clevis.kernel.row.alpha.start"));
 
-    // Selected instance switch buttons live in the tree body, not selector.
-    let view_beta = AdminView {
-        kernel_view_instance: Some("alpha"),
-        ..view
-    };
-    let alpha_surface = instance_selector_surface(&view_beta);
-    let text_alpha = serde_json::to_string(&alpha_surface.contribution).unwrap();
-    assert!(text_alpha.contains("clevis.kernel.row.alpha.start"));
-    assert!(!text_alpha.contains("clevis.kernel.row.beta.start"));
-
-    // Collapsed sidebar shrinks to icon/short buttons and still offers expand + create.
     let mut collapsed_view = view;
+    collapsed_view.kernel_instance_menu = None;
     collapsed_view.kernel_sidebar_collapsed = true;
-    let collapsed = instance_selector_surface(&collapsed_view);
-    clevis_ui::validate_contribution(&collapsed.contribution).unwrap();
-    let collapsed_nodes = nodes(&collapsed.contribution.root);
-    assert!(!collapsed_nodes
+    let local = crate::admin::local_surfaces(&collapsed_view);
+    assert!(!local.iter().any(|s| s.contribution.slot == UiSlot::Left));
+    assert!(local
         .iter()
-        .any(|node| matches!(node, UiNode::ListItem { .. })));
-    assert!(collapsed_nodes.iter().any(
-        |node| matches!(node, UiNode::Button { action, label, .. } if action == "kernel.sidebar.toggle" && label == "»")
+        .any(|s| s.contribution.surface_id == "clevis.instance.tree"));
+    let body = instance_tree_surface(&collapsed_view);
+    clevis_ui::validate_contribution(&body.contribution).unwrap();
+    let body_nodes = nodes(&body.contribution.root);
+    assert!(body_nodes.iter().any(|node| matches!(
+        node,
+        UiNode::Button { id, action, label, .. }
+            if id == "clevis.instances.open" && action == "kernel.sidebar.toggle" && (label == "Open" || label == "打开")
+    )));
+    assert!(body_nodes.iter().any(
+        |node| matches!(node, UiNode::Text { id, .. } if id == "clevis.instance.tree.name")
     ));
-    assert!(collapsed_nodes.iter().any(
-        |node| matches!(node, UiNode::Button { action, .. } if action == "kernel.create.open")
-    ));
+
+    collapsed_view.kernel_sidebar_collapsed = false;
+    assert!(crate::admin::local_surfaces(&collapsed_view)
+        .iter()
+        .any(|s| s.contribution.slot == UiSlot::Left
+            && s.contribution.surface_id == "clevis.instances.selector"));
 }
 
 #[test]
@@ -356,6 +370,40 @@ fn instance_tree_modes_render_indented_tree_and_density_modes_and_cap_budget() {
     assert!(nodes(&detail_view.contribution.root).iter().any(
         |node| matches!(node, UiNode::Panel { id, .. } if id == "clevis.instance.tree.detail.panel")
     ));
+    assert!(nodes(&surface.contribution.root)
+        .iter()
+        .any(|node| matches!(node, UiNode::Tabs { .. })));
+}
+
+#[test]
+fn detailed_single_folder_respects_node_budget_cap() {
+    let mut plugins = Vec::new();
+    for index in 0..220 {
+        plugins.push(VKernelPluginNode {
+            id: format!("dense-{index}"),
+            mount: format!("/packed/dense-{index}"),
+            layer: "v-kernel".into(),
+            trust_class: "kernel-public".into(),
+            state: "loaded".into(),
+            pinned: true,
+        });
+    }
+    let state = KernelUiState {
+        list: Some(sample_list()),
+        plugin_tree: Some(sample_tree("alpha", true, plugins)),
+        ..Default::default()
+    };
+    let selected = BTreeSet::new();
+    let mut view = view_with(&state, &selected, None, None);
+    view.kernel_view_instance = Some("alpha");
+    view.kernel_tree_mode = TreeViewMode::Folders;
+    view.kernel_tree_folder = "/packed".into();
+    view.kernel_tree_density = TreeDensity::Detailed;
+    let detailed = instance_tree_surface(&view);
+    clevis_ui::validate_contribution(&detailed.contribution).unwrap();
+    assert!(nodes(&detailed.contribution.root).len() < 1024);
+    let text = serde_json::to_string(&detailed.contribution.root).unwrap();
+    assert!(text.contains("showing first 120"), "{text}");
 }
 
 #[test]

@@ -8,12 +8,14 @@ use super::{choose_instance_id, TreeDensity, TreeViewMode, REPO_SETTINGS_CATEGOR
 use crate::admin::AdminView;
 use clevis_rpc::{VKernelInfo, VKernelPluginNode};
 use clevis_ui::{
-    UiIcon, UiNode, UiSlot, UiSurface, UiTextStyle, UiTone, DEFAULT_SETTINGS_CATEGORY,
+    UiIcon, UiNode, UiScrollAxis, UiSlot, UiSurface, UiTab, UiTextStyle, UiTone,
+    DEFAULT_SETTINGS_CATEGORY,
 };
 use serde_json::json;
 
 const MAX_TREE_ROWS: usize = 240;
 const MAX_FOLDER_ITEMS: usize = 300;
+const MAX_DETAILED_FOLDER_ITEMS: usize = 120;
 
 fn node_tag(raw: &str) -> String {
     // FNV-1a 64-bit suffix keeps sanitized node ids unique for non-ASCII or
@@ -26,88 +28,105 @@ fn node_tag(raw: &str) -> String {
     format!("{}_{hash:x}", node_id_part(raw))
 }
 
-fn cap_folder_items(items: &mut Vec<UiNode>, total: usize) {
-    if total > MAX_FOLDER_ITEMS {
-        items.truncate(MAX_FOLDER_ITEMS);
+fn cap_folder_items(items: &mut Vec<UiNode>, total: usize, limit: usize) {
+    if total > limit {
+        items.truncate(limit);
         items.push(raw_text(
             "clevis.folder.items.capped",
-            format!("Folder has {total} items; showing first {MAX_FOLDER_ITEMS}"),
+            format!("Folder has {total} items; showing first {limit}"),
             UiTextStyle::Small,
         ));
     }
 }
 
-fn sidebar_lifecycle_buttons(info: &VKernelInfo) -> UiNode {
+fn toolbar(id: &str, gap: u8, children: Vec<UiNode>) -> UiNode {
+    UiNode::Toolbar {
+        id: id.into(),
+        gap: Some(gap),
+        children,
+    }
+}
+
+fn instance_menu_list(info: &VKernelInfo) -> UiNode {
     let safe_id = node_id_part(&info.id);
-    let start = button(
-        &format!("clevis.kernel.row.{safe_id}.start"),
-        "Start",
-        "vkernel.start",
-        Some(json!({"id": info.id})),
-        UiTone::Success,
-        false,
-        info.running || !info.enabled,
-        true,
-    );
-    let stop = button(
-        &format!("clevis.kernel.row.{safe_id}.stop"),
-        "Stop",
-        "vkernel.stop",
-        Some(json!({"id": info.id})),
-        UiTone::Warning,
-        false,
-        !info.running,
-        true,
-    );
-    let toggle_enable = if info.enabled {
-        button(
-            &format!("clevis.kernel.row.{safe_id}.disable"),
-            "Disable",
-            "vkernel.disable",
+    let mk = |id: &str, label: &str, action: &str, disabled: bool, tone: UiTone| {
+        let _ = tone;
+        list_item(
+            &format!("clevis.kernel.row.{safe_id}.{id}"),
+            &crate::i18n::localize(label),
+            None,
+            None,
+            UiTone::Neutral,
+            None,
+            action,
             Some(json!({"id": info.id})),
-            UiTone::Warning,
             false,
-            false,
-            true,
-        )
-    } else {
-        button(
-            &format!("clevis.kernel.row.{safe_id}.enable"),
-            "Enable",
-            "vkernel.enable",
-            Some(json!({"id": info.id})),
-            UiTone::Success,
-            false,
-            false,
-            true,
+            disabled,
+            None,
         )
     };
-    let switch = button(
-        &format!("clevis.kernel.row.{safe_id}.switch"),
-        "Switch",
-        "vkernel.switch",
-        Some(json!({"id": info.id})),
-        UiTone::Info,
-        false,
-        info.current || !info.enabled,
-        true,
-    );
-    column(
-        &format!("clevis.kernel.row.{safe_id}.actions"),
-        1,
-        vec![
-            row(
-                &format!("clevis.kernel.row.{safe_id}.actions.1"),
-                2,
-                vec![start, stop],
-            ),
-            row(
-                &format!("clevis.kernel.row.{safe_id}.actions.2"),
-                2,
-                vec![toggle_enable, switch],
-            ),
-        ],
-    )
+    let toggle_item = if info.enabled {
+        mk(
+            "disable",
+            "Disable",
+            "vkernel.disable",
+            false,
+            UiTone::Neutral,
+        )
+    } else {
+        mk("enable", "Enable", "vkernel.enable", false, UiTone::Neutral)
+    };
+    UiNode::Panel {
+        id: format!("clevis.instances.menu.{safe_id}.panel"),
+        title: None,
+        tone: Some(UiTone::Info),
+        grow: false,
+        padding: Some(8),
+        max_width: None,
+        align: None,
+        elevated: true,
+        children: vec![column(
+            &format!("clevis.instances.menu.{safe_id}.items"),
+            1,
+            vec![
+                mk(
+                    "start",
+                    "Start",
+                    "vkernel.start",
+                    info.running || !info.enabled,
+                    UiTone::Neutral,
+                ),
+                mk(
+                    "stop",
+                    "Stop",
+                    "vkernel.stop",
+                    !info.running,
+                    UiTone::Neutral,
+                ),
+                toggle_item,
+                mk(
+                    "switch",
+                    "Switch",
+                    "vkernel.switch",
+                    info.current || !info.enabled,
+                    UiTone::Neutral,
+                ),
+                list_item(
+                    &format!("clevis.instances.menu.{safe_id}.close"),
+                    &crate::i18n::localize("Close"),
+                    None,
+                    None,
+                    UiTone::Neutral,
+                    None,
+                    "kernel.instance.menu.close",
+                    Some(json!({"id": info.id})),
+                    false,
+                    false,
+                    None,
+                ),
+            ],
+        )],
+    }
 }
 
 /// Clickable path bar: Up button (when below root), root "/" and segment crumbs.
@@ -160,69 +179,14 @@ fn crumb_bar(id_prefix: &str, action: &str, current_folder: &str) -> UiNode {
             true,
         ));
     }
-    row(id_prefix, 1, children)
+    toolbar(id_prefix, 1, children)
 }
 
-/// Left slot on Core: collapsible instance switcher with activity controls.
+/// Left slot on Core (expanded): instance list rows with per-row `...` menus.
 pub fn instance_selector_surface(view: &AdminView<'_>) -> UiSurface {
     let state = view.kernel_state;
     let mut children = Vec::new();
-    if view.kernel_sidebar_collapsed {
-        children.push(button(
-            "clevis.instances.toggle",
-            "»",
-            "kernel.sidebar.toggle",
-            None,
-            UiTone::Info,
-            false,
-            false,
-            true,
-        ));
-        children.push(button(
-            "clevis.instances.create",
-            "+",
-            "kernel.create.open",
-            None,
-            UiTone::Neutral,
-            view.kernel_create_open,
-            false,
-            true,
-        ));
-        if let Some(list) = &state.list {
-            let chosen = choose_instance_id(
-                list,
-                view.kernel_view_instance,
-                state.plugin_tree.as_ref().map(|tree| tree.id.as_str()),
-            );
-            for info in &list.vkernels {
-                let selected = chosen.as_deref() == Some(info.id.as_str());
-                let short: String = info.id.chars().take(2).collect::<String>().to_uppercase();
-                children.push(button(
-                    &format!("clevis.instances.collapsed.{}", node_tag(&info.id)),
-                    if short.is_empty() { "?".into() } else { short },
-                    "kernel.view_instance",
-                    Some(json!({"id": info.id})),
-                    if selected {
-                        UiTone::Info
-                    } else {
-                        phase_tone(info)
-                    },
-                    selected,
-                    false,
-                    true,
-                ));
-            }
-        }
-        return surface_in_slot(
-            DEFAULT_SETTINGS_CATEGORY,
-            UiSlot::Left,
-            0,
-            "clevis.instances.selector",
-            column("clevis.instances.collapsed.column", 2, children),
-        );
-    }
-
-    children.push(row(
+    children.push(toolbar(
         "clevis.instances.header",
         2,
         vec![
@@ -232,19 +196,21 @@ pub fn instance_selector_surface(view: &AdminView<'_>) -> UiSurface {
                 size: None,
                 grow: true,
             },
-            button(
-                "clevis.instances.create",
-                "+",
-                "kernel.create.open",
-                None,
-                UiTone::Info,
-                view.kernel_create_open,
-                false,
-                true,
-            ),
+            UiNode::IconButton {
+                id: "clevis.instances.create".into(),
+                icon: UiIcon::Plus,
+                label: crate::i18n::localize("New v-kernel"),
+                action: "kernel.create.open".into(),
+                payload: None,
+                tone: UiTone::Info,
+                size: Some(28),
+                shape: Default::default(),
+                selected: view.kernel_create_open,
+                disabled: false,
+            },
             button(
                 "clevis.instances.toggle",
-                "«",
+                "Collapse",
                 "kernel.sidebar.toggle",
                 None,
                 UiTone::Neutral,
@@ -289,26 +255,60 @@ pub fn instance_selector_surface(view: &AdminView<'_>) -> UiSurface {
                 ));
             } else {
                 for info in &list.vkernels {
+                    let tag = node_tag(&info.id);
                     let selected = chosen.as_deref() == Some(info.id.as_str());
-                    children.push(list_item(
-                        &format!("clevis.instances.item.{}", node_tag(&info.id)),
-                        if info.display_name.trim().is_empty() {
-                            info.id.as_str()
-                        } else {
-                            info.display_name.trim()
-                        },
-                        Some(format!("id {} · {} plugins", info.id, info.plugins.len())),
-                        Some(phase_label(info)),
-                        phase_tone(info),
-                        None,
-                        "kernel.view_instance",
-                        Some(json!({"id": info.id})),
-                        selected,
-                        false,
-                        None,
+                    let menu_open = view.kernel_instance_menu == Some(info.id.as_str());
+                    let title = if info.display_name.trim().is_empty() {
+                        info.id.clone()
+                    } else {
+                        info.display_name.trim().to_string()
+                    };
+                    children.push(toolbar(
+                        &format!("clevis.instances.row.{tag}"),
+                        1,
+                        vec![
+                            UiNode::ListRow {
+                                id: format!("clevis.instances.item.{tag}"),
+                                title,
+                                subtitle: Some(format!(
+                                    "id {} · {} plugins",
+                                    info.id,
+                                    info.plugins.len()
+                                )),
+                                icon: None,
+                                trailing: None,
+                                trailing_tone: UiTone::Neutral,
+                                status: Some(if info.running {
+                                    UiTone::Success
+                                } else {
+                                    UiTone::Neutral
+                                }),
+                                action: "kernel.view_instance".into(),
+                                payload: Some(json!({"id": info.id})),
+                                selected,
+                                disabled: false,
+                                depth: None,
+                            },
+                            UiNode::IconButton {
+                                id: format!("clevis.instances.menu.{tag}"),
+                                icon: UiIcon::More,
+                                label: crate::i18n::localize("Instance actions"),
+                                action: "kernel.instance.menu.toggle".into(),
+                                payload: Some(json!({"id": info.id})),
+                                tone: if menu_open {
+                                    UiTone::Info
+                                } else {
+                                    UiTone::Neutral
+                                },
+                                size: Some(28),
+                                shape: Default::default(),
+                                selected: menu_open,
+                                disabled: false,
+                            },
+                        ],
                     ));
-                    if selected {
-                        children.push(sidebar_lifecycle_buttons(info));
+                    if menu_open {
+                        children.push(instance_menu_list(info));
                     }
                 }
             }
@@ -425,48 +425,6 @@ fn detailed_plugin_item(id: &str, prefix: &str, plugin: &TreePlugin, selected: b
         ));
     }
     row(id, 2, children)
-}
-
-fn mode_button(
-    id: &str,
-    label: &str,
-    mode_payload: &str,
-    mode: TreeViewMode,
-    current: TreeViewMode,
-) -> UiNode {
-    button(
-        id,
-        label,
-        "kernel.tree.mode",
-        Some(json!({"mode": mode_payload})),
-        if mode == current {
-            UiTone::Info
-        } else {
-            UiTone::Neutral
-        },
-        mode == current,
-        false,
-        true,
-    )
-}
-
-fn density_button(id: &str, label: &str, density: TreeDensity, current: TreeDensity) -> UiNode {
-    button(
-        id,
-        label,
-        "kernel.tree.density",
-        Some(
-            json!({"density": if density == TreeDensity::Detailed { "detailed" } else { "brief" }}),
-        ),
-        if density == current {
-            UiTone::Info
-        } else {
-            UiTone::Neutral
-        },
-        density == current,
-        false,
-        true,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -644,18 +602,29 @@ pub fn instance_tree_surface(view: &AdminView<'_>) -> UiSurface {
         } else {
             info.display_name.trim()
         };
-        let mut header = vec![
-            text(
-                "clevis.instance.tree.name",
-                display_name,
-                UiTextStyle::Heading,
-            ),
-            badge_raw(
-                "clevis.instance.tree.phase",
-                phase_label(info),
-                phase_tone(info),
-            ),
-        ];
+        let mut header = Vec::new();
+        if view.kernel_sidebar_collapsed {
+            header.push(button(
+                "clevis.instances.open",
+                "Open",
+                "kernel.sidebar.toggle",
+                None,
+                UiTone::Info,
+                false,
+                false,
+                true,
+            ));
+        }
+        header.push(text(
+            "clevis.instance.tree.name",
+            display_name,
+            UiTextStyle::Heading,
+        ));
+        header.push(badge_raw(
+            "clevis.instance.tree.phase",
+            phase_label(info),
+            phase_tone(info),
+        ));
         if info.current {
             header.push(badge(
                 "clevis.instance.tree.current",
@@ -678,38 +647,64 @@ pub fn instance_tree_surface(view: &AdminView<'_>) -> UiSurface {
             false,
             true,
         ));
-        children.push(row("clevis.instance.tree.header", 2, header));
+        children.push(toolbar("clevis.instance.tree.header", 2, header));
 
-        children.push(row(
+        let mode_tabs = vec![
+            UiTab {
+                id: "clevis.instance.tree.mode.folders".into(),
+                label: crate::i18n::localize("Folders"),
+                icon: None,
+                action: "kernel.tree.mode".into(),
+                payload: Some(json!({"mode": "folders"})),
+                selected: view.kernel_tree_mode == TreeViewMode::Folders,
+                badge: None,
+                badge_tone: UiTone::Neutral,
+            },
+            UiTab {
+                id: "clevis.instance.tree.mode.tree".into(),
+                label: crate::i18n::localize("Tree view"),
+                icon: None,
+                action: "kernel.tree.mode".into(),
+                payload: Some(json!({"mode": "tree"})),
+                selected: view.kernel_tree_mode == TreeViewMode::Tree,
+                badge: None,
+                badge_tone: UiTone::Neutral,
+            },
+        ];
+        let density_tabs = vec![
+            UiTab {
+                id: "clevis.instance.tree.density.brief".into(),
+                label: crate::i18n::localize("Brief"),
+                icon: None,
+                action: "kernel.tree.density".into(),
+                payload: Some(json!({"density": "brief"})),
+                selected: view.kernel_tree_density == TreeDensity::Brief,
+                badge: None,
+                badge_tone: UiTone::Neutral,
+            },
+            UiTab {
+                id: "clevis.instance.tree.density.detailed".into(),
+                label: crate::i18n::localize("Detailed"),
+                icon: None,
+                action: "kernel.tree.density".into(),
+                payload: Some(json!({"density": "detailed"})),
+                selected: view.kernel_tree_density == TreeDensity::Detailed,
+                badge: None,
+                badge_tone: UiTone::Neutral,
+            },
+        ];
+        children.push(toolbar(
             "clevis.instance.tree.modes",
             2,
             vec![
-                mode_button(
-                    "clevis.instance.tree.mode.folders",
-                    "Folders",
-                    "folders",
-                    TreeViewMode::Folders,
-                    view.kernel_tree_mode,
-                ),
-                mode_button(
-                    "clevis.instance.tree.mode.tree",
-                    "Tree view",
-                    "tree",
-                    TreeViewMode::Tree,
-                    view.kernel_tree_mode,
-                ),
-                density_button(
-                    "clevis.instance.tree.density.brief",
-                    "Brief",
-                    TreeDensity::Brief,
-                    view.kernel_tree_density,
-                ),
-                density_button(
-                    "clevis.instance.tree.density.detailed",
-                    "Detailed",
-                    TreeDensity::Detailed,
-                    view.kernel_tree_density,
-                ),
+                UiNode::Tabs {
+                    id: "clevis.instance.tree.mode.tabs".into(),
+                    tabs: mode_tabs,
+                },
+                UiNode::Tabs {
+                    id: "clevis.instance.tree.density.tabs".into(),
+                    tabs: density_tabs,
+                },
             ],
         ));
 
@@ -784,7 +779,16 @@ pub fn instance_tree_surface(view: &AdminView<'_>) -> UiSurface {
                                 ));
                             }
                         }
-                        cap_folder_items(&mut items, folder.folders.len() + folder.plugins.len());
+                        let limit = if detailed {
+                            MAX_DETAILED_FOLDER_ITEMS
+                        } else {
+                            MAX_FOLDER_ITEMS
+                        };
+                        cap_folder_items(
+                            &mut items,
+                            folder.folders.len() + folder.plugins.len(),
+                            limit,
+                        );
                     }
                     TreeViewMode::Tree => {
                         let total_nodes = count_tree_items(folder);
@@ -814,7 +818,12 @@ pub fn instance_tree_surface(view: &AdminView<'_>) -> UiSurface {
                         UiTextStyle::Muted,
                     ));
                 }
-                children.push(column("clevis.instance.tree.items", 1, items));
+                children.push(UiNode::Scroll {
+                    id: "clevis.instance.tree.scroll".into(),
+                    axis: UiScrollAxis::Vertical,
+                    grow: true,
+                    children: vec![column("clevis.instance.tree.items", 1, items)],
+                });
                 if let Some(sel) = view.kernel_detail_plugin {
                     if let Some(card) = plugin_detail_card(sel, &tree.plugins) {
                         children.push(card);
@@ -1027,7 +1036,11 @@ pub fn repo_browser_surface(view: &AdminView<'_>) -> UiSurface {
                 None,
             ));
         }
-        cap_folder_items(&mut items, folder.folders.len() + folder.plugins.len());
+        cap_folder_items(
+            &mut items,
+            folder.folders.len() + folder.plugins.len(),
+            MAX_FOLDER_ITEMS,
+        );
         if items.is_empty() {
             items.push(text(
                 "clevis.repo.folder.empty",

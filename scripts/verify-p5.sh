@@ -259,6 +259,40 @@ def click(scope, element_id):
 def type_text(scope, element_id, text):
     return renderer(scope, "type_text", {"id": element_id, "text": text})
 
+def menu_open_for(vk_id):
+    close_node = next(
+        (e for e in elements("alpha")[0]
+         if e.get("action") == "kernel.instance.menu.close"
+         and (e.get("payload") or {}).get("id") == vk_id),
+        None,
+    )
+    if close_node is not None:
+        return
+    toggle = next(
+        (e for e in elements("alpha")[0]
+         if e.get("action") == "kernel.instance.menu.toggle"
+         and (e.get("payload") or {}).get("id") == vk_id),
+        None,
+    )
+    if toggle is not None:
+        click("alpha", toggle["id"])
+        time.sleep(0.5)
+
+
+def row_wait(vk_id, name, predicate=None):
+    menu_open_for(vk_id)
+    item_id = f"local:clevis.kernel.row.{vk_id}.{name}"
+    return wait_element("alpha", item_id, predicate=predicate)
+
+
+def menu_click(vk_id, name):
+    menu_open_for(vk_id)
+    item_id = f"local:clevis.kernel.row.{vk_id}.{name}"
+    found = wait_element("alpha", item_id)
+    result = click("alpha", found["id"])
+    time.sleep(0.6)
+    return result
+
 
 def x11_ui_windows(host_pid):
     proc = subprocess.run(
@@ -335,10 +369,10 @@ try:
     click("alpha", "local:clevis.instances.create")
     wait_element("alpha", "local:clevis.kernel.create.id")
     wait_element("alpha", "local:clevis.kernel.create.back")
-    wait_element("alpha", "local:clevis.kernel.row.alpha.stop", predicate=lambda item: item["disabled"] is False)
-    alpha_start = wait_element("alpha", "local:clevis.kernel.row.alpha.start")
+    row_wait("alpha", "stop", predicate=lambda item: item["disabled"] is False)
+    alpha_start = row_wait("alpha", "start")
     assert alpha_start["disabled"] is True, alpha_start
-    alpha_switch = wait_element("alpha", "local:clevis.kernel.row.alpha.switch")
+    alpha_switch = row_wait("alpha", "switch")
     assert alpha_switch["disabled"] in (True, False), alpha_switch
     if alpha_switch["disabled"]:
         pass
@@ -348,13 +382,13 @@ try:
         lambda: next((e for e in elements("alpha")[0] if e["id"].startswith("local:clevis.instances.item.alpha_")), None),
     )
     click("alpha", alpha_item["id"])
-    alpha_switch_el = wait_element("alpha", "local:clevis.kernel.row.alpha.switch", predicate=lambda i: not i["disabled"])
+    alpha_switch_el = row_wait("alpha", "switch", predicate=lambda i: not i["disabled"])
     click("alpha", alpha_switch_el["id"])
     wait_until(
         "alpha becomes current",
         lambda: vk(["list"]) if vk(["list"])["current"] == "alpha" else None,
     )
-    wait_element("alpha", "local:clevis.kernel.row.alpha.switch", predicate=lambda item: item["disabled"] is True)
+    row_wait("alpha", "switch", predicate=lambda item: item["disabled"] is True)
 
     els, _ = elements("alpha")
     ids = [item["id"] for item in els]
@@ -378,7 +412,7 @@ try:
     assert beta_info["display_name"] == "Beta Work", beta_info
     assert beta_info["plugins"] == ["vkernel-fixture"], beta_info
     assert beta_info["enabled"] is True and beta_info["running"] is False, beta_info
-    wait_element("alpha", "local:clevis.kernel.row.beta.start")
+    row_wait("beta", "start")
     wait_window_count(host_pid, 2)
     x11_windows = x11_ui_windows(host_pid)
     names = [window["name"] for window in x11_windows]
@@ -387,47 +421,47 @@ try:
     print(f"  vkernel create ok: 2 windows {names}")
 
     # --- start / stop / disable / enable / switch beta through UI controls ---
-    click("alpha", "local:clevis.kernel.row.beta.start")
+    menu_click("beta", "start")
     wait_until(
         "beta running",
         lambda: vk(["status", "beta"]) if vk(["status", "beta"])["running"] else None,
     )
-    wait_element("alpha", "local:clevis.kernel.row.beta.stop", predicate=lambda item: item["disabled"] is False)
-    click("alpha", "local:clevis.kernel.row.beta.stop")
+    row_wait("beta", "stop", predicate=lambda item: item["disabled"] is False)
+    menu_click("beta", "stop")
     wait_until(
         "beta stopped",
         lambda: vk(["status", "beta"]) if not vk(["status", "beta"])["running"] and vk(["status", "beta"])["phase"] == "stopped" else None,
     )
-    click("alpha", "local:clevis.kernel.row.beta.disable")
+    menu_click("beta", "disable")
     wait_until(
         "beta disabled",
         lambda: vk(["status", "beta"]) if not vk(["status", "beta"])["enabled"] else None,
     )
-    wait_element("alpha", "local:clevis.kernel.row.beta.enable")
-    click("alpha", "local:clevis.kernel.row.beta.enable")
+    row_wait("beta", "enable")
+    menu_click("beta", "enable")
     wait_until(
         "beta enabled",
         lambda: vk(["status", "beta"]) if vk(["status", "beta"])["enabled"] else None,
     )
-    wait_element("alpha", "local:clevis.kernel.row.beta.disable")
-    click("alpha", "local:clevis.kernel.row.beta.switch")
+    row_wait("beta", "disable")
+    menu_click("beta", "switch")
     wait_until(
         "current beta",
         lambda: vk(["list"]) if vk(["list"])["current"] == "beta" else None,
     )
-    wait_element("alpha", "local:clevis.kernel.row.beta.switch", predicate=lambda item: item["disabled"] is True)
+    row_wait("beta", "switch", predicate=lambda item: item["disabled"] is True)
     alpha_item = wait_until(
         "alpha item in sidebar",
         lambda: next((e for e in elements("alpha")[0] if e["id"].startswith("local:clevis.instances.item.alpha_")), None),
     )
     click("alpha", alpha_item["id"])
-    alpha_switch_el = wait_element("alpha", "local:clevis.kernel.row.alpha.switch", predicate=lambda i: not i["disabled"])
+    alpha_switch_el = row_wait("alpha", "switch", predicate=lambda i: not i["disabled"])
     click("alpha", alpha_switch_el["id"])
     wait_until(
         "current alpha",
         lambda: vk(["list"]) if vk(["list"])["current"] == "alpha" else None,
     )
-    wait_element("alpha", "local:clevis.kernel.row.alpha.switch", predicate=lambda item: item["disabled"] is True)
+    row_wait("alpha", "switch", predicate=lambda item: item["disabled"] is True)
     list_text = json.dumps(vk(["list"]))
     assert "store_uid" not in list_text and "/stores/" not in list_text, list_text
 
