@@ -894,3 +894,61 @@ fn virtual_plugin_lifecycle_is_protected_and_storage_demo_keeps_explicit_grants(
     assert!(got.found);
     assert_eq!(got.payload, b"demo-value");
 }
+
+#[test]
+fn kernel_snapshot_exposes_manifests_and_dependency_edges_for_restored_core_ui() {
+    let (_temp, h) = open_fixture("compat-snapshot");
+    let id = h
+        .create_vkernel(VKernelSpec::new("default").kernel_services(["nexusdb", "storage-data"]))
+        .unwrap();
+    h.start_vkernel(&id).unwrap();
+    let raw = clevis_core::kernel::control::handle_control(
+        h.kernel(),
+        None,
+        "cli",
+        "snapshot.current",
+        br#"{"id":"default"}"#,
+    )
+    .unwrap();
+    let snapshot: Value = serde_json::from_slice(&raw).unwrap();
+    // Explicit payload id overrides the control target and returns the selected
+    // instance with full manifests + resolved import dependencies.
+    let plugins = snapshot["plugins"].as_array().expect("plugins array");
+    let storage = plugins
+        .iter()
+        .find(|plugin| plugin["plugin_id"] == "storage")
+        .expect("storage snapshot");
+    assert!(storage["enabled"].as_bool().unwrap());
+    assert!(storage["manifest"].is_object(), "{storage}");
+    assert_eq!(
+        storage["manifest"]["imports"][0]["path"],
+        json!("/system/nexusdb/record")
+    );
+    let storage_import = storage["dependencies"]["imports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|import| import["path"] == "/system/nexusdb/record")
+        .expect("storage->nexusdb dependency");
+    assert_eq!(storage_import["provider"]["plugin_id"], json!("nexusdb"));
+    assert_eq!(storage_import["status"], json!("active"));
+    let registry = plugins
+        .iter()
+        .find(|plugin| plugin["plugin_id"] == "registry")
+        .expect("registry snapshot");
+    let registry_import = registry["dependencies"]["imports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|import| import["path"] == "/common/storage")
+        .expect("registry->storage dependency");
+    assert_eq!(registry_import["provider"]["plugin_id"], json!("storage"));
+    // Virtual handler-backed plugins are present in the snapshot even though
+    // they are not a v-kernel catalog layer entry.
+    assert!(
+        plugins
+            .iter()
+            .any(|plugin| plugin["plugin_id"] == "nexusdb" && plugin["enabled"] == true),
+        "nexusdb missing from snapshot"
+    );
+}

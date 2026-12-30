@@ -59,6 +59,7 @@ fn view_with<'a>(
         detail_page: DetailPage::default(),
         interface_path: None,
         focused: None,
+        folder: "",
         graph_zoom: 1.0,
         show_activity: false,
         settings_open: true,
@@ -198,20 +199,16 @@ fn instance_selector_uses_more_menus_and_clean_collapsed_open_button() {
     collapsed_view.kernel_sidebar_collapsed = true;
     let local = crate::admin::local_surfaces(&collapsed_view);
     assert!(!local.iter().any(|s| s.contribution.slot == UiSlot::Left));
-    assert!(local
+    let top = local
         .iter()
-        .any(|s| s.contribution.surface_id == "clevis.instance.tree"));
-    let body = instance_tree_surface(&collapsed_view);
-    clevis_ui::validate_contribution(&body.contribution).unwrap();
-    let body_nodes = nodes(&body.contribution.root);
-    assert!(body_nodes.iter().any(|node| matches!(
+        .find(|s| s.contribution.surface_id == "clevis.status")
+        .expect("top surface");
+    let top_nodes = nodes(&top.contribution.root);
+    assert!(top_nodes.iter().any(|node| matches!(
         node,
         UiNode::Button { id, action, label, .. }
             if id == "clevis.instances.open" && action == "kernel.sidebar.toggle" && (label == "Open" || label == "打开")
     )));
-    assert!(body_nodes
-        .iter()
-        .any(|node| matches!(node, UiNode::Text { id, .. } if id == "clevis.instance.tree.name")));
 
     collapsed_view.kernel_sidebar_collapsed = false;
     assert!(crate::admin::local_surfaces(&collapsed_view)
@@ -676,17 +673,26 @@ fn local_surfaces_route_repo_and_create_pages_without_polluting_core_body() {
     };
     let selected = BTreeSet::new();
     let mut view = view_with(&state, &selected, None, None);
+    view.show_activity = true;
 
     let normal = crate::admin::local_surfaces(&view);
     let ids: Vec<&str> = normal
         .iter()
         .map(|surface| surface.contribution.surface_id.as_str())
         .collect();
-    assert!(ids.contains(&"clevis.instance.tree"));
+    assert!(!ids.contains(&"clevis.instance.tree"));
+    assert!(ids.contains(&"clevis.instances.selector"));
+    assert!(ids.contains(&"clevis.core"));
+    assert!(ids.contains(&"clevis.status"));
+    assert!(ids.contains(&"clevis.audit"));
     assert!(!ids.contains(&"clevis.kernel.create.surface"));
-    assert!(!ids.contains(&"clevis.audit"));
-    assert!(!ids.contains(&"clevis.inspector"));
-    assert!(!ids.contains(&"clevis.map"));
+    let core = normal
+        .iter()
+        .find(|surface| surface.contribution.surface_id == "clevis.core")
+        .expect("combined core surface");
+    let core_text = serde_json::to_string(&core.contribution.root).unwrap();
+    assert!(core_text.contains("admin.left.panel"), "{core_text}");
+    assert!(core_text.contains("admin.map.panel"), "{core_text}");
     assert_eq!(
         settings_categories_test_ids(&normal),
         vec!["core", "data", "general", "launch", "repo"]

@@ -97,6 +97,7 @@ pub struct ClevisUi {
     graph_pan: (f32, f32),
     graph_drag: Option<(f32, f32, f32, f32)>,
     pub(crate) graph_click_suppressed: bool,
+    graph_manual_view: bool,
     show_activity: bool,
     settings: SettingsState,
     settings_close_task: Option<Task<()>>,
@@ -323,7 +324,8 @@ impl ClevisUi {
             graph_pan: (crate::graph::DEFAULT_PAN_X, crate::graph::DEFAULT_PAN_Y),
             graph_drag: None,
             graph_click_suppressed: false,
-            show_activity: true,
+            graph_manual_view: false,
+            show_activity: false,
             settings: SettingsState::default(),
             settings_close_task: None,
             kernel_ui: KernelUiState::default(),
@@ -615,6 +617,7 @@ impl ClevisUi {
             detail_page: self.detail_page,
             interface_path: self.interface_path.as_deref(),
             focused: self.focused_plugin.as_deref(),
+            folder: self.folder_path.as_str(),
             graph_zoom: self.graph_zoom,
             show_activity: self.show_activity,
             settings_open: self.settings.is_visible(),
@@ -956,6 +959,11 @@ impl ClevisUi {
                     if let Some(snapshot) = snapshot {
                         self.audit = audit;
                         self.folder_path = admin::resolve_folder(&snapshot, &self.folder_path);
+                        if !self.graph_manual_view && self.focused_plugin.is_none() {
+                            let (zoom, pan_x, pan_y) = admin::graph_fit_view(&snapshot);
+                            self.graph_zoom = zoom;
+                            self.graph_pan = (pan_x, pan_y);
+                        }
                         self.snapshot = Some(snapshot);
                         self.ensure_selection();
                     }
@@ -1072,6 +1080,7 @@ impl ClevisUi {
         self.detail_page = DetailPage::default();
         self.interface_path = None;
         self.pending = None;
+        self.graph_manual_view = true;
         self.graph_zoom = crate::graph::FOCUS_ZOOM;
         self.graph_drag = None;
         self.graph_pan = self
@@ -1082,6 +1091,7 @@ impl ClevisUi {
     }
 
     fn set_graph_zoom(&mut self, zoom: f32) {
+        self.graph_manual_view = true;
         let zoom = zoom.clamp(crate::graph::MIN_ZOOM, crate::graph::MAX_ZOOM);
         if (zoom - self.graph_zoom).abs() < 0.001 {
             self.graph_zoom = zoom;
@@ -1121,6 +1131,7 @@ impl ClevisUi {
             self.graph_pan = (pan_x + x - start_x, pan_y + y - start_y);
             if (self.graph_pan.0 - pan_x).abs() > 3.0 || (self.graph_pan.1 - pan_y).abs() > 3.0 {
                 self.graph_click_suppressed = true;
+                self.graph_manual_view = true;
             }
         }
     }
@@ -1131,8 +1142,15 @@ impl ClevisUi {
 
     pub(crate) fn reset_graph_view(&mut self) {
         self.focused_plugin = None;
-        self.graph_zoom = 1.0;
-        self.graph_pan = (crate::graph::DEFAULT_PAN_X, crate::graph::DEFAULT_PAN_Y);
+        self.graph_manual_view = false;
+        if let Some(snapshot) = self.snapshot.as_ref() {
+            let (zoom, pan_x, pan_y) = admin::graph_fit_view(snapshot);
+            self.graph_zoom = zoom;
+            self.graph_pan = (pan_x, pan_y);
+        } else {
+            self.graph_zoom = 1.0;
+            self.graph_pan = (crate::graph::DEFAULT_PAN_X, crate::graph::DEFAULT_PAN_Y);
+        }
         self.graph_drag = None;
     }
 
@@ -1547,6 +1565,11 @@ impl ClevisUi {
                     self.kernel_tree_folder.clear();
                     self.kernel_create_open = false;
                     self.kernel_detail_plugin = None;
+                    self.selected_plugin = None;
+                    self.focused_plugin = None;
+                    self.folder_path.clear();
+                    self.detail_page = DetailPage::default();
+                    self.interface_path = None;
                     let _ = self.cmd_tx.send(WorkerCommand::SelectKernelView { id });
                 }
             }

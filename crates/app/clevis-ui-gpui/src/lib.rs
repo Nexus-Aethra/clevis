@@ -15,8 +15,10 @@ mod overlay;
 mod render;
 #[cfg(target_os = "linux")]
 mod screenshot;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod screenshot_stub;
+#[cfg(windows)]
+mod screenshot_windows;
 mod semantics;
 mod worker;
 
@@ -24,8 +26,10 @@ pub use interaction::{InteractiveElement, TextInputError};
 pub use render::{AccentColor, AppearanceRuntime, AppearanceSettings, Theme, ThemeBase, ThemeMode};
 #[cfg(target_os = "linux")]
 pub use screenshot::{capture_window, window_geometry, Capture};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use screenshot_stub::{capture_window, window_geometry, Capture};
+#[cfg(windows)]
+pub use screenshot_windows::{capture_window, window_geometry, Capture};
 
 use app::ClevisUi;
 use control::ControlClient;

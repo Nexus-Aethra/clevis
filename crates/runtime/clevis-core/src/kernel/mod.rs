@@ -10,6 +10,7 @@ pub(crate) mod admin;
 pub(crate) mod audit;
 pub(crate) mod bootstrap;
 pub(crate) mod catalog;
+pub(crate) mod compat;
 pub mod context;
 pub mod control;
 mod data;

@@ -208,16 +208,6 @@ pub fn instance_selector_surface(view: &AdminView<'_>) -> UiSurface {
                 selected: view.kernel_create_open,
                 disabled: false,
             },
-            button(
-                "clevis.instances.toggle",
-                "Collapse",
-                "kernel.sidebar.toggle",
-                None,
-                UiTone::Neutral,
-                false,
-                false,
-                true,
-            ),
         ],
     ));
 

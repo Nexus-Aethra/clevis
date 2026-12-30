@@ -693,6 +693,41 @@ pub(crate) fn render_node_scoped(
             }
             el.into_any_element()
         }
+        UiNode::Row { id, gap, children } if id == "admin.core.split" => {
+            let mut el = div()
+                .id("admin-core-split")
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(gap_for(*gap, 2))
+                .w_full()
+                .h_full()
+                .min_w(px(0.))
+                .min_h(px(0.));
+            for (index, child) in children.iter().enumerate() {
+                let rendered =
+                    render_node_scoped(child, origin, ui, theme, graph_view, in_composer, cx);
+                let holder = if index == 0 {
+                    div()
+                        .w(px(210.))
+                        .flex_shrink_0()
+                        .h_full()
+                        .min_h(px(0.))
+                        .flex()
+                        .flex_col()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .min_h(px(0.))
+                        .flex()
+                        .flex_col()
+                };
+                el = el.child(holder.child(rendered));
+            }
+            el.into_any_element()
+        }
         UiNode::Row { gap, children, .. } => {
             let mut el = div()
                 .flex()
@@ -710,6 +745,29 @@ pub(crate) fn render_node_scoped(
                     in_composer,
                     cx,
                 ));
+            }
+            el.into_any_element()
+        }
+        UiNode::Column { id, gap, children } if id == "admin.core.stack" => {
+            let mut el = div()
+                .id("admin-core-stack")
+                .flex()
+                .flex_col()
+                .gap(gap_for(*gap, 2))
+                .w_full()
+                .h_full()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.));
+            for (index, child) in children.iter().enumerate() {
+                let rendered =
+                    render_node_scoped(child, origin, ui, theme, graph_view, in_composer, cx);
+                let holder = if index == 0 {
+                    div().flex_none().w_full().min_h(px(0.)).flex().flex_col()
+                } else {
+                    div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col()
+                };
+                el = el.child(holder.child(rendered));
             }
             el.into_any_element()
         }

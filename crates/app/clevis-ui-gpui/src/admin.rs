@@ -8,7 +8,7 @@ use clevis_rpc::{
 };
 use clevis_ui::{
     UiContribution, UiGraphEdge, UiGraphNode, UiIcon, UiNode, UiSlot, UiSurface, UiTextStyle,
-    UiTone, UI_PROTOCOL_VERSION,
+    UiTone, DEFAULT_SETTINGS_CATEGORY, UI_PROTOCOL_VERSION,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +22,7 @@ pub struct AdminView<'a> {
     pub detail_page: DetailPage,
     pub interface_path: Option<&'a str>,
     pub focused: Option<&'a str>,
+    pub folder: &'a str,
     pub graph_zoom: f32,
     pub show_activity: bool,
     pub settings_open: bool,
@@ -398,7 +399,7 @@ fn state_tone(enabled: bool, state: &str) -> UiTone {
         return UiTone::Warning;
     }
     match state {
-        "accepting" => UiTone::Success,
+        "accepting" | "loaded" => UiTone::Success,
         "draining" | "preparing" => UiTone::Warning,
         "retired" | "unloaded" | "resident_retired" | "missing" | "pending" => UiTone::Danger,
         _ => UiTone::Neutral,
@@ -413,6 +414,228 @@ fn plugin_state(plugin: &PluginSnapshot) -> &str {
     }
 }
 
+#[derive(Default)]
+struct TreeGroup<'a> {
+    name: String,
+    path: String,
+    groups: BTreeMap<String, TreeGroup<'a>>,
+    plugins: Vec<&'a PluginSnapshot>,
+}
+
+impl<'a> TreeGroup<'a> {
+    fn plugin_count(&self) -> usize {
+        self.plugins.len()
+            + self
+                .groups
+                .values()
+                .map(TreeGroup::plugin_count)
+                .sum::<usize>()
+    }
+}
+
+fn build_tree<'a>(plugins: &[&'a PluginSnapshot]) -> TreeGroup<'a> {
+    let mut root = TreeGroup::default();
+    for plugin in plugins {
+        let segments: Vec<&str> = plugin
+            .path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        if segments.len() <= 1 {
+            root.plugins.push(plugin);
+            continue;
+        }
+        let mut node = &mut root;
+        let mut prefix = String::new();
+        for segment in &segments[..segments.len() - 1] {
+            prefix.push('/');
+            prefix.push_str(segment);
+            let prefix_clone = prefix.clone();
+            node = node
+                .groups
+                .entry((*segment).to_string())
+                .or_insert_with(|| TreeGroup {
+                    name: (*segment).to_string(),
+                    path: prefix_clone,
+                    groups: BTreeMap::new(),
+                    plugins: Vec::new(),
+                });
+        }
+        node.plugins.push(plugin);
+    }
+    root
+}
+
+fn find_folder<'a, 'b>(root: &'b TreeGroup<'a>, folder: &str) -> &'b TreeGroup<'a> {
+    let mut node = root;
+    for segment in folder.split('/').filter(|segment| !segment.is_empty()) {
+        match node.groups.get(segment) {
+            Some(next) => node = next,
+            None => return root,
+        }
+    }
+    node
+}
+
+fn render_folder_items<'a>(node: &TreeGroup<'a>, view: &AdminView, items: &mut Vec<UiNode>) {
+    for group in node.groups.values() {
+        let count = group.plugin_count().to_string();
+        items.push(list_item(
+            &format!("admin.folder.item.{}", id_part(&group.path)),
+            &group.name,
+            None,
+            Some(&count),
+            UiTone::Neutral,
+            "admin.folder.open",
+            Some(json!({"path": group.path})),
+            false,
+            None,
+            Some(UiIcon::Folder),
+        ));
+    }
+    for plugin in &node.plugins {
+        let is_selected = view.selected == Some(plugin.plugin_id.as_str())
+            || view.focused == Some(plugin.plugin_id.as_str());
+        let state = plugin_state(plugin);
+        items.push(list_item(
+            &format!("admin.tree.plugin.{}", id_part(&plugin.plugin_id)),
+            &plugin.plugin_id,
+            Some(&plugin.path),
+            Some(state),
+            state_tone(plugin.enabled, state),
+            "admin.focus",
+            Some(json!({"plugin_id": plugin.plugin_id})),
+            is_selected,
+            None,
+            None,
+        ));
+    }
+}
+
+fn plugins_panel_node(view: &AdminView, grow: bool) -> UiNode {
+    let count = view
+        .snapshot
+        .map(|snapshot| snapshot.plugins.len())
+        .unwrap_or(0);
+    let mut header = vec![
+        label("admin.left.title", "LIBRARY"),
+        spacer_grow("admin.left.header.spacer"),
+    ];
+    header.push(badge(
+        "admin.left.count",
+        count.to_string(),
+        UiTone::Neutral,
+    ));
+    let mut children = vec![row("admin.left.header", 2, header)];
+    if let Some(snapshot) = view.snapshot {
+        let plugins = sorted_plugins(snapshot);
+        if plugins.is_empty() {
+            children.push(text(
+                "admin.plugins.empty",
+                "No plugins discovered.",
+                UiTextStyle::Muted,
+            ));
+        } else {
+            let total = plugins.len();
+            let visible: Vec<&PluginSnapshot> = plugins.into_iter().take(64).collect();
+            let tree = build_tree(&visible);
+            let folder_path = resolve_folder(snapshot, view.folder);
+            let folder = find_folder(&tree, &folder_path);
+            if !folder_path.is_empty() {
+                let parent = parent_folder(&folder_path);
+                let mut crumbs = vec![compact_button(
+                    "admin.folder.up",
+                    "Up",
+                    "admin.folder.open",
+                    Some(json!({"path": parent})),
+                    UiTone::Neutral,
+                    false,
+                    false,
+                )];
+                crumbs.push(compact_button(
+                    "admin.folder.crumb.root",
+                    "root",
+                    "admin.folder.open",
+                    Some(json!({"path": ""})),
+                    UiTone::Neutral,
+                    false,
+                    false,
+                ));
+                let mut prefix = String::new();
+                for (index, segment) in folder_path
+                    .split('/')
+                    .filter(|segment| !segment.is_empty())
+                    .enumerate()
+                {
+                    crumbs.push(text(
+                        &format!("admin.folder.crumb.sep.{index}"),
+                        "›",
+                        UiTextStyle::Small,
+                    ));
+                    prefix.push('/');
+                    prefix.push_str(segment);
+                    crumbs.push(compact_button(
+                        &format!("admin.folder.crumb.{}", id_part(&prefix)),
+                        segment,
+                        "admin.folder.open",
+                        Some(json!({"path": prefix.clone()})),
+                        UiTone::Neutral,
+                        prefix == folder_path,
+                        false,
+                    ));
+                }
+                children.push(row("admin.left.crumbs", 1, crumbs));
+            }
+            let mut items = Vec::new();
+            render_folder_items(folder, view, &mut items);
+            if items.is_empty() {
+                children.push(text(
+                    "admin.folder.empty",
+                    "This folder has no plugins.",
+                    UiTextStyle::Muted,
+                ));
+            } else {
+                children.push(column("admin.plugins.list", 1, items));
+            }
+            if total > 64 {
+                children.push(text(
+                    "admin.plugins.more",
+                    format!("+{} more plugins", total - 64),
+                    UiTextStyle::Small,
+                ));
+            }
+        }
+    } else if let Some(error) = view.admin_error {
+        children.push(text(
+            "admin.plugins.offline",
+            format!("Control plane unavailable: {error}"),
+            UiTextStyle::Muted,
+        ));
+    } else {
+        children.push(text(
+            "admin.plugins.connecting",
+            "Connecting to the control socket...",
+            UiTextStyle::Muted,
+        ));
+    }
+    let backend = view
+        .snapshot
+        .map(|snapshot| snapshot.backend.as_str())
+        .unwrap_or("NativeBackend");
+    children.push(spacer_grow("admin.left.footer.spacer"));
+    children.push(divider("admin.left.footer.divider"));
+    children.push(text(
+        "admin.left.footer",
+        format!("{backend} · {count} plugins"),
+        UiTextStyle::Small,
+    ));
+    if grow {
+        panel_grow("admin.left.panel", None, children)
+    } else {
+        panel("admin.left.panel", None, children)
+    }
+}
+
 fn top_surface(view: &AdminView) -> UiSurface {
     let (link_label, link_tone) = if view.admin_error.is_some() {
         ("Offline", UiTone::Danger)
@@ -421,9 +644,28 @@ fn top_surface(view: &AdminView) -> UiSurface {
     } else {
         ("Connecting", UiTone::Warning)
     };
+    let toggle_id = if view.kernel_sidebar_collapsed {
+        "clevis.instances.open"
+    } else {
+        "clevis.instances.toggle"
+    };
+    let toggle_label = if view.kernel_sidebar_collapsed {
+        "Open"
+    } else {
+        "Collapse"
+    };
     let mut top_controls = vec![
         text("admin.top.brand", "Clevis", UiTextStyle::Heading),
         label("admin.top.sub", "CONTROL PLANE"),
+        compact_button(
+            toggle_id,
+            toggle_label,
+            "kernel.sidebar.toggle",
+            None,
+            UiTone::Neutral,
+            false,
+            false,
+        ),
         spacer_grow("admin.top.spacer"),
         badge("admin.top.link", link_label, link_tone),
     ];
@@ -488,8 +730,9 @@ fn top_surface(view: &AdminView) -> UiSurface {
             ],
         ));
     }
-    local_surface(
+    local_surface_in_category(
         "clevis.status",
+        Some(DEFAULT_SETTINGS_CATEGORY),
         UiSlot::Top,
         0,
         column("admin.top", 3, children),
@@ -1451,7 +1694,7 @@ fn build_dependency_graph(
     (nodes, edges)
 }
 
-fn dependency_map_surface(view: &AdminView, snapshot: &ControlSnapshot) -> UiSurface {
+fn dependency_map_panel_node(view: &AdminView, snapshot: &ControlSnapshot) -> UiNode {
     let plugins = sorted_plugins(snapshot);
     let (nodes, edges) = build_dependency_graph(&plugins, view.focused);
     let import_count = edges.iter().filter(|edge| edge.label.is_some()).count();
@@ -1577,16 +1820,33 @@ fn dependency_map_surface(view: &AdminView, snapshot: &ControlSnapshot) -> UiSur
             UiTextStyle::Small,
         ));
     }
-    local_surface(
-        "clevis.map",
-        UiSlot::Center,
-        0,
-        panel_grow(
-            "admin.map.panel",
-            None,
-            vec![column("admin.map", 3, children)],
-        ),
+    panel_grow(
+        "admin.map.panel",
+        None,
+        vec![column("admin.map", 3, children)],
     )
+}
+
+/// Fits the dependency graph inside its fixed viewport so large v-kernel
+/// plugin sets (including virtual plugins) are never clipped at 100%.
+pub(crate) fn graph_fit_view(snapshot: &ControlSnapshot) -> (f32, f32, f32) {
+    let plugins = sorted_plugins(snapshot);
+    let (nodes, edges) = build_dependency_graph(&plugins, None);
+    let layout = crate::graph::layout_graph(&nodes, &edges);
+    if layout.width <= 0.0 || layout.height <= 0.0 {
+        return (
+            1.0,
+            crate::graph::DEFAULT_PAN_X,
+            crate::graph::DEFAULT_PAN_Y,
+        );
+    }
+    let zoom = (crate::graph::VIEWPORT_WIDTH / layout.width)
+        .min(crate::graph::VIEWPORT_HEIGHT / layout.height)
+        .min(1.0)
+        .max(crate::graph::MIN_ZOOM);
+    let pan_x = (crate::graph::VIEWPORT_WIDTH - layout.width * zoom) / 2.0;
+    let pan_y = (crate::graph::VIEWPORT_HEIGHT - layout.height * zoom) / 2.0;
+    (zoom, pan_x, pan_y)
 }
 
 pub(crate) fn graph_focus_pan(
@@ -1608,16 +1868,52 @@ pub(crate) fn graph_focus_pan(
     ))
 }
 
-fn center_surface(view: &AdminView) -> Option<UiSurface> {
-    let snapshot = view.snapshot?;
-    if let Some(plugin) = selected_plugin(snapshot, view.selected) {
-        Some(detail_surface(plugin, view))
+fn core_center_surface(view: &AdminView) -> UiSurface {
+    let content = match view.snapshot {
+        Some(snapshot) => {
+            if let Some(plugin) = selected_plugin(snapshot, view.selected) {
+                detail_panel_node(plugin, view)
+            } else {
+                dependency_map_panel_node(view, snapshot)
+            }
+        }
+        None => panel_grow(
+            "admin.map.panel",
+            None,
+            vec![column(
+                "admin.map",
+                2,
+                vec![text(
+                    "admin.map.loading",
+                    "Connecting to the control socket...",
+                    UiTextStyle::Muted,
+                )],
+            )],
+        ),
+    };
+    let root = if view.kernel_sidebar_collapsed || !view.show_activity {
+        row(
+            "admin.core.split",
+            2,
+            vec![plugins_panel_node(view, true), content],
+        )
     } else {
-        Some(dependency_map_surface(view, snapshot))
-    }
+        column(
+            "admin.core.stack",
+            2,
+            vec![plugins_panel_node(view, false), content],
+        )
+    };
+    local_surface_in_category(
+        "clevis.core",
+        Some(DEFAULT_SETTINGS_CATEGORY),
+        UiSlot::Center,
+        0,
+        root,
+    )
 }
 
-fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
+fn detail_panel_node(plugin: &PluginSnapshot, view: &AdminView) -> UiNode {
     let description = plugin
         .manifest
         .as_ref()
@@ -1760,15 +2056,10 @@ fn detail_surface(plugin: &PluginSnapshot, view: &AdminView) -> UiSurface {
     };
     body.push(page_content);
 
-    local_surface(
-        "clevis.detail",
-        UiSlot::Center,
-        0,
-        panel_grow(
-            "admin.detail.panel",
-            None,
-            vec![column("admin.detail.body", 3, body)],
-        ),
+    panel_grow(
+        "admin.detail.panel",
+        None,
+        vec![column("admin.detail.body", 3, body)],
     )
 }
 
@@ -1873,8 +2164,9 @@ fn audit_surface(view: &AdminView) -> UiSurface {
         }
         children.push(column("admin.audit.list", 2, entries));
     }
-    local_surface(
+    local_surface_in_category(
         "clevis.audit",
+        Some(DEFAULT_SETTINGS_CATEGORY),
         UiSlot::Right,
         100,
         panel_grow("admin.audit.panel", None, children),
@@ -2234,8 +2526,9 @@ fn inspector_surface(view: &AdminView, plugin: &PluginSnapshot) -> UiSurface {
             false,
         ),
     ];
-    local_surface(
+    local_surface_in_category(
         "clevis.inspector",
+        Some(DEFAULT_SETTINGS_CATEGORY),
         UiSlot::Right,
         0,
         panel("admin.inspector.panel", None, children),
@@ -2253,32 +2546,21 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     if view.kernel_create_open {
         surfaces.push(crate::kernel::create_vkernel_surface(view));
     } else {
-        surfaces.push(crate::kernel::instance_tree_surface(view));
-    }
-    surfaces.push(crate::kernel::repo_browser_surface(view));
-    surfaces.push(launch_surface(view));
-    surfaces.push(general::general_surface(view.appearance, view.system_dark));
-    surfaces.push(crate::kernel::data_location_surface(view));
-
-    // Legacy graph/detail/inspector/audit canvases belong to the main window,
-    // not settings. Tagging window = "main" keeps them out of every settings page.
-    let mut main_surfaces: Vec<UiSurface> = Vec::new();
-    if let Some(center) = center_surface(view) {
-        main_surfaces.push(center);
+        surfaces.push(core_center_surface(view));
     }
     if let Some(snapshot) = view.snapshot {
         let target = view.focused.or(view.selected);
         if let Some(plugin) = selected_plugin(snapshot, target) {
-            main_surfaces.push(inspector_surface(view, plugin));
+            surfaces.push(inspector_surface(view, plugin));
         }
     }
     if view.show_activity {
-        main_surfaces.push(audit_surface(view));
+        surfaces.push(audit_surface(view));
     }
-    for mut surface in main_surfaces {
-        surface.contribution.window = "main".into();
-        surfaces.push(surface);
-    }
+    surfaces.push(launch_surface(view));
+    surfaces.push(general::general_surface(view.appearance, view.system_dark));
+    surfaces.push(crate::kernel::repo_browser_surface(view));
+    surfaces.push(crate::kernel::data_location_surface(view));
     surfaces
 }
 
@@ -2441,6 +2723,7 @@ mod launch_tests {
             detail_page: DetailPage::default(),
             interface_path: None,
             focused: None,
+            folder: "",
             graph_zoom: 1.0,
             show_activity: false,
             settings_open: true,

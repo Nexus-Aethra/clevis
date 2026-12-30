@@ -652,76 +652,14 @@ pub fn handle_control(
         // These are real v-kernel operations or explicit empty views, never a
         // second HostSystem control runtime.
         "snapshot.current" | "status" => {
-            let target = resolve_target(None, None, target_hint, kernel).ok();
-            let info = target
-                .as_ref()
-                .and_then(|id| kernel.vkernel_info(id).ok());
-            let enabled_plugins: std::collections::BTreeSet<String> = info
-                .as_ref()
-                .map(|info| info.plugins.iter().cloned().collect())
-                .unwrap_or_default();
-            let running = info.as_ref().map(|info| info.running).unwrap_or(false);
-            let catalog = kernel
-                .core
-                .catalog
-                .read()
-                .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel catalog lock poisoned"))?;
-            let mut plugins = Vec::new();
-            for entry in catalog.entries.values() {
-                if entry.layer != clevis_manifest::Layer::VKernel {
-                    continue;
-                }
-                let library_path = entry
-                    .library_path
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default();
-                let services = entry
-                    .manifest
-                    .effective_services(None)
-                    .into_iter()
-                    .map(|service| service.effective_path)
-                    .collect::<Vec<_>>();
-                let trust_class = serde_json::to_value(&entry.trust_class)
-                    .ok()
-                    .and_then(|value| value.as_str().map(str::to_string))
-                    .unwrap_or_else(|| "ordinary".to_string());
-                // plugin-bridge is kernel-bootstrapped into every instance and
-                // is not part of the persisted user plugin list.
-                let mount = display_mount_path(entry.manifest.plugin.mount.as_deref(), &entry.plugin_id);
-                let enabled = enabled_plugins.contains(&entry.plugin_id)
-                    || entry.plugin_id == "plugin-bridge";
-                plugins.push(json!({
-                    "plugin_id": entry.plugin_id,
-                    "version": entry.manifest.plugin.version,
-                    "path": mount,
-                    "generation": 1,
-                    "state": if enabled { if running { "running" } else { "installed" } } else { "available" },
-                    "active_calls": 0,
-                    "services": services,
-                    "manifest": null,
-                    "grants": [],
-                    "inherited_grants": [],
-                    "effective_grants": [],
-                    "retired": [],
-                    "trust_class": trust_class,
-                    "enabled": enabled,
-                    "auto_load": false,
-                    "artifact_hash": entry.artifact_sha256.clone().unwrap_or_default(),
-                    "library_path": library_path,
-                    "manifest_path": "",
-                    "state_schema": entry.manifest.plugin.state_schema,
-                    "priority": entry.manifest.plugin.priority,
-                    "declared_mount": mount,
-                }));
-            }
-            serde_json::to_vec(&json!({
-                "backend": "kernel",
-                "plugins": plugins,
-                "scope_policies": [],
-                "snapshot_seq": 0,
-            }))
-            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+            let value = if payload.is_empty() {
+                json!({})
+            } else {
+                parse_value(payload)?
+            };
+            let id_field = object_field_string(&value, &["id", "vkernel"])?;
+            let target = resolve_target(id_field.as_deref(), None, target_hint, kernel).ok();
+            super::compat::build_snapshot(kernel, target.as_ref())
         }
         "audit.list" => {
             let value = parse_value(payload)?;
