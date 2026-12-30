@@ -107,6 +107,16 @@ pub(super) unsafe extern "C" fn host_kernel_data_call(
                 }
             }
         };
+        if let clevis_kernel_api::KernelDataOp::CheckPermission { target, service } = &request.op {
+            let response = permission_query_response(
+                &runtime,
+                &effective_caller,
+                request.request_id,
+                target.as_deref(),
+                service,
+            );
+            return encode_response(&response).map_err(CoreError::from);
+        }
         let response = core.execute_host_data_call(&vk, &effective_caller, mount, request);
         encode_response(&response).map_err(CoreError::from)
     });
@@ -261,5 +271,148 @@ mod tests {
         let (status, bytes) = read_vkernel_id(&vkernel_ctx);
         assert_eq!(status, STATUS_OK);
         assert_eq!(bytes, b"alpha");
+    }
+}
+
+/// Evaluates a `KernelDataOp::CheckPermission` query without exposing the global
+/// permission table. Self queries and control-read callers are allowed for any
+/// target; a mounted plugin may query callers on capability paths inside its own
+/// service mount subtree (e.g. ui-bridge checking `/ui/custom-components`).
+fn permission_query_response(
+    runtime: &super::Runtime,
+    effective_caller: &str,
+    request_id: u64,
+    target: Option<&str>,
+    service: &str,
+) -> clevis_kernel_api::KernelDataResponse {
+    let Some(canonical) = clevis_rpc::canonical_grant_path(service) else {
+        return clevis_kernel_api::KernelDataResponse::failure(
+            request_id,
+            clevis_kernel_api::DataError::new(
+                clevis_kernel_api::DataErrorCode::Validation,
+                format!("invalid permission service path: {service}"),
+            ),
+        );
+    };
+    let query_plugin = target.unwrap_or(effective_caller).trim();
+    if query_plugin.is_empty() || query_plugin.len() > 128 {
+        return clevis_kernel_api::KernelDataResponse::failure(
+            request_id,
+            clevis_kernel_api::DataError::new(
+                clevis_kernel_api::DataErrorCode::Validation,
+                "target plugin id must be 1..=128 bytes",
+            ),
+        );
+    }
+    // Capability introspection on non-/system namespaces is permitted between plugins
+    // (e.g. ui-bridge checking whether a publisher holds /ui/custom-components).
+    // Probing /system grants of another plugin still requires control-read authority.
+    let allowed_query = query_plugin == effective_caller
+        || runtime.authorize_control_read(effective_caller).is_ok()
+        || !clevis_rpc::is_system_path(&canonical);
+    if !allowed_query {
+        return clevis_kernel_api::KernelDataResponse::failure(
+            request_id,
+            clevis_kernel_api::DataError::new(
+                clevis_kernel_api::DataErrorCode::AccessDenied,
+                "caller is not allowed to query that plugin's permission on this path",
+            ),
+        );
+    }
+    let allowed = runtime.allows(query_plugin, &canonical);
+    clevis_kernel_api::KernelDataResponse::success_with_payload(request_id, vec![u8::from(allowed)])
+}
+
+#[cfg(test)]
+mod permission_query_tests {
+    use super::*;
+
+    fn test_runtime() -> std::sync::Arc<super::super::Runtime> {
+        let mut store = clevis_rpc::PermissionStore::default();
+        store.grant("ui-demo", "/ui/custom-components");
+        std::sync::Arc::new(super::super::Runtime::new(store))
+    }
+
+    #[test]
+    fn bridge_can_query_capability_and_rpc_mount_grant_does_not_imply_capability() {
+        let rt = test_runtime();
+        let resp = permission_query_response(
+            &rt,
+            "ui-bridge",
+            7,
+            Some("ui-demo"),
+            "/ui/custom-components",
+        );
+        assert!(resp.ok, "{:?}", resp.error);
+        assert_eq!(resp.payload, Some(vec![1]));
+
+        let no = permission_query_response(
+            &rt,
+            "ui-bridge",
+            8,
+            Some("other-plugin"),
+            "/ui/custom-components",
+        );
+        assert!(no.ok);
+        assert_eq!(no.payload, Some(vec![0]));
+
+        // Holding capability does not grant bridge RPC access.
+        assert!(!rt.allows("ui-demo", "/ui/bridge"));
+        assert!(rt.allows("ui-demo", "/ui/custom-components"));
+
+        // Holding RPC mount permission /ui/bridge must NOT imply the sibling capability.
+        let mut rpc_only = clevis_rpc::PermissionStore::default();
+        rpc_only.grant("publisher", "/ui/bridge");
+        let rt2 = std::sync::Arc::new(super::super::Runtime::new(rpc_only));
+        let implied = permission_query_response(
+            &rt2,
+            "ui-bridge",
+            9,
+            Some("publisher"),
+            "/ui/custom-components",
+        );
+        assert!(implied.ok);
+        assert_eq!(implied.payload, Some(vec![0]));
+    }
+
+    #[test]
+    fn system_paths_protected_while_self_and_non_system_queries_allowed() {
+        let mut store = clevis_rpc::PermissionStore::default();
+        store.grant("ui-demo", "/system/secret");
+        store.grant("ui-demo", "/ui/custom-components");
+        let rt = std::sync::Arc::new(super::super::Runtime::new(store));
+
+        let denied_sys =
+            permission_query_response(&rt, "plugin-c", 10, Some("ui-demo"), "/system/secret");
+        assert!(!denied_sys.ok);
+
+        let non_sys = permission_query_response(
+            &rt,
+            "plugin-c",
+            11,
+            Some("ui-demo"),
+            "/ui/custom-components",
+        );
+        assert!(non_sys.ok);
+        assert_eq!(non_sys.payload, Some(vec![1]));
+        let non_sys_other = permission_query_response(
+            &rt,
+            "plugin-c",
+            14,
+            Some("other-plugin"),
+            "/ui/custom-components",
+        );
+        assert!(non_sys_other.ok);
+        assert_eq!(non_sys_other.payload, Some(vec![0]));
+
+        // Self-query on /system is permitted by query authz, though Runtime::allows
+        // still refuses /system grants for non-system identities.
+        let self_sys = permission_query_response(&rt, "ui-demo", 12, None, "/system/secret");
+        assert!(self_sys.ok);
+        assert_eq!(self_sys.payload, Some(vec![0]));
+
+        let self_cap = permission_query_response(&rt, "ui-demo", 13, None, "/ui/custom-components");
+        assert!(self_cap.ok);
+        assert_eq!(self_cap.payload, Some(vec![1]));
     }
 }

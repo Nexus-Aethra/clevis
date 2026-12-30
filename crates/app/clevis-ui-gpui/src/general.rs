@@ -214,6 +214,7 @@ pub fn general_surface(appearance: AppearanceSettings, system_dark: bool) -> UiS
             slot: UiSlot::Center,
             order: 0,
             root,
+            components: Vec::new(),
         },
     }
 }

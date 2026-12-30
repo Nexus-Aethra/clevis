@@ -1,9 +1,10 @@
 use clevis_rpc::RpcError;
 use clevis_ui::{
-    sort_surfaces, validate_contribution, validate_identifier, validate_text_input_value,
-    ActionCallbackRequest, ActionRequest, ActionResponse, MountCheckResponse, MountConflict,
-    PublishRequest, PublishResponse, RemoveRequest, RemoveResponse, SyncRequest, SyncResponse,
-    UiContribution, UiNode, UiSurface, MAX_SURFACES, UI_PROTOCOL_VERSION,
+    expand_contribution, has_component_templates, sort_surfaces, validate_contribution,
+    validate_identifier, validate_text_input_value, ActionCallbackRequest, ActionRequest,
+    ActionResponse, MountCheckResponse, MountConflict, PublishRequest, PublishResponse,
+    RemoveRequest, RemoveResponse, SyncRequest, SyncResponse, UiContribution, UiNode, UiSurface,
+    MAX_SURFACES, UI_COMPONENT_TEMPLATE_PERMISSION, UI_PROTOCOL_VERSION,
 };
 
 fn find_text_input_escape_action<'a>(node: &'a UiNode, node_id: &str) -> Option<&'a str> {
@@ -53,6 +54,15 @@ fn find_dismiss_action<'a>(node: &'a UiNode, node_id: &str) -> Option<&'a str> {
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub(crate) fn component_permission_error(caller: &str) -> RpcError {
+    RpcError::new(
+        "PERMISSION_DENIED",
+        format!(
+            "component templates for '{caller}' require permission {UI_COMPONENT_TEMPLATE_PERMISSION} (authorize with: clevis vkernel grant <vkernel> {caller} {UI_COMPONENT_TEMPLATE_PERMISSION})"
+        ),
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct StoredSurface {
     pub contribution: UiContribution,
@@ -82,15 +92,26 @@ impl BridgeCore {
         }
     }
 
-    pub fn publish(
+    /// Publish a surface. Template component surfaces are only accepted when
+    /// `allow_components` is true (checked by the RPC layer against the runtime
+    /// permission store) and are expanded to plain built-in nodes before storage.
+    pub fn publish_with_permissions(
         &mut self,
         owner: &str,
         request: PublishRequest,
+        allow_components: bool,
     ) -> Result<PublishResponse, RpcError> {
         validate_identifier(owner, "caller identity", 128)
             .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
         let surface_id = request.contribution.surface_id.clone();
-        let contribution = request.contribution;
+        let mut contribution = request.contribution;
+        if has_component_templates(&contribution) {
+            if !allow_components {
+                return Err(component_permission_error(owner));
+            }
+            contribution = expand_contribution(&contribution)
+                .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
+        }
         validate_contribution(&contribution)
             .map_err(|message| RpcError::new("BAD_REQUEST", message))?;
         if let Some(token) = &request.instance_token {
@@ -455,7 +476,7 @@ fn mount_category(contribution: &UiContribution) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clevis_ui::{UiNode, UiSlot, UiTone, UI_PROTOCOL_VERSION};
+    use clevis_ui::{UiComponentDef, UiNode, UiSlot, UiTone, UI_PROTOCOL_VERSION};
 
     fn text_node(id: &str, text: &str) -> UiNode {
         UiNode::Text {
@@ -498,6 +519,7 @@ mod tests {
                     },
                 ],
             },
+            components: Vec::new(),
         }
     }
 
@@ -519,21 +541,23 @@ mod tests {
     fn owner_scoped_publish_and_change_tracking() {
         let mut core = BridgeCore::new("bridge-1".into());
         let first = core
-            .publish("plugin-a", publish_request("panel", "one"))
+            .publish_with_permissions("plugin-a", publish_request("panel", "one"), false)
             .unwrap();
         assert_eq!(first.seq, 1);
         let unchanged = core
-            .publish("plugin-a", publish_request("panel", "one"))
+            .publish_with_permissions("plugin-a", publish_request("panel", "one"), false)
             .unwrap();
         assert_eq!(unchanged.seq, 1);
         let updated = core
-            .publish("plugin-a", publish_request("panel", "two"))
+            .publish_with_permissions("plugin-a", publish_request("panel", "two"), false)
             .unwrap();
         assert_eq!(updated.seq, 2);
         // Same surface id under another owner is a separate surface when its mount differs.
         let mut other_request = publish_request("panel", "other");
         other_request.contribution.order = 2;
-        let other = core.publish("plugin-b", other_request).unwrap();
+        let other = core
+            .publish_with_permissions("plugin-b", other_request, false)
+            .unwrap();
         assert_eq!(other.seq, 3);
         assert_eq!(core.surface_count(), 2);
     }
@@ -541,7 +565,7 @@ mod tests {
     #[test]
     fn mount_conflicts_are_rejected_and_preflight_reports_owner() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish("plugin-a", publish_request("panel", "one"))
+        core.publish_with_permissions("plugin-a", publish_request("panel", "one"), false)
             .unwrap();
 
         let conflicting = contribution("other", "two");
@@ -554,7 +578,7 @@ mod tests {
         assert_eq!(conflict.order, 1);
 
         let error = core
-            .publish("plugin-b", publish_request("other", "two"))
+            .publish_with_permissions("plugin-b", publish_request("other", "two"), false)
             .unwrap_err();
         assert_eq!(error.code, "MOUNT_CONFLICT");
         assert_eq!(core.surface_count(), 1);
@@ -562,12 +586,13 @@ mod tests {
         let mut available = conflicting;
         available.order = 2;
         assert!(core.check_mount("plugin-b", &available).ok);
-        core.publish(
+        core.publish_with_permissions(
             "plugin-b",
             PublishRequest {
                 contribution: available,
                 instance_token: None,
             },
+            false,
         )
         .unwrap();
         assert_eq!(core.surface_count(), 2);
@@ -581,7 +606,8 @@ mod tests {
         first.contribution.slot = UiSlot::Center;
         first.contribution.order = 0;
         first.contribution.category = Some("tools".into());
-        core.publish("plugin-a", first.clone()).unwrap();
+        core.publish_with_permissions("plugin-a", first.clone(), false)
+            .unwrap();
 
         // Same window/slot/order in another category is a separate settings page.
         let mut other_category = publish_request("panel", "two");
@@ -593,7 +619,8 @@ mod tests {
             core.check_mount("plugin-b", &other_category.contribution)
                 .ok
         );
-        core.publish("plugin-b", other_category).unwrap();
+        core.publish_with_permissions("plugin-b", other_category, false)
+            .unwrap();
 
         // Same category still conflicts.
         let mut same_category = publish_request("other", "three");
@@ -605,7 +632,9 @@ mod tests {
         assert!(!check.ok);
         assert_eq!(check.conflict.unwrap().owner, "plugin-a");
         assert_eq!(
-            core.publish("plugin-c", same_category).unwrap_err().code,
+            core.publish_with_permissions("plugin-c", same_category, false)
+                .unwrap_err()
+                .code,
             "MOUNT_CONFLICT"
         );
 
@@ -615,7 +644,8 @@ mod tests {
         explicit_core.contribution.slot = UiSlot::Center;
         explicit_core.contribution.order = 0;
         explicit_core.contribution.category = Some("core".into());
-        core.publish("plugin-c", explicit_core).unwrap();
+        core.publish_with_permissions("plugin-c", explicit_core, false)
+            .unwrap();
         let mut legacy_core = publish_request("legacy", "five");
         legacy_core.contribution.window = "settings".into();
         legacy_core.contribution.slot = UiSlot::Center;
@@ -636,7 +666,7 @@ mod tests {
         });
         assert!(initial.changed);
         assert!(initial.surfaces.is_empty());
-        core.publish("plugin-a", publish_request("panel", "one"))
+        core.publish_with_permissions("plugin-a", publish_request("panel", "one"), false)
             .unwrap();
         let full = core.sync(SyncRequest {
             bridge_id: Some("bridge-1".into()),
@@ -661,7 +691,7 @@ mod tests {
     #[test]
     fn remove_is_owner_scoped() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish("plugin-a", publish_request("panel", "one"))
+        core.publish_with_permissions("plugin-a", publish_request("panel", "one"), false)
             .unwrap();
         let wrong = core
             .remove("plugin-b", remove_request("panel", None))
@@ -681,13 +711,16 @@ mod tests {
         let mut core = BridgeCore::new("bridge-1".into());
         let mut old_publish = publish_request("panel", "one");
         old_publish.instance_token = Some("gen-old".into());
-        core.publish("plugin-a", old_publish).unwrap();
+        core.publish_with_permissions("plugin-a", old_publish, false)
+            .unwrap();
 
         // A replacement generation republishes identical content with a new
         // token; the content revision must remain stable.
         let mut new_publish = publish_request("panel", "one");
         new_publish.instance_token = Some("gen-new".into());
-        let replacement = core.publish("plugin-a", new_publish).unwrap();
+        let replacement = core
+            .publish_with_permissions("plugin-a", new_publish, false)
+            .unwrap();
         assert_eq!(replacement.seq, 1);
 
         let stale = core
@@ -708,7 +741,7 @@ mod tests {
     #[test]
     fn action_is_checked_against_stored_surface_and_node() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish("plugin-a", publish_request("panel", "one"))
+        core.publish_with_permissions("plugin-a", publish_request("panel", "one"), false)
             .unwrap();
         let request = ActionRequest {
             bridge_id: "bridge-1".into(),
@@ -803,6 +836,7 @@ mod tests {
                 elevated: false,
                 children: vec![node],
             },
+            components: Vec::new(),
         }
     }
 
@@ -822,7 +856,7 @@ mod tests {
     fn text_input_submit_action_returns_string_value_and_static_payload() {
         let mut core = BridgeCore::new("bridge-1".into());
         let published = core
-            .publish(
+            .publish_with_permissions(
                 "plugin-a",
                 PublishRequest {
                     contribution: text_input_contribution(
@@ -831,6 +865,7 @@ mod tests {
                     ),
                     instance_token: None,
                 },
+                false,
             )
             .unwrap();
         assert_eq!(published.seq, 1);
@@ -854,7 +889,7 @@ mod tests {
     #[test]
     fn text_input_change_action_is_accepted_when_declared() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish(
+        core.publish_with_permissions(
             "plugin-a",
             PublishRequest {
                 contribution: text_input_contribution(
@@ -863,6 +898,7 @@ mod tests {
                 ),
                 instance_token: None,
             },
+            false,
         )
         .unwrap();
         let mut request = text_input_request(1, Some(serde_json::json!("refreshed")));
@@ -882,7 +918,7 @@ mod tests {
     #[test]
     fn text_input_rejects_undeclared_actions() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish(
+        core.publish_with_permissions(
             "plugin-a",
             PublishRequest {
                 contribution: text_input_contribution(
@@ -891,6 +927,7 @@ mod tests {
                 ),
                 instance_token: None,
             },
+            false,
         )
         .unwrap();
         let mut request = text_input_request(1, Some(serde_json::json!("x")));
@@ -902,7 +939,7 @@ mod tests {
 
         // A text input without a declared change action rejects change-style actions.
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish(
+        core.publish_with_permissions(
             "plugin-a",
             PublishRequest {
                 contribution: text_input_contribution(
@@ -911,6 +948,7 @@ mod tests {
                 ),
                 instance_token: None,
             },
+            false,
         )
         .unwrap();
         let mut request = text_input_request(1, Some(serde_json::json!("x")));
@@ -923,7 +961,7 @@ mod tests {
     #[test]
     fn text_input_rejects_missing_invalid_and_oversized_values() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish(
+        core.publish_with_permissions(
             "plugin-a",
             PublishRequest {
                 contribution: text_input_contribution(
@@ -932,6 +970,7 @@ mod tests {
                 ),
                 instance_token: None,
             },
+            false,
         )
         .unwrap();
 
@@ -966,7 +1005,7 @@ mod tests {
     #[test]
     fn text_input_actions_enforce_bridge_surface_and_owner_checks() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish(
+        core.publish_with_permissions(
             "plugin-a",
             PublishRequest {
                 contribution: text_input_contribution(
@@ -975,6 +1014,7 @@ mod tests {
                 ),
                 instance_token: None,
             },
+            false,
         )
         .unwrap();
 
@@ -1015,7 +1055,7 @@ mod tests {
     #[test]
     fn button_actions_keep_value_passthrough_and_payload() {
         let mut core = BridgeCore::new("bridge-1".into());
-        core.publish("plugin-a", publish_request("panel", "one"))
+        core.publish_with_permissions("plugin-a", publish_request("panel", "one"), false)
             .unwrap();
         // Buttons still pass arbitrary JSON values through untouched.
         let request = ActionRequest {
@@ -1042,5 +1082,122 @@ mod tests {
         without_value.value = None;
         let prepared = core.prepare_action(&without_value).unwrap();
         assert_eq!(prepared.callback.value, None);
+    }
+
+    #[test]
+    fn template_publish_requires_grant_and_stores_expanded_builtin_tree() {
+        let mut props = std::collections::BTreeMap::new();
+        props.insert("label".into(), serde_json::json!("default"));
+        let tpl = UiComponentDef {
+            name: "ActionBox".into(),
+            description: None,
+            props,
+            root: Box::new(UiNode::Panel {
+                id: "box".into(),
+                title: None,
+                tone: Some(UiTone::Info),
+                grow: false,
+                padding: None,
+                max_width: None,
+                align: None,
+                elevated: false,
+                children: vec![UiNode::Button {
+                    id: "btn".into(),
+                    label: "Run ${props.label}".into(),
+                    action: "demo.run".into(),
+                    payload: Some(serde_json::json!({"label": "${props.label}"})),
+                    tone: UiTone::Info,
+                    selected: false,
+                    disabled: false,
+                    compact: true,
+                }],
+            }),
+        };
+        let mut req = publish_request("tpl", "unused");
+        req.contribution.root = UiNode::Component {
+            id: "inst".into(),
+            component: "ActionBox".into(),
+            props: Some(serde_json::json!({"label": "hello"})),
+        };
+        req.contribution.components = vec![tpl];
+
+        // Default publish (no permission) rejects with PERMISSION_DENIED.
+        let err = core_err(&mut BridgeCore::new("b".into()), req.clone());
+        assert_eq!(err.code, "PERMISSION_DENIED");
+
+        let mut core = BridgeCore::new("bridge-l1".into());
+        // Wrong instance_token not set above so retry clean.
+        let ok = core
+            .publish_with_permissions("plugin-a", req.clone(), true)
+            .unwrap();
+        assert_eq!(ok.owner, "plugin-a");
+        let snap = core.sync(SyncRequest {
+            bridge_id: None,
+            since_seq: None,
+        });
+        assert_eq!(snap.surfaces.len(), 1);
+        let stored = &snap.surfaces[0].contribution;
+        assert!(stored.components.is_empty());
+        let (action, payload) = stored
+            .root
+            .find_action("inst.box.btn")
+            .expect("expanded button present in stored surface");
+        assert_eq!(action, "demo.run");
+        assert_eq!(payload.unwrap()["label"], serde_json::json!("hello"));
+        assert!(clevis_ui::validate_contribution(stored).is_ok());
+
+        // Subsequent republish without permission fails and preserves old stored surface.
+        let mut updated = req;
+        updated.contribution.root = UiNode::Component {
+            id: "inst".into(),
+            component: "ActionBox".into(),
+            props: Some(serde_json::json!({"label": "changed"})),
+        };
+        let before_seq = core
+            .sync(SyncRequest {
+                bridge_id: None,
+                since_seq: None,
+            })
+            .seq;
+        let err = core
+            .publish_with_permissions("plugin-a", updated, false)
+            .unwrap_err();
+        assert_eq!(err.code, "PERMISSION_DENIED");
+        let snap_after = core.sync(SyncRequest {
+            bridge_id: None,
+            since_seq: None,
+        });
+        assert_eq!(snap_after.seq, before_seq);
+        assert!(serde_json::to_string(&snap_after.surfaces[0].contribution)
+            .unwrap()
+            .contains("Run hello"));
+    }
+
+    fn core_err(core: &mut BridgeCore, req: PublishRequest) -> RpcError {
+        core.publish_with_permissions("plugin-a", req, false)
+            .unwrap_err()
+    }
+
+    #[test]
+    fn template_publish_validates_expanded_budget_and_unknown_props() {
+        let def = UiComponentDef {
+            name: "OnlyA".into(),
+            description: None,
+            props: BTreeMap::from([("a".into(), serde_json::json!(1))]),
+            root: Box::new(text_node("t", "${props.a}")),
+        };
+        let mut req = publish_request("badtpl", "x");
+        req.contribution.root = UiNode::Component {
+            id: "c".into(),
+            component: "OnlyA".into(),
+            props: Some(serde_json::json!({"b": 2})),
+        };
+        req.contribution.components = vec![def];
+        let mut core = BridgeCore::new("b".into());
+        let err = core
+            .publish_with_permissions("plugin-a", req, true)
+            .unwrap_err();
+        assert_eq!(err.code, "BAD_REQUEST");
+        assert!(err.message.contains("unknown prop"), "{}", err.message);
     }
 }

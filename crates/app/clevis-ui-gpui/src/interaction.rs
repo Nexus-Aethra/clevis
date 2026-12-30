@@ -787,6 +787,7 @@ mod tests {
                 slot: UiSlot::Right,
                 order: 10,
                 root,
+                components: Vec::new(),
             },
         };
         let mut elements = Vec::new();
@@ -833,6 +834,7 @@ mod tests {
                 slot: UiSlot::Center,
                 order: 10,
                 root,
+                components: Vec::new(),
             },
         };
         let mut elements = Vec::new();
@@ -923,6 +925,7 @@ mod tests {
                 slot: UiSlot::Center,
                 order: 0,
                 root,
+                components: Vec::new(),
             },
         };
         let mut elements = Vec::new();
@@ -997,6 +1000,7 @@ mod tests {
                 slot: UiSlot::Center,
                 order: 0,
                 root,
+                components: Vec::new(),
             },
         };
         let mut elements = Vec::new();
@@ -1067,6 +1071,7 @@ mod tests {
                 slot: UiSlot::Center,
                 order: 0,
                 root,
+                components: Vec::new(),
             },
         };
         let origin = ActionOrigin::Remote {
@@ -1217,6 +1222,7 @@ mod tests {
                 slot: UiSlot::Center,
                 order: 0,
                 root,
+                components: Vec::new(),
             },
         };
         let origin = ActionOrigin::Remote {

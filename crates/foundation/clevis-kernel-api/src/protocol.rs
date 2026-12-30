@@ -169,6 +169,13 @@ pub enum KernelDataOp {
     BlobDelete {
         key: String,
     },
+    // Capability/permission introspection handled at the host kernel_data_call
+    // entry (not by storage engines). Tail-appended so existing bincode variant
+    // ordinals never change. `target` defaults to the calling plugin itself.
+    CheckPermission {
+        target: Option<String>,
+        service: String,
+    },
 }
 
 /// Logical column declaration. Contains no physical SQL fragments.

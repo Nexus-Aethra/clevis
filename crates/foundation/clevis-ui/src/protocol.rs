@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub const UI_PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_WINDOW: &str = "main";
@@ -751,6 +752,35 @@ pub enum UiNode {
         #[serde(default)]
         children: Vec<UiNode>,
     },
+    /// Template-only node: instantiate a named component from
+    /// `UiContribution::components` with optional props (JSON object).
+    Component {
+        id: String,
+        component: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        props: Option<Value>,
+    },
+    /// Template-only node: expand `children` once per element of the array at
+    /// `items` (a dotted scope path). Element binds to `var` (default `item`)
+    /// and the loop index to `$index` in string/payload interpolation.
+    Each {
+        id: String,
+        items: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        var: Option<String>,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
+    /// Template-only node: render `children` when the value at `cond` is
+    /// truthy, or equals `equals` when `equals` is provided.
+    If {
+        id: String,
+        cond: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        equals: Option<Value>,
+        #[serde(default)]
+        children: Vec<UiNode>,
+    },
 }
 
 impl UiNode {
@@ -789,6 +819,7 @@ impl UiNode {
             | Self::Spinner { id, .. }
             | Self::Composer { id, .. }
             | Self::Pane { id, .. } => id,
+            Self::Component { id, .. } | Self::Each { id, .. } | Self::If { id, .. } => id,
         }
     }
 
@@ -803,8 +834,26 @@ impl UiNode {
             | Self::Toolbar { children, .. }
             | Self::Card { children, .. }
             | Self::Composer { children, .. }
-            | Self::Pane { children, .. } => children,
+            | Self::Pane { children, .. }
+            | Self::Each { children, .. }
+            | Self::If { children, .. } => children,
             _ => &[],
+        }
+    }
+
+    pub(crate) fn children_mut(&mut self) -> Option<&mut Vec<UiNode>> {
+        match self {
+            Self::Panel { children, .. }
+            | Self::Row { children, .. }
+            | Self::Column { children, .. }
+            | Self::Grid { children, .. }
+            | Self::Overlay { children, .. }
+            | Self::Scroll { children, .. }
+            | Self::Toolbar { children, .. }
+            | Self::Card { children, .. }
+            | Self::Composer { children, .. }
+            | Self::Pane { children, .. } => Some(children),
+            _ => None,
         }
     }
 
@@ -997,6 +1046,24 @@ pub struct UiContribution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chrome: Option<UiChrome>,
     pub root: UiNode,
+    /// Reusable surface-scoped component definitions used by template nodes.
+    /// Expanded (and cleared) via `expand_contribution` before validation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<UiComponentDef>,
+}
+
+/// A parameterized UI template component ("custom building block").
+/// `props` maps declared prop names to their default values and defines the
+/// set of allowed prop keys on instances.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiComponentDef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub props: BTreeMap<String, Value>,
+    pub root: Box<UiNode>,
 }
 
 impl UiContribution {

@@ -223,6 +223,7 @@ pub(super) fn surface_in_slot(
             slot,
             order,
             root,
+            components: Vec::new(),
         },
     }
 }
