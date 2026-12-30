@@ -544,7 +544,8 @@ fn scoped_id(prefix: &str, raw: &str) -> String {
         full
     } else {
         let hash = fnv1a64(&full);
-        format!("{}~{hash:x}", &full[..100])
+        // Keep <= 117 bytes and only identifier-safe chars ('.', '_', '-', alnum).
+        format!("{}.{hash:x}", &full[..100])
     }
 }
 

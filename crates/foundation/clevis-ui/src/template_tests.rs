@@ -585,3 +585,63 @@ fn long_generated_ids_stay_within_protocol_limit() {
     }
     validate_contribution(&expanded).unwrap();
 }
+
+#[test]
+fn long_compressed_ids_pass_identifier_validation_and_do_not_collide() {
+    let shared_prefix = format!("prefix_{}", "k".repeat(52));
+    assert_eq!(shared_prefix.len(), 59);
+    let inst_a = format!("{shared_prefix}_aa"); // 61 chars, valid identifier
+    let inst_b = format!("{shared_prefix}_bb"); // 61 chars, differs only after byte 100 once prefixed
+    let deep_surface = format!("surf_{}", "s".repeat(40)); // 45 chars -> root prefix ~50, plus 61 + child = >120
+
+    let def = UiComponentDef {
+        name: "WrapText".into(),
+        description: None,
+        props: BTreeMap::new(),
+        root: Box::new(UiNode::Text {
+            id: "txt".into(),
+            text: "ok".into(),
+            style: UiTextStyle::Body,
+        }),
+    };
+    let root = UiNode::Column {
+        id: "wrap".into(),
+        gap: Some(2),
+        children: vec![
+            UiNode::Component {
+                id: inst_a,
+                component: "WrapText".into(),
+                props: None,
+            },
+            UiNode::Component {
+                id: inst_b,
+                component: "WrapText".into(),
+                props: None,
+            },
+        ],
+    };
+
+    let mut c = base_contribution(root, vec![def]);
+    c.surface_id = deep_surface;
+    let expanded = expand_contribution(&c).expect("expand long ids");
+    validate_contribution(&expanded).expect("compressed ids pass validate_contribution");
+    fn text_ids(node: &UiNode, out: &mut Vec<String>) {
+        if let UiNode::Text { id, .. } = node {
+            out.push(id.clone());
+        }
+        for ch in node.children() {
+            text_ids(ch, out);
+        }
+    }
+    let mut tids = Vec::new();
+    text_ids(&expanded.root, &mut tids);
+    assert_eq!(tids.len(), 2, "expected 2 expanded Text nodes: {tids:?}");
+    assert!(
+        tids.iter().all(|id| !id.contains('~') && id.len() <= 117),
+        "compressed ids invalid: {tids:?}"
+    );
+    assert_ne!(
+        tids[0], tids[1],
+        "distinct instance prefixes must not collide: {tids:?}"
+    );
+}
