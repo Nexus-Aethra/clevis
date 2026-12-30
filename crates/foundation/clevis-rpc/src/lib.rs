@@ -824,6 +824,15 @@ pub struct VKernelPluginNode {
     /// are auto-loaded for the instance rather than pinned in its record.
     #[serde(default)]
     pub pinned: bool,
+    /// How this plugin became part of the instance: `selected` (explicit
+    /// record selection), `bootstrap` (kernel-bootstrapped plugin-bridge) or
+    /// `virtual` (auto-assembled virtual plugin).
+    #[serde(default)]
+    pub origin: String,
+    /// Execution backing for the node: `artifact` (native plugin artifact) or
+    /// `kernel` (in-process kernel handler).
+    #[serde(default)]
+    pub backing: String,
 }
 
 /// Control view of one v-kernel instance's plugin tree. Safe for UI display:

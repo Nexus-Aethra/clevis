@@ -9,7 +9,7 @@
 //! stopped, the updated record is preflight-loaded before it is persisted so a
 //! bad artifact cannot leave behind an unloadable selection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use clevis_bridge_protocol::BRIDGE_PLUGIN_ID;
 use clevis_kernel_api::VKernelId;
@@ -23,6 +23,9 @@ use super::catalog::CatalogEntry;
 use super::meta::{write_json_file, VKernelRecord, VKERNEL_RECORD_FORMAT_VERSION};
 use super::{normalize_plugins, Kernel, VKernelLiveState};
 use crate::vkernel::lifecycle::validate_requirements;
+use crate::vkernel::virtual_plugins::{
+    is_virtual_plugin_id, plan_virtual_plugins, BACKING_ARTIFACT, ORIGIN_SELECTED,
+};
 use crate::CoreError;
 
 fn lock_error<T>(_: T) -> CoreError {
@@ -143,6 +146,20 @@ impl Kernel {
                 format!(
                     "plugin {plugin_id} declares layer {} and cannot be installed as a v-kernel plugin",
                     entry.layer
+                ),
+            ));
+        }
+        if plugin_id == BRIDGE_PLUGIN_ID {
+            return Err(CoreError::kernel(
+                "PLUGIN_BOOTSTRAPPED",
+                "plugin-bridge is kernel-bootstrapped for every v-kernel and cannot be installed",
+            ));
+        }
+        if is_virtual_plugin_id(&self.core, plugin_id) {
+            return Err(CoreError::kernel(
+                "PLUGIN_VIRTUAL_PROTECTED",
+                format!(
+                    "plugin {plugin_id} is provisioned automatically by the v-kernel and cannot be installed manually"
                 ),
             ));
         }
@@ -277,6 +294,14 @@ impl Kernel {
             return Err(CoreError::kernel(
                 "PLUGIN_BOOTSTRAPPED",
                 "plugin-bridge is kernel-bootstrapped for every v-kernel and cannot be uninstalled",
+            ));
+        }
+        if is_virtual_plugin_id(&self.core, plugin_id) {
+            return Err(CoreError::kernel(
+                "PLUGIN_VIRTUAL_PROTECTED",
+                format!(
+                    "plugin {plugin_id} is provisioned automatically by the v-kernel and cannot be uninstalled manually"
+                ),
             ));
         }
         if !record.plugins.iter().any(|id| id == plugin_id) {
@@ -498,6 +523,29 @@ impl Kernel {
         let mut plugins = Vec::new();
         if let Some(runtime) = runtime {
             for plugin_id in &runtime.plugins {
+                if let Some(virtual_meta) = runtime
+                    .virtual_plugins
+                    .iter()
+                    .find(|item| &item.id == plugin_id)
+                {
+                    let pinned = record.pins.contains_key(plugin_id);
+                    let mount = if virtual_meta.mount.is_empty() {
+                        runtime.mounts.get(plugin_id).cloned().unwrap_or_default()
+                    } else {
+                        virtual_meta.mount.clone()
+                    };
+                    plugins.push(VKernelPluginNode {
+                        id: plugin_id.clone(),
+                        mount,
+                        layer: virtual_meta.layer.clone(),
+                        trust_class: virtual_meta.trust_class.clone(),
+                        state: "loaded".into(),
+                        pinned,
+                        origin: virtual_meta.origin.clone(),
+                        backing: virtual_meta.backing.clone(),
+                    });
+                    continue;
+                }
                 let (layer, trust_class, pinned) = match record.pins.get(plugin_id) {
                     Some(pin) => (pin.layer.clone(), pin.trust_class.clone(), true),
                     None => {
@@ -520,10 +568,40 @@ impl Kernel {
                     trust_class,
                     state: "loaded".into(),
                     pinned,
+                    origin: ORIGIN_SELECTED.into(),
+                    backing: BACKING_ARTIFACT.into(),
                 });
             }
         } else {
+            let plan = plan_virtual_plugins(&self.core, &record)?;
+            let mut seen: HashSet<String> = HashSet::new();
+            for meta in plan.all_metas() {
+                let pinned = record.pins.contains_key(&meta.id);
+                let mount = if !meta.mount.is_empty() {
+                    meta.mount.clone()
+                } else if let Some(pin) = record.pins.get(&meta.id) {
+                    self.core
+                        .resolve_pinned_mount_for_display(&meta.id, pin)
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                seen.insert(meta.id.clone());
+                plugins.push(VKernelPluginNode {
+                    id: meta.id,
+                    mount,
+                    layer: meta.layer,
+                    trust_class: meta.trust_class,
+                    state: "selected".into(),
+                    pinned,
+                    origin: meta.origin,
+                    backing: meta.backing,
+                });
+            }
             for plugin_id in &record.plugins {
+                if seen.contains(plugin_id) {
+                    continue;
+                }
                 let (layer, trust_class, pinned, mount) = match record.pins.get(plugin_id) {
                     Some(pin) => {
                         // Display-only lookup avoids re-hashing pinned packages
@@ -558,6 +636,8 @@ impl Kernel {
                     trust_class,
                     state: "selected".into(),
                     pinned,
+                    origin: ORIGIN_SELECTED.into(),
+                    backing: BACKING_ARTIFACT.into(),
                 });
             }
         }

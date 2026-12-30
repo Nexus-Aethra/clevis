@@ -454,7 +454,15 @@ impl KernelCore {
             });
         }
         let trusted_caller = matches!(caller_plugin_id, "cli" | "host" | "cli-control");
-        if !trusted_caller && !record.plugins.iter().any(|id| id == caller_plugin_id) {
+        let virtual_member = crate::vkernel::virtual_plugins::is_virtual_plugin_member(
+            self,
+            &record,
+            caller_plugin_id,
+        );
+        if !trusted_caller
+            && !record.plugins.iter().any(|id| id == caller_plugin_id)
+            && !virtual_member
+        {
             let _ = self.audit_event(
                 vk_id.as_str(),
                 caller_plugin_id,

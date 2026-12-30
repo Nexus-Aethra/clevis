@@ -321,12 +321,28 @@ fn kernel_global_repo_load_and_instance_install_flow() {
     assert_eq!(tree["running"], false, "{tree}");
     assert_eq!(tree["phase"], "stopped", "{tree}");
     let tree_plugins = tree["plugins"].as_array().unwrap();
-    assert_eq!(tree_plugins.len(), 1, "{tree}");
-    assert_eq!(tree_plugins[0]["id"], "vkernel-fixture");
-    assert_eq!(tree_plugins[0]["mount"], "/demo/vkernel");
-    assert_eq!(tree_plugins[0]["layer"], "v-kernel");
-    assert_eq!(tree_plugins[0]["state"], "selected");
-    assert_eq!(tree_plugins[0]["pinned"], true);
+    // Stopped instances also report the kernel-bootstrapped plugin-bridge as
+    // part of the auto-assembled virtual plugin set.
+    assert_eq!(tree_plugins.len(), 2, "{tree}");
+    let fixture = tree_plugins
+        .iter()
+        .find(|plugin| plugin["id"] == "vkernel-fixture")
+        .expect("selected fixture present");
+    assert_eq!(fixture["mount"], "/demo/vkernel");
+    assert_eq!(fixture["layer"], "v-kernel");
+    assert_eq!(fixture["state"], "selected");
+    assert_eq!(fixture["pinned"], true);
+    assert_eq!(fixture["origin"], "selected");
+    assert_eq!(fixture["backing"], "artifact");
+    let bridge = tree_plugins
+        .iter()
+        .find(|plugin| plugin["id"] == "plugin-bridge")
+        .expect("bootstrap bridge present");
+    assert_eq!(bridge["mount"], "/system/plugin-bridge");
+    assert_eq!(bridge["state"], "selected");
+    assert_eq!(bridge["pinned"], false);
+    assert_eq!(bridge["origin"], "bootstrap");
+    assert_eq!(bridge["backing"], "artifact");
 
     // Switching current lets target-less instance operations resolve it.
     call_raw(&kernel, "vkernel.switch", &json!({"id": "alpha"})).unwrap();

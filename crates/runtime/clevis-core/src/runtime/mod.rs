@@ -98,6 +98,15 @@ impl GenerationPool {
     }
 }
 
+pub(crate) trait VirtualPluginHandler: Send + Sync {
+    fn invoke(
+        &self,
+        plugin_id: &str,
+        caller_id: &str,
+        request: RpcRequest,
+    ) -> Result<Vec<u8>, RpcError>;
+}
+
 enum GenerationExecution {
     Local {
         pool: GenerationPool,
@@ -110,6 +119,9 @@ enum GenerationExecution {
         plugin_id: String,
         generation_id: u64,
         group: String,
+    },
+    Virtual {
+        handler: Arc<dyn VirtualPluginHandler>,
     },
 }
 
@@ -255,6 +267,43 @@ impl Generation {
         }
     }
 
+    fn new_virtual(
+        id: u64,
+        spec: &PluginSpec,
+        handler: Arc<dyn VirtualPluginHandler>,
+        capabilities: u64,
+        capability_token: CapabilityToken,
+    ) -> Self {
+        Self {
+            id,
+            plugin_id: spec.id.clone(),
+            version: spec.version.clone(),
+            artifact_path: PathBuf::new(),
+            artifact_hash: format!("kernel-virtual:{}", spec.id),
+            interface_hash: spec.interface_hash,
+            state_schema: spec.state_schema,
+            priority: spec.priority,
+            concurrency: spec.concurrency,
+            declared_mount: spec.declared_mount.clone(),
+            system: spec.system,
+            layer: spec.layer,
+            backend: BackendKind::Native,
+            capabilities,
+            capability_token,
+            logical_services: normalized_logical_services(spec),
+            imports: spec.imports.clone(),
+            interfaces: RwLock::new(spec.interfaces.clone()),
+            config: b"{}".to_vec(),
+            services: RwLock::new(spec.services.clone()),
+            mount: RwLock::new(spec.mount.clone()),
+            state: AtomicU8::new(GenerationState::Preparing as u8),
+            active_calls: AtomicUsize::new(0),
+            close_notified: AtomicBool::new(false),
+            rollback_pinned: AtomicBool::new(false),
+            execution: GenerationExecution::Virtual { handler },
+        }
+    }
+
     pub fn is_remote(&self) -> bool {
         matches!(self.execution, GenerationExecution::Remote { .. })
     }
@@ -262,7 +311,7 @@ impl Generation {
     pub fn remote_group(&self) -> Option<String> {
         match &self.execution {
             GenerationExecution::Remote { group, .. } => Some(group.clone()),
-            GenerationExecution::Local { .. } => None,
+            GenerationExecution::Local { .. } | GenerationExecution::Virtual { .. } => None,
         }
     }
 
@@ -381,6 +430,27 @@ impl Generation {
                     .invoke(plugin_id, *generation_id, &caller, request)
                     .map_err(|error| bridge_to_core_error(error, plugin_id))
             }
+            GenerationExecution::Virtual { handler } => {
+                let request_id = request.id;
+                let caller = Self::current_remote_caller();
+                let result = handler.invoke(&self.plugin_id, &caller, request);
+                Ok(match result {
+                    Ok(payload) => RpcResponse {
+                        version: RPC_VERSION,
+                        id: request_id,
+                        ok: true,
+                        payload,
+                        error: None,
+                    },
+                    Err(error) => RpcResponse {
+                        version: RPC_VERSION,
+                        id: request_id,
+                        ok: false,
+                        payload: Vec::new(),
+                        error: Some(error),
+                    },
+                })
+            }
         }
     }
 
@@ -400,6 +470,10 @@ impl Generation {
                     .stream(plugin_id, *generation_id, &caller, request)
                     .map_err(|error| bridge_to_core_error(error, plugin_id))
             }
+            GenerationExecution::Virtual { .. } => Err(CoreError::NotSupported(format!(
+                "virtual plugin {} does not support streams",
+                self.plugin_id
+            ))),
         }
     }
 
@@ -420,6 +494,10 @@ impl Generation {
             } => client
                 .migrate_state(plugin_id, *generation_id, from_schema, to_schema, snapshot)
                 .map_err(|error| bridge_to_core_error(error, plugin_id)),
+            GenerationExecution::Virtual { .. } => Err(CoreError::NotSupported(format!(
+                "virtual plugin {} has no state migration handler",
+                self.plugin_id
+            ))),
         }
     }
 
@@ -448,6 +526,7 @@ impl Generation {
             } => client
                 .health(plugin_id, *generation_id)
                 .map_err(|error| bridge_to_core_error(error, plugin_id)),
+            GenerationExecution::Virtual { .. } => Ok(()),
         }
     }
 
@@ -583,6 +662,7 @@ impl Generation {
                     }
                 }
             }
+            GenerationExecution::Virtual { .. } => CloseNotification::NotDeclared,
         }
     }
 
@@ -732,6 +812,7 @@ impl Generation {
                     }
                 }
             }
+            GenerationExecution::Virtual { .. } => InitialNotification::NotDeclared,
         }
     }
 
@@ -776,6 +857,7 @@ impl Generation {
                 }
                 Ok(())
             }
+            GenerationExecution::Virtual { .. } => Ok(()),
         }
     }
 }

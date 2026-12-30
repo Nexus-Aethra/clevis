@@ -4,5 +4,6 @@
 pub(crate) mod lifecycle;
 pub(crate) mod runtime;
 pub(crate) mod state;
+pub(crate) mod virtual_plugins;
 
-pub use runtime::VKernelRuntime;
+pub use runtime::{VKernelRuntime, VKernelVirtualPlugin};

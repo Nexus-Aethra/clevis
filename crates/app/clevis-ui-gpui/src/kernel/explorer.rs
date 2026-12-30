@@ -556,6 +556,26 @@ fn plugin_detail_card(id: &str, plugins: &[VKernelPluginNode]) -> Option<UiNode>
                 if node.pinned { "yes" } else { "no" }.to_string(),
                 UiTone::Neutral,
             ),
+            key_value(
+                "clevis.instance.tree.detail.origin",
+                "Origin",
+                if node.origin.trim().is_empty() {
+                    "selected".to_string()
+                } else {
+                    node.origin.trim().to_string()
+                },
+                UiTone::Neutral,
+            ),
+            key_value(
+                "clevis.instance.tree.detail.backing",
+                "Backing",
+                if node.backing.trim().is_empty() {
+                    "artifact".to_string()
+                } else {
+                    node.backing.trim().to_string()
+                },
+                UiTone::Neutral,
+            ),
             row(
                 "clevis.instance.tree.detail.actions",
                 2,

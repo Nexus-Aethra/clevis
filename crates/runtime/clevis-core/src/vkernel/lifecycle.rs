@@ -23,6 +23,10 @@ use super::super::kernel::{
 use super::super::{CoreError, PluginSpec, Runtime, StateStore};
 use super::runtime::VKernelRuntime;
 use super::state::KernelMappedStateStore;
+use super::virtual_plugins::{
+    build_virtual_artifact_spec, instantiate_virtual_handler, plan_virtual_plugins,
+    virtual_asset_meta_from_entry, BACKING_ARTIFACT, ORIGIN_BOOTSTRAP, ORIGIN_VIRTUAL,
+};
 
 const INTERNAL_NAMESPACE: &str = "kernel";
 const STATE_TABLE: &str = "_state";
@@ -701,6 +705,7 @@ impl Kernel {
             )?;
             entries.insert(plugin_id.clone(), entry);
         }
+        let plan = plan_virtual_plugins(&self.core, record)?;
         let state_store: Arc<dyn StateStore> = Arc::new(KernelMappedStateStore::new(
             self.core.clone(),
             vk_id.clone(),
@@ -715,8 +720,15 @@ impl Kernel {
             .with_state_store(state_store)
             .with_kernel(self.core.clone(), vk_id.clone()),
         );
+        // Virtual system plugins may call interfaces supplied by another
+        // virtual plugin of the same v-kernel (for example storage importing
+        // /system/nexusdb/record). Ordinary plugins and store demos still need
+        // an explicit grant recorded by the kernel admin.
+        runtime.replace_inherited_permissions(plan.inherited_permissions());
         let order = order_plugins(&entries, &record.plugins);
         let mut loaded = Vec::new();
+        let mut loaded_ids: HashSet<String> = HashSet::new();
+        let mut virtual_plugins = Vec::new();
         // Worker-host coexistence: when the system `plugin-bridge` artifact is
         // present in the catalog, give this v-kernel a private bridge socket
         // and token, load the plugin before any selected plugin and
@@ -727,6 +739,11 @@ impl Kernel {
         if let Some(bridge) = &bridge {
             entries.insert(BRIDGE_PLUGIN_ID.to_string(), bridge.entry.clone());
             loaded.push(BRIDGE_PLUGIN_ID.to_string());
+            loaded_ids.insert(BRIDGE_PLUGIN_ID.to_string());
+            let meta = plan.meta_for(BRIDGE_PLUGIN_ID).cloned().unwrap_or_else(|| {
+                virtual_asset_meta_from_entry(&bridge.entry, ORIGIN_BOOTSTRAP, BACKING_ARTIFACT)
+            });
+            virtual_plugins.push(meta.into());
         }
         // Existing v-kernel grants (for example a plugin's own
         // `/common/storage` import) must be visible before plugins load so an
@@ -742,12 +759,73 @@ impl Kernel {
             .cloned()
             .unwrap_or_default();
         runtime.replace_permissions(existing_grants);
+        // Handler-backed virtual plugins (nexusdb, plugins-repo) execute in
+        // process through the same routing/permission layer as artifacts and
+        // load first so artifact plugins that import a kernel-provided
+        // interface (for example storage -> /system/nexusdb/record) can see
+        // the provider during their startup path.
+        for handler in &plan.handlers {
+            if loaded_ids.contains(&handler.plugin_id) {
+                continue;
+            }
+            let implementation =
+                instantiate_virtual_handler(handler.kind, self.core.clone(), vk_id.clone());
+            if let Err(error) = runtime.load_virtual_plugin(handler.spec.clone(), implementation) {
+                cleanup_loaded(&runtime, &loaded);
+                return Err(error);
+            }
+            loaded.push(handler.plugin_id.clone());
+            loaded_ids.insert(handler.plugin_id.clone());
+            virtual_plugins.push(handler.meta.clone().into());
+        }
+        // Auto-assembled artifact plugins (storage/registry/clevis-gateway)
+        // come from the catalog (or from an explicit pin when the record also
+        // selects the same id historically) and load through the normal
+        // verified-library path into this v-kernel's private runtime.
+        for artifact in &plan.artifacts {
+            let plugin_id = artifact.plugin_id.clone();
+            if loaded_ids.contains(&plugin_id) {
+                continue;
+            }
+            let entry = entries
+                .get(&plugin_id)
+                .cloned()
+                .unwrap_or_else(|| artifact.entry.clone());
+            let system = entry.trust_class == "system";
+            let library = entry.library_path()?;
+            if let Err(error) = verify_library(
+                library,
+                &entry.manifest,
+                &self.core.trust_store,
+                self.core.trust_policy,
+                system,
+            ) {
+                cleanup_loaded(&runtime, &loaded);
+                return Err(CoreError::kernel(
+                    "TRUST_DENIED",
+                    format!("trust check plugin {plugin_id}: {error}"),
+                ));
+            }
+            let spec = build_virtual_artifact_spec(&entry);
+            if let Err(error) = runtime.load_plugin(library, spec, &[]) {
+                cleanup_loaded(&runtime, &loaded);
+                return Err(error);
+            }
+            entries.insert(plugin_id.clone(), entry.clone());
+            loaded.push(plugin_id.clone());
+            loaded_ids.insert(plugin_id.clone());
+            let meta = virtual_asset_meta_from_entry(&entry, ORIGIN_VIRTUAL, BACKING_ARTIFACT);
+            virtual_plugins.push(meta.into());
+        }
         for plugin_id in order {
             // bootstrap_vkernel_bridge already loaded plugin-bridge exactly
             // once. An explicit `--plugins ...,plugin-bridge` selection must
             // not load it a second time (already-loaded error / duplicate
             // mounts and grants); it stays in `entries`/`loaded` from bootstrap.
             if bridge_loaded && plugin_id == BRIDGE_PLUGIN_ID {
+                continue;
+            }
+            if loaded_ids.contains(&plugin_id) {
                 continue;
             }
             let entry = entries.get(&plugin_id).expect("ordered plugin exists");
@@ -771,7 +849,8 @@ impl Kernel {
                 cleanup_loaded(&runtime, &loaded);
                 return Err(error);
             }
-            loaded.push(plugin_id);
+            loaded.push(plugin_id.clone());
+            loaded_ids.insert(plugin_id);
         }
         let mut mounts = HashMap::new();
         for plugin_id in &loaded {
@@ -780,6 +859,14 @@ impl Kernel {
                     if let Some(normalized) = normalize_path(mount) {
                         mounts.insert(plugin_id.clone(), normalized);
                     }
+                }
+            } else if let Some(handler) = plan
+                .handlers
+                .iter()
+                .find(|item| &item.plugin_id == plugin_id)
+            {
+                if let Some(normalized) = normalize_path(&handler.display_mount) {
+                    mounts.insert(plugin_id.clone(), normalized);
                 }
             }
         }
@@ -793,11 +880,22 @@ impl Kernel {
             .cloned()
             .unwrap_or_default();
         for plugin_id in &loaded {
-            let entry = entries.get(plugin_id).expect("loaded plugin exists");
-            for service in entry.manifest.effective_services(None) {
-                for role in ["cli", "host"] {
-                    permissions.grant(role, service.effective_path.clone());
-                    permissions.grant(role, service.logical_path.clone());
+            if let Some(entry) = entries.get(plugin_id) {
+                for service in entry.manifest.effective_services(None) {
+                    for role in ["cli", "host"] {
+                        permissions.grant(role, service.effective_path.clone());
+                        permissions.grant(role, service.logical_path.clone());
+                    }
+                }
+            } else if let Some(handler) = plan
+                .handlers
+                .iter()
+                .find(|item| &item.plugin_id == plugin_id)
+            {
+                for service in &handler.spec.services {
+                    for role in ["cli", "host"] {
+                        permissions.grant(role, service.clone());
+                    }
                 }
             }
         }
@@ -808,6 +906,7 @@ impl Kernel {
             started_at_ms: now_ms(),
             plugins: loaded,
             mounts,
+            virtual_plugins,
         })
     }
 
@@ -1401,7 +1500,7 @@ fn order_plugins(entries: &BTreeMap<String, CatalogEntry>, selected: &[String]) 
     order
 }
 
-fn build_plugin_spec(entry: &CatalogEntry, system: bool) -> PluginSpec {
+pub(crate) fn build_plugin_spec(entry: &CatalogEntry, system: bool) -> PluginSpec {
     let manifest = &entry.manifest;
     let effective = manifest.effective_services(None);
     let services = effective

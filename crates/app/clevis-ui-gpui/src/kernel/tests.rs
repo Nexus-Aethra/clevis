@@ -121,6 +121,8 @@ fn alpha_tree_plugins() -> Vec<VKernelPluginNode> {
             trust_class: "system".into(),
             state: "loaded".into(),
             pinned: false,
+            origin: "bootstrap".into(),
+            backing: "artifact".into(),
         },
         VKernelPluginNode {
             id: "storage".into(),
@@ -129,6 +131,8 @@ fn alpha_tree_plugins() -> Vec<VKernelPluginNode> {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         },
         VKernelPluginNode {
             id: "r-gpui".into(),
@@ -137,6 +141,8 @@ fn alpha_tree_plugins() -> Vec<VKernelPluginNode> {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         },
     ]
 }
@@ -203,9 +209,9 @@ fn instance_selector_uses_more_menus_and_clean_collapsed_open_button() {
         UiNode::Button { id, action, label, .. }
             if id == "clevis.instances.open" && action == "kernel.sidebar.toggle" && (label == "Open" || label == "打开")
     )));
-    assert!(body_nodes.iter().any(
-        |node| matches!(node, UiNode::Text { id, .. } if id == "clevis.instance.tree.name")
-    ));
+    assert!(body_nodes
+        .iter()
+        .any(|node| matches!(node, UiNode::Text { id, .. } if id == "clevis.instance.tree.name")));
 
     collapsed_view.kernel_sidebar_collapsed = false;
     assert!(crate::admin::local_surfaces(&collapsed_view)
@@ -279,6 +285,8 @@ fn instance_tree_folders_mode_browses_folders_and_switches_instances() {
             trust_class: "ordinary".into(),
             state: "selected".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         }],
     ));
     view.kernel_state = &state2;
@@ -308,6 +316,8 @@ fn instance_tree_modes_render_indented_tree_and_density_modes_and_cap_budget() {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         });
     }
     let state = KernelUiState {
@@ -386,6 +396,8 @@ fn detailed_single_folder_respects_node_budget_cap() {
             trust_class: "kernel-public".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         });
     }
     let state = KernelUiState {
@@ -586,6 +598,8 @@ fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         },
         VKernelPluginNode {
             id: "plug-b".into(),
@@ -594,6 +608,8 @@ fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         },
         VKernelPluginNode {
             id: "zh-a".into(),
@@ -602,6 +618,8 @@ fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         },
         VKernelPluginNode {
             id: "zh-b".into(),
@@ -610,6 +628,8 @@ fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         },
     ];
     for index in 0..360 {
@@ -620,6 +640,8 @@ fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
             trust_class: "ordinary".into(),
             state: "loaded".into(),
             pinned: true,
+            origin: "selected".into(),
+            backing: "artifact".into(),
         });
     }
     let state = KernelUiState {

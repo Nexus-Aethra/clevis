@@ -476,6 +476,62 @@ impl Runtime {
         Ok(())
     }
 
+    /// Registers a kernel-implemented virtual plugin (handler-backed) in this
+    /// runtime. It goes through the same route, mount, import and permission
+    /// checks as an artifact plugin, but executes in-process without loading a
+    /// native library or touching durable state/config.
+    pub(crate) fn load_virtual_plugin(
+        self: &Arc<Self>,
+        spec: PluginSpec,
+        handler: Arc<dyn VirtualPluginHandler>,
+    ) -> Result<(), CoreError> {
+        {
+            let plugins = self.plugins.lock().map_err(lock_error)?;
+            if plugins.contains_key(&spec.id) {
+                return Err(CoreError::Plugin(format!(
+                    "plugin {} is already loaded",
+                    spec.id
+                )));
+            }
+        }
+        let spec = normalize_spec(spec);
+        let id = self.next_generation.fetch_add(1, Ordering::AcqRel);
+        let token = self.capability_authority.issue(
+            &spec.id,
+            id,
+            BackendKind::Native,
+            0,
+            DEFAULT_TOKEN_TTL_MS,
+        );
+        let generation = Arc::new(Generation::new_virtual(id, &spec, handler, 0, token));
+        generation.health()?;
+        let mut snapshot = (*self.current.load_full()).clone();
+        {
+            let plugins = self.plugins.lock().map_err(lock_error)?;
+            validate_spec_against_plugins(&spec, &plugins, &snapshot)?;
+        }
+        insert_plugin_routes(
+            &mut snapshot,
+            &generation,
+            &spec.services,
+            &spec.logical_services,
+        )?;
+        generation.set_state(GenerationState::Accepting);
+        self.current.store(Arc::new(snapshot));
+        self.plugins.lock().map_err(lock_error)?.insert(
+            spec.id.clone(),
+            PluginMeta {
+                current: generation.clone(),
+                services: spec.services.clone(),
+                logical_services: spec.logical_services.clone(),
+                mount: spec.mount.clone(),
+                reloadable: spec.reloadable,
+                persist_config: spec.persist_config,
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn ensure_remote_generation(
         &self,
         generation: &Arc<Generation>,
