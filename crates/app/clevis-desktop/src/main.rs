@@ -115,6 +115,57 @@ fn open_window_action(
     reopen_window_on_running_host(socket, compact)
 }
 
+/// Waits until the embedded GPUI renderer has actually created its window.
+/// Stopping a v-kernel immediately after plugin startup can unload the renderer
+/// DLL while GPUI is still initializing its Windows graphics state.
+fn wait_for_ui_settled(socket: &Path, token: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match send_service_payload(
+            socket,
+            token,
+            Some("default"),
+            "/ui/render/r-gpui",
+            "info",
+            "{}",
+        ) {
+            Ok(raw) => {
+                let ready = serde_json::from_slice::<serde_json::Value>(&raw)
+                    .ok()
+                    .map(|value| {
+                        let running = value
+                            .get("ui_running")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let windows = value
+                            .get("window_count")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        running && windows > 0
+                    })
+                    .unwrap_or(false);
+                if ready {
+                    std::thread::sleep(Duration::from_millis(500));
+                    return;
+                }
+            }
+            Err(error) => {
+                if error.contains("NOT_FOUND") || error.contains("SERVICE_NOT_FOUND") {
+                    return;
+                }
+                if error.contains("PERMISSION_DENIED") {
+                    std::thread::sleep(Duration::from_millis(1000));
+                    return;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn reopen_window_on_running_host(socket: &Path, compact: bool) -> Result<(), String> {
     let token = read_token(socket)?;
     match send_control_payload(
@@ -130,6 +181,7 @@ fn reopen_window_on_running_host(socket: &Path, compact: bool) -> Result<(), Str
                 .and_then(|value| value.get("running").and_then(serde_json::Value::as_bool))
                 .unwrap_or(true);
             if running {
+                wait_for_ui_settled(socket, &token);
                 send_control(socket, &token, Some("default"), "vkernel.stop", "{}")
                     .map_err(|error| format!("stop default v-kernel: {error}"))?;
                 std::thread::sleep(Duration::from_millis(120));
@@ -418,6 +470,24 @@ fn send_control_payload(
     method: &str,
     payload: &str,
 ) -> Result<Vec<u8>, String> {
+    send_service_payload(
+        socket,
+        token,
+        vkernel,
+        "/system/host/control",
+        method,
+        payload,
+    )
+}
+
+fn send_service_payload(
+    socket: &Path,
+    token: &str,
+    vkernel: Option<&str>,
+    service: &str,
+    method: &str,
+    payload: &str,
+) -> Result<Vec<u8>, String> {
     let mut stream = ControlStream::connect(socket)
         .map_err(|error| format!("connect {}: {error}", socket.display()))?;
     stream
@@ -433,7 +503,7 @@ fn send_control_payload(
         request: RpcRequest {
             version: RPC_VERSION,
             id: 1,
-            service: "/system/host/control".into(),
+            service: service.into(),
             method: method.into(),
             payload: payload.as_bytes().to_vec(),
         },
