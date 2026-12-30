@@ -130,10 +130,58 @@ pub fn handle_control(
                     "version": entry.manifest.plugin.version,
                     "description": entry.manifest.plugin.description,
                     "available": entry.artifact_sha256.is_some(),
+                    "layer": entry.layer.as_str(),
+                    "mount": display_mount_path(entry.manifest.plugin.mount.as_deref(), &entry.plugin_id),
                 }));
             }
             serde_json::to_vec(&json!({
                 "format_version": clevis_rpc::KERNEL_CONTROL_FORMAT_VERSION,
+                "plugins": plugins,
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.repo_catalog" => {
+            let status = kernel.plugin_repository_status()?;
+            let catalog =
+                kernel.core.catalog.read().map_err(|_| {
+                    CoreError::kernel("KERNEL_BUSY", "kernel catalog lock poisoned")
+                })?;
+            let mut entries = Vec::new();
+            for entry in catalog.entries.values() {
+                if entry.layer == clevis_manifest::Layer::KernelInternal {
+                    continue;
+                }
+                let mount = display_mount_path(
+                    entry.manifest.plugin.mount.as_deref(),
+                    &entry.plugin_id,
+                );
+                entries.push((mount, entry));
+            }
+            entries.sort_by(|left, right| {
+                left.0
+                    .cmp(&right.0)
+                    .then_with(|| left.1.plugin_id.cmp(&right.1.plugin_id))
+            });
+            let plugins: Vec<_> = entries
+                .into_iter()
+                .map(|(mount, entry)| {
+                    json!({
+                        "id": entry.plugin_id,
+                        "version": entry.manifest.plugin.version,
+                        "description": entry.manifest.plugin.description,
+                        "available": entry.artifact_sha256.is_some(),
+                        "layer": entry.layer.as_str(),
+                        "mount": mount,
+                        "trust_class": entry.trust_class,
+                    })
+                })
+                .collect();
+            serde_json::to_vec(&json!({
+                "format_version": clevis_rpc::KERNEL_CONTROL_FORMAT_VERSION,
+                "initialized": status.initialized,
+                "revision": status.revision,
+                "package_entries": status.package_entries,
+                "catalog_plugins": status.catalog_plugins,
                 "plugins": plugins,
             }))
             .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
@@ -640,12 +688,13 @@ pub fn handle_control(
                     .unwrap_or_else(|| "ordinary".to_string());
                 // plugin-bridge is kernel-bootstrapped into every instance and
                 // is not part of the persisted user plugin list.
+                let mount = display_mount_path(entry.manifest.plugin.mount.as_deref(), &entry.plugin_id);
                 let enabled = enabled_plugins.contains(&entry.plugin_id)
                     || entry.plugin_id == "plugin-bridge";
                 plugins.push(json!({
                     "plugin_id": entry.plugin_id,
                     "version": entry.manifest.plugin.version,
-                    "path": library_path,
+                    "path": mount,
                     "generation": 1,
                     "state": if enabled { if running { "running" } else { "installed" } } else { "available" },
                     "active_calls": 0,
@@ -663,7 +712,7 @@ pub fn handle_control(
                     "manifest_path": "",
                     "state_schema": entry.manifest.plugin.state_schema,
                     "priority": entry.manifest.plugin.priority,
-                    "declared_mount": entry.manifest.plugin.mount,
+                    "declared_mount": mount,
                 }));
             }
             serde_json::to_vec(&json!({
@@ -1122,5 +1171,14 @@ mod tests {
 
         drop(lock);
         let _ = fs::remove_dir_all(temp);
+    }
+}
+
+fn display_mount_path(mount: Option<&str>, plugin_id: &str) -> String {
+    let trimmed = mount.unwrap_or("").trim().trim_matches('/');
+    if trimmed.is_empty() {
+        format!("/{plugin_id}")
+    } else {
+        format!("/{trimmed}")
     }
 }

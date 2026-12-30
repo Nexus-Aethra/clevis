@@ -1,12 +1,12 @@
-//! Kernel settings pages: Kernel (v-kernel list control), Core instances and Data location.
+//! Unified settings page for instances, their plugin trees and the plugin repo.
 //!
-//! All data comes from the kernel control plane through the UI worker:
+//! Data comes from the kernel control plane through the UI worker:
 //! `vkernel.list`, `vkernel.plugins`, `kernel.services`, `kernel.plugins`,
-//! `data_dir.show`. Mutations go through `AdminAction` to `vkernel.*` / `data_dir.migrate`.
+//! `kernel.repo_catalog`, `data_dir.show`. Mutations go through `vkernel.*` /
+//! `data_dir.migrate`. All instance-related panels live in one merged category.
 
 mod data;
-mod instances;
-mod page;
+mod explorer;
 mod panels;
 #[cfg(test)]
 mod tests;
@@ -15,8 +15,9 @@ mod ui;
 mod vkernels;
 
 pub use data::data_location_surface;
-pub use instances::core_instances_surface;
-pub use page::kernel_surface;
+pub use explorer::{
+    create_vkernel_surface, instance_selector_surface, instance_tree_surface, repo_browser_surface,
+};
 
 use clevis_rpc::{VKernelListResponse, VKernelPluginTreeResponse};
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,16 @@ use std::collections::BTreeSet;
 #[cfg(test)]
 use std::sync::OnceLock;
 
-pub const KERNEL_SETTINGS_CATEGORY: &str = "kernel";
 pub const DATA_SETTINGS_CATEGORY: &str = "data";
+
+/// View mode for the selected instance's plugin tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TreeViewMode {
+    #[default]
+    Folders,
+    Tree,
+    Graph,
+}
 
 /// Complete control-plane view polled by the UI worker. Errors keep the last
 /// successful payload so a transient failure never blanks the control page.
@@ -38,6 +47,8 @@ pub struct KernelUiState {
     pub services_error: Option<String>,
     pub plugins: Vec<KernelPluginOption>,
     pub plugins_error: Option<String>,
+    pub repo: Option<RepoCatalogResponse>,
+    pub repo_error: Option<String>,
     /// Plugin tree for the instance currently selected in the Core page.
     pub plugin_tree: Option<VKernelPluginTreeResponse>,
     pub plugin_tree_error: Option<String>,
@@ -79,9 +90,8 @@ pub struct KernelPluginsResponse {
     pub plugins: Vec<KernelPluginOption>,
 }
 
-/// Selectable v-kernel plugin entry. The kernel control plane filters this
-/// list to the v-kernel layer only; kernel-public/internal entries never
-/// reach the UI.
+/// Selectable v-kernel plugin entry. `kernel.plugins` returns v-kernel layer
+/// plugins; layer and mount path are included for folder grouping.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct KernelPluginOption {
     pub id: String,
@@ -91,6 +101,44 @@ pub struct KernelPluginOption {
     pub description: String,
     #[serde(default)]
     pub available: bool,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub mount: String,
+}
+
+/// Kernel repository catalog snapshot for the Plugin repo folder browser.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RepoCatalogResponse {
+    #[serde(default)]
+    pub format_version: u32,
+    #[serde(default)]
+    pub initialized: bool,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub package_entries: usize,
+    #[serde(default)]
+    pub catalog_plugins: usize,
+    #[serde(default)]
+    pub plugins: Vec<RepoPluginOption>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RepoPluginOption {
+    pub id: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub mount: String,
+    #[serde(default)]
+    pub trust_class: String,
 }
 
 /// User-facing profile location view. Contains only the profile-level
