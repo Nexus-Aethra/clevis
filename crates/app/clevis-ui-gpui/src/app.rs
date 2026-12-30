@@ -753,10 +753,10 @@ impl ClevisUi {
                     editable: None,
                 });
             }
-            for surface in local
-                .iter()
-                .filter(|surface| surface.contribution.category_or_default() == active.as_str())
-            {
+            for surface in local.iter().filter(|surface| {
+                surface.contribution.window == "settings"
+                    && surface.contribution.category_or_default() == active.as_str()
+            }) {
                 collect_surface_elements(surface, &ActionOrigin::Local, &mut elements);
             }
             let mut remote: Vec<&UiSurface> = self
