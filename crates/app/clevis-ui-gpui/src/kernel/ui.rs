@@ -122,28 +122,6 @@ pub(super) fn button(
     }
 }
 
-pub(super) fn button_raw(
-    id: &str,
-    label: impl Into<String>,
-    action: &str,
-    payload: Option<serde_json::Value>,
-    tone: UiTone,
-    selected: bool,
-    disabled: bool,
-    compact: bool,
-) -> UiNode {
-    UiNode::Button {
-        id: id.into(),
-        label: safe_display(&label.into(), 150),
-        action: action.into(),
-        payload,
-        tone,
-        selected,
-        disabled,
-        compact,
-    }
-}
-
 pub(super) fn row(id: &str, gap: u8, children: Vec<UiNode>) -> UiNode {
     UiNode::Row {
         id: id.into(),

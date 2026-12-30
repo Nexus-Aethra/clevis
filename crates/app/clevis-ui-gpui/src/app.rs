@@ -1593,6 +1593,11 @@ impl ClevisUi {
                     if !display_name.is_empty() {
                         request["display_name"] = json!(display_name);
                     }
+                    self.kernel_view_instance = Some(id.clone());
+                    self.kernel_tree_folder.clear();
+                    let _ = self
+                        .cmd_tx
+                        .send(WorkerCommand::SelectKernelView { id: id.clone() });
                     let label = format!("create v-kernel {id}");
                     let _ = self.cmd_tx.send(WorkerCommand::AdminAction {
                         label: label.clone(),

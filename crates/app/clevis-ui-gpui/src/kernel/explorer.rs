@@ -106,53 +106,35 @@ fn instance_lifecycle_buttons(info: &VKernelInfo) -> UiNode {
 }
 
 fn breadcrumb_row(id_prefix: &str, action: &str, current_folder: &str) -> UiNode {
-    let mut children = Vec::new();
+    let display_path = if current_folder.is_empty() {
+        "/".to_string()
+    } else {
+        current_folder.to_string()
+    };
     let parent = parent_folder_path(current_folder);
-    children.push(button(
-        &format!("{id_prefix}.up"),
-        "Up",
-        action,
-        Some(json!({"path": parent})),
-        UiTone::Neutral,
-        false,
-        current_folder.is_empty(),
-        true,
-    ));
-    children.push(button_raw(
-        &format!("{id_prefix}.root"),
-        "/",
-        action,
-        Some(json!({"path": ""})),
-        UiTone::Neutral,
-        current_folder.is_empty(),
-        false,
-        true,
-    ));
-    let mut prefix = String::new();
-    for (index, segment) in current_folder
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .enumerate()
-    {
-        children.push(raw_text(
-            &format!("{id_prefix}.sep.{index}"),
-            "›",
-            UiTextStyle::Small,
-        ));
-        prefix.push('/');
-        prefix.push_str(segment);
-        children.push(button_raw(
-            &format!("{id_prefix}.crumb.{}", node_id_part(&prefix)),
-            segment,
-            action,
-            Some(json!({"path": prefix.clone()})),
-            UiTone::Neutral,
-            prefix == current_folder,
-            false,
-            true,
+    let mut lines = Vec::new();
+    if !current_folder.is_empty() {
+        lines.push(row(
+            &format!("{id_prefix}.row"),
+            2,
+            vec![button(
+                &format!("{id_prefix}.up"),
+                "Up",
+                action,
+                Some(json!({"path": parent})),
+                UiTone::Neutral,
+                false,
+                false,
+                true,
+            )],
         ));
     }
-    row(&format!("{id_prefix}.row"), 2, children)
+    lines.push(raw_text(
+        &format!("{id_prefix}.path"),
+        display_path,
+        UiTextStyle::Small,
+    ));
+    column(&format!("{id_prefix}.box"), 1, lines)
 }
 
 fn folder_list_items(folder: &MountFolder, prefix: &str, action: &str, out: &mut Vec<UiNode>) {

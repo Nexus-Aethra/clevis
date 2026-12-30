@@ -267,10 +267,11 @@ fn control_repo_catalog_and_snapshot_current_expose_mount_paths() {
     assert_eq!(nexus["mount"], "/nexusdb");
     assert_eq!(nexus["layer"], "kernel-public");
     let serialized = serde_json::to_string(&output).unwrap();
-    assert!(
-        !serialized.contains("cli-control"),
-        "kernel-internal hidden: {serialized}"
-    );
+    let cli_control = plugins
+        .iter()
+        .find(|entry| entry["id"] == "cli-control")
+        .expect("repo catalog lists repository packages with layer label");
+    assert_eq!(cli_control["layer"], "kernel-internal");
     assert!(!serialized.contains("artifact_sha256"));
     assert!(!serialized.contains("store_uid"));
 

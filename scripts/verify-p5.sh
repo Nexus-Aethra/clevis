@@ -319,11 +319,14 @@ try:
     assert x11_windows[0]["width"] >= 800 and x11_windows[0]["height"] >= 500, x11_windows
     print(f"  renderer ready pid={host_pid} window={x11_windows[0]['name']}")
 
-    # --- open settings and Kernel page ---
+    # --- open settings merged Core page (Core + Kernel tabs unified) ---
     click("alpha", "shell.settings.orb")
-    wait_element("alpha", "shell.settings.category.kernel")
+    wait_element("alpha", "shell.settings.category.core")
     wait_element("alpha", "shell.settings.category.data")
-    click("alpha", "shell.settings.category.kernel")
+    click("alpha", "shell.settings.category.core")
+    wait_element_gone("alpha", "shell.settings.category.kernel")
+    wait_element("alpha", "local:clevis.instances.refresh")
+    wait_element("alpha", "local:clevis.repo.refresh")
     wait_element("alpha", "local:clevis.kernel.create.id")
     wait_element("alpha", "local:clevis.kernel.row.alpha.stop", predicate=lambda item: item["disabled"] is False)
     alpha_start = wait_element("alpha", "local:clevis.kernel.row.alpha.start")

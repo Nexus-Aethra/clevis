@@ -72,6 +72,8 @@ fn localize_zh(text: &str) -> String {
         "Core" => "核心".into(),
         "Instances" => "实例".into(),
         "Plugin repository" => "插件仓库".into(),
+        "Folders" => "文件夹".into(),
+        "Graph" => "关系图".into(),
         "Tree view" => "树形视图".into(),
         "No plugins in this folder" => "此文件夹下暂无插件".into(),
         "Click a v-kernel plugin to toggle it for new instance creation" => "点击 v-kernel 插件可勾选/取消，用于下方新建实例".into(),
