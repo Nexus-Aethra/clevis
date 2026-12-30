@@ -1,6 +1,7 @@
 use crate::control::ControlClient;
 use crate::kernel::{
     DataDirInfo, KernelPluginOption, KernelPluginsResponse, KernelServicesResponse, KernelUiState,
+    RepoCatalogResponse,
 };
 use crate::launch::{LaunchEntriesResponse, LaunchEntryView};
 use clevis_rpc::{AuditEvent, AuditListResponse, ControlSnapshot};
@@ -842,6 +843,16 @@ fn fetch_kernel_state(
             Err(error) => state.plugins_error = Some(shorten(error, 300)),
         },
         Err(error) => state.plugins_error = Some(shorten(error, 300)),
+    }
+    match kernel_call(client, "kernel.repo_catalog", &json!({})) {
+        Ok(value) => match decode_kernel::<RepoCatalogResponse>("kernel.repo_catalog", value) {
+            Ok(repo) => {
+                state.repo = Some(repo);
+                state.repo_error = None;
+            }
+            Err(error) => state.repo_error = Some(shorten(error, 300)),
+        },
+        Err(error) => state.repo_error = Some(shorten(error, 300)),
     }
     match kernel_call(client, "data_dir.show", &json!({})) {
         Ok(value) => match decode_kernel::<DataDirInfo>("data_dir.show", value) {

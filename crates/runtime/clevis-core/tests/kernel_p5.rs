@@ -235,3 +235,54 @@ fn control_vkernel_mutations_persist_across_kernel_reopen() {
         serde_json::json!(["demo-vk"])
     );
 }
+
+#[test]
+fn control_repo_catalog_and_snapshot_current_expose_mount_paths() {
+    let temp = temp_tree("repo-catalog");
+    let config_root = temp.0.join("config");
+    let data_dir = temp.0.join("data");
+    let plugin_dir = temp.0.join("plugins");
+    fixture_plugins(&plugin_dir);
+    let harness =
+        KernelHarness::init_profile_with_plugin_dir(&config_root, &data_dir, &plugin_dir).unwrap();
+
+    let output = call(
+        harness.kernel(),
+        "kernel.repo_catalog",
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let plugins = output["plugins"].as_array().unwrap();
+    assert!(plugins.len() >= 2, "{output}");
+    let demo = plugins
+        .iter()
+        .find(|entry| entry["id"] == "demo-vk")
+        .expect("demo-vk in repo catalog");
+    assert_eq!(demo["mount"], "/demo/demo-vk");
+    assert_eq!(demo["layer"], "v-kernel");
+    let nexus = plugins
+        .iter()
+        .find(|entry| entry["id"] == "nexusdb")
+        .expect("kernel-public nexusdb visible in repo catalog");
+    assert_eq!(nexus["mount"], "/nexusdb");
+    assert_eq!(nexus["layer"], "kernel-public");
+    let serialized = serde_json::to_string(&output).unwrap();
+    assert!(
+        !serialized.contains("cli-control"),
+        "kernel-internal hidden: {serialized}"
+    );
+    assert!(!serialized.contains("artifact_sha256"));
+    assert!(!serialized.contains("store_uid"));
+
+    let snap = call(harness.kernel(), "snapshot.current", &serde_json::json!({})).unwrap();
+    let snap_plugins = snap["plugins"].as_array().unwrap();
+    assert!(!snap_plugins.is_empty(), "{snap}");
+    for plugin in snap_plugins {
+        let path = plugin["path"].as_str().unwrap_or("");
+        assert!(path.starts_with('/'), "path must be mount path, got {path}");
+        assert!(
+            !path.ends_with(".so") && !path.ends_with(".dll"),
+            "physical lib path leaked: {path}"
+        );
+    }
+}

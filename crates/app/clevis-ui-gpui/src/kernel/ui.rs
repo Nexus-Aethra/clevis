@@ -3,8 +3,9 @@
 use crate::admin::AdminView;
 use crate::i18n;
 use clevis_ui::{
-    UiContribution, UiNode, UiSlot, UiSurface, UiTextStyle, UiTone, UI_PROTOCOL_VERSION,
+    UiContribution, UiIcon, UiNode, UiSlot, UiSurface, UiTextStyle, UiTone, UI_PROTOCOL_VERSION,
 };
+use serde_json::Value;
 
 pub(super) fn safe_display(value: &str, max_chars: usize) -> String {
     let cleaned: String = value
@@ -202,6 +203,16 @@ pub(super) fn text_input(
 }
 
 pub(super) fn surface(category: &str, surface_id: &str, root: UiNode) -> UiSurface {
+    surface_in_slot(category, UiSlot::Center, 0, surface_id, root)
+}
+
+pub(super) fn surface_in_slot(
+    category: &str,
+    slot: UiSlot,
+    order: i32,
+    surface_id: &str,
+    root: UiNode,
+) -> UiSurface {
     UiSurface {
         owner: "renderer".into(),
         seq: 0,
@@ -212,10 +223,39 @@ pub(super) fn surface(category: &str, surface_id: &str, root: UiNode) -> UiSurfa
             window: "settings".into(),
             category: Some(category.into()),
             chrome: None,
-            slot: UiSlot::Center,
-            order: 0,
+            slot,
+            order,
             root,
         },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list_item(
+    id: &str,
+    title: &str,
+    subtitle: Option<String>,
+    badge_text: Option<String>,
+    badge_tone: UiTone,
+    icon: Option<UiIcon>,
+    action: &str,
+    payload: Option<Value>,
+    selected: bool,
+    disabled: bool,
+    depth: Option<u8>,
+) -> UiNode {
+    UiNode::ListItem {
+        id: id.into(),
+        title: safe_display(title, 110),
+        subtitle: subtitle.map(|value| safe_display(&value, 140)),
+        badge: badge_text.map(|value| safe_display(&value, 28)),
+        badge_tone,
+        icon,
+        action: action.into(),
+        payload,
+        selected,
+        disabled,
+        depth,
     }
 }
 

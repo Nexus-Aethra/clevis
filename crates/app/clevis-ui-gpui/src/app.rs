@@ -103,7 +103,9 @@ pub struct ClevisUi {
     kernel_ui: KernelUiState,
     kernel_selected_plugins: BTreeSet<String>,
     kernel_view_instance: Option<String>,
-    window_scope: Option<String>,
+    kernel_tree_mode: crate::kernel::TreeViewMode,
+    kernel_tree_folder: String,
+    kernel_repo_folder: String,
     window_title: String,
     multi_window: bool,
     pending: Option<PendingAction>,
@@ -141,7 +143,7 @@ impl ClevisUi {
         appearance_runtime: Arc<std::sync::Mutex<AppearanceRuntime>>,
         stop: Arc<AtomicBool>,
         interaction: SharedInteraction,
-        window_scope: Option<String>,
+        _window_scope: Option<String>,
         window_title: String,
         multi_window: bool,
     ) -> Self {
@@ -322,7 +324,9 @@ impl ClevisUi {
             kernel_ui: KernelUiState::default(),
             kernel_selected_plugins: BTreeSet::new(),
             kernel_view_instance: None,
-            window_scope,
+            kernel_tree_mode: crate::kernel::TreeViewMode::default(),
+            kernel_tree_folder: String::new(),
+            kernel_repo_folder: String::new(),
             window_title,
             multi_window,
             pending: None,
@@ -600,7 +604,6 @@ impl ClevisUi {
             selected: self.selected_plugin.as_deref(),
             detail_page: self.detail_page,
             interface_path: self.interface_path.as_deref(),
-            folder: &self.folder_path,
             focused: self.focused_plugin.as_deref(),
             graph_zoom: self.graph_zoom,
             show_activity: self.show_activity,
@@ -616,7 +619,9 @@ impl ClevisUi {
             kernel_state: &self.kernel_ui,
             kernel_selected_plugins: &self.kernel_selected_plugins,
             kernel_view_instance: self.kernel_view_instance.as_deref(),
-            window_scope: self.window_scope.as_deref(),
+            kernel_tree_mode: self.kernel_tree_mode,
+            kernel_tree_folder: &self.kernel_tree_folder,
+            kernel_repo_folder: &self.kernel_repo_folder,
         }
     }
 
@@ -1518,7 +1523,47 @@ impl ClevisUi {
                     .map(str::to_string)
                 {
                     self.kernel_view_instance = Some(id.clone());
+                    self.kernel_tree_folder.clear();
                     let _ = self.cmd_tx.send(WorkerCommand::SelectKernelView { id });
+                }
+            }
+            "kernel.tree.mode" => {
+                if let Some(mode) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("mode"))
+                    .and_then(Value::as_str)
+                {
+                    self.kernel_tree_mode = match mode {
+                        "tree" => crate::kernel::TreeViewMode::Tree,
+                        "graph" => crate::kernel::TreeViewMode::Graph,
+                        _ => crate::kernel::TreeViewMode::Folders,
+                    };
+                }
+            }
+            "kernel.tree.folder" => {
+                if let Some(path) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("path"))
+                    .and_then(Value::as_str)
+                {
+                    self.kernel_tree_folder = clean_folder_path(path);
+                    if payload
+                        .as_ref()
+                        .and_then(|value| value.get("mode"))
+                        .and_then(Value::as_str)
+                        == Some("folders")
+                    {
+                        self.kernel_tree_mode = crate::kernel::TreeViewMode::Folders;
+                    }
+                }
+            }
+            "kernel.repo.folder" => {
+                if let Some(path) = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("path"))
+                    .and_then(Value::as_str)
+                {
+                    self.kernel_repo_folder = clean_folder_path(path);
                 }
             }
             "kernel.create" => {
@@ -2781,5 +2826,14 @@ mod bleed_tests {
         let ordinary_only = entries(vec![surface(None)]);
         assert!(slot_is_bleed(&bleed_only));
         assert!(!slot_is_bleed(&ordinary_only));
+    }
+}
+
+fn clean_folder_path(raw: &str) -> String {
+    let segments: Vec<&str> = raw.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", segments.join("/"))
     }
 }

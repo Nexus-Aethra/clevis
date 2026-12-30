@@ -21,7 +21,6 @@ pub struct AdminView<'a> {
     pub selected: Option<&'a str>,
     pub detail_page: DetailPage,
     pub interface_path: Option<&'a str>,
-    pub folder: &'a str,
     pub focused: Option<&'a str>,
     pub graph_zoom: f32,
     pub show_activity: bool,
@@ -37,7 +36,9 @@ pub struct AdminView<'a> {
     pub kernel_state: &'a crate::kernel::KernelUiState,
     pub kernel_selected_plugins: &'a BTreeSet<String>,
     pub kernel_view_instance: Option<&'a str>,
-    pub window_scope: Option<&'a str>,
+    pub kernel_tree_mode: crate::kernel::TreeViewMode,
+    pub kernel_tree_folder: &'a str,
+    pub kernel_repo_folder: &'a str,
 }
 
 fn id_part(value: &str) -> String {
@@ -335,58 +336,6 @@ fn sorted_plugins(snapshot: &ControlSnapshot) -> Vec<&PluginSnapshot> {
     plugins
 }
 
-#[derive(Default)]
-struct TreeGroup<'a> {
-    name: String,
-    path: String,
-    groups: BTreeMap<String, TreeGroup<'a>>,
-    plugins: Vec<&'a PluginSnapshot>,
-}
-
-impl<'a> TreeGroup<'a> {
-    fn plugin_count(&self) -> usize {
-        self.plugins.len()
-            + self
-                .groups
-                .values()
-                .map(TreeGroup::plugin_count)
-                .sum::<usize>()
-    }
-}
-
-fn build_tree<'a>(plugins: &[&'a PluginSnapshot]) -> TreeGroup<'a> {
-    let mut root = TreeGroup::default();
-    for plugin in plugins {
-        let segments: Vec<&str> = plugin
-            .path
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .collect();
-        if segments.len() <= 1 {
-            root.plugins.push(plugin);
-            continue;
-        }
-        let mut node = &mut root;
-        let mut prefix = String::new();
-        for segment in &segments[..segments.len() - 1] {
-            prefix.push('/');
-            prefix.push_str(segment);
-            let prefix_clone = prefix.clone();
-            node = node
-                .groups
-                .entry((*segment).to_string())
-                .or_insert_with(|| TreeGroup {
-                    name: (*segment).to_string(),
-                    path: prefix_clone,
-                    groups: BTreeMap::new(),
-                    plugins: Vec::new(),
-                });
-        }
-        node.plugins.push(plugin);
-    }
-    root
-}
-
 pub(crate) fn normalize_folder(path: &str) -> String {
     let segments: Vec<&str> = path
         .split('/')
@@ -425,52 +374,6 @@ pub(crate) fn resolve_folder(snapshot: &ControlSnapshot, requested: &str) -> Str
         folder = parent_folder(&folder);
     }
     folder
-}
-
-fn find_folder<'a, 'b>(root: &'b TreeGroup<'a>, folder: &str) -> &'b TreeGroup<'a> {
-    let mut node = root;
-    for segment in folder.split('/').filter(|segment| !segment.is_empty()) {
-        match node.groups.get(segment) {
-            Some(next) => node = next,
-            None => return root,
-        }
-    }
-    node
-}
-
-fn render_folder_items<'a>(node: &TreeGroup<'a>, view: &AdminView, items: &mut Vec<UiNode>) {
-    for group in node.groups.values() {
-        let count = group.plugin_count().to_string();
-        items.push(list_item(
-            &format!("admin.folder.item.{}", id_part(&group.path)),
-            &group.name,
-            None,
-            Some(&count),
-            UiTone::Neutral,
-            "admin.folder.open",
-            Some(json!({"path": group.path})),
-            false,
-            None,
-            Some(UiIcon::Folder),
-        ));
-    }
-    for plugin in &node.plugins {
-        let is_selected = view.selected == Some(plugin.plugin_id.as_str())
-            || view.focused == Some(plugin.plugin_id.as_str());
-        let state = plugin_state(plugin);
-        items.push(list_item(
-            &format!("admin.tree.plugin.{}", id_part(&plugin.plugin_id)),
-            &plugin.plugin_id,
-            Some(&plugin.path),
-            Some(state),
-            state_tone(plugin.enabled, state),
-            "admin.focus",
-            Some(json!({"plugin_id": plugin.plugin_id})),
-            is_selected,
-            None,
-            None,
-        ));
-    }
 }
 
 pub fn selected_plugin<'a>(
@@ -584,147 +487,6 @@ fn top_surface(view: &AdminView) -> UiSurface {
         UiSlot::Top,
         0,
         column("admin.top", 3, children),
-    )
-}
-
-fn plugins_surface(view: &AdminView) -> UiSurface {
-    let count = view
-        .snapshot
-        .map(|snapshot| snapshot.plugins.len())
-        .unwrap_or(0);
-    let mut children = vec![row(
-        "admin.left.header",
-        2,
-        vec![
-            label("admin.left.title", "LIBRARY"),
-            spacer_grow("admin.left.header.spacer"),
-            badge("admin.left.count", count.to_string(), UiTone::Neutral),
-        ],
-    )];
-    if let Some(snapshot) = view.snapshot {
-        let plugins = sorted_plugins(snapshot);
-        if plugins.is_empty() {
-            children.push(text(
-                "admin.plugins.empty",
-                "No plugins discovered.",
-                UiTextStyle::Muted,
-            ));
-        } else {
-            let total = plugins.len();
-            let visible: Vec<&PluginSnapshot> = plugins.into_iter().take(64).collect();
-            let tree = build_tree(&visible);
-            let folder_path = resolve_folder(snapshot, view.folder);
-            let folder = find_folder(&tree, &folder_path);
-            if !folder_path.is_empty() {
-                let parent = parent_folder(&folder_path);
-                let mut crumbs = vec![compact_button(
-                    "admin.folder.up",
-                    "Up",
-                    "admin.folder.open",
-                    Some(json!({"path": parent})),
-                    UiTone::Neutral,
-                    false,
-                    false,
-                )];
-                crumbs.push(compact_button(
-                    "admin.folder.crumb.root",
-                    "root",
-                    "admin.folder.open",
-                    Some(json!({"path": ""})),
-                    UiTone::Neutral,
-                    false,
-                    false,
-                ));
-                let mut prefix = String::new();
-                for (index, segment) in folder_path
-                    .split('/')
-                    .filter(|segment| !segment.is_empty())
-                    .enumerate()
-                {
-                    crumbs.push(text(
-                        &format!("admin.folder.crumb.sep.{index}"),
-                        "›",
-                        UiTextStyle::Small,
-                    ));
-                    prefix.push('/');
-                    prefix.push_str(segment);
-                    crumbs.push(compact_button(
-                        &format!("admin.folder.crumb.{}", id_part(&prefix)),
-                        segment,
-                        "admin.folder.open",
-                        Some(json!({"path": prefix.clone()})),
-                        UiTone::Neutral,
-                        prefix == folder_path,
-                        false,
-                    ));
-                }
-                children.push(row("admin.left.crumbs", 1, crumbs));
-            }
-            let mut items = Vec::new();
-            render_folder_items(folder, view, &mut items);
-            if items.is_empty() {
-                children.push(text(
-                    "admin.folder.empty",
-                    "This folder has no plugins.",
-                    UiTextStyle::Muted,
-                ));
-            } else {
-                children.push(column("admin.plugins.list", 1, items));
-            }
-            if total > 64 {
-                children.push(text(
-                    "admin.plugins.more",
-                    format!("+{} more plugins", total - 64),
-                    UiTextStyle::Small,
-                ));
-            }
-        }
-    } else if let Some(error) = view.admin_error {
-        children.push(text(
-            "admin.plugins.offline",
-            format!("Control plane unavailable: {error}"),
-            UiTextStyle::Muted,
-        ));
-    } else {
-        children.push(text(
-            "admin.plugins.connecting",
-            "Connecting to the control socket...",
-            UiTextStyle::Muted,
-        ));
-    }
-    let backend = view
-        .snapshot
-        .map(|snapshot| snapshot.backend.as_str())
-        .unwrap_or("NativeBackend");
-    children.push(spacer_grow("admin.left.footer.spacer"));
-    children.push(divider("admin.left.footer.divider"));
-    children.push(compact_button(
-        "admin.settings.toggle",
-        if view.settings_open {
-            "Close settings"
-        } else {
-            "Settings"
-        },
-        "admin.settings.toggle",
-        None,
-        if view.settings_open {
-            UiTone::Info
-        } else {
-            UiTone::Neutral
-        },
-        view.settings_open,
-        false,
-    ));
-    children.push(text(
-        "admin.left.footer",
-        format!("{backend} · {count} plugins"),
-        UiTextStyle::Small,
-    ));
-    local_surface(
-        "clevis.plugins",
-        UiSlot::Left,
-        0,
-        panel_grow("admin.left.panel", None, children),
     )
 }
 
@@ -2478,11 +2240,18 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     if !view.settings_open {
         return Vec::new();
     }
-    let mut surfaces = vec![top_surface(view), plugins_surface(view)];
-    if let Some(center) = center_surface(view) {
-        surfaces.push(center);
+    let mut surfaces = vec![
+        top_surface(view),
+        crate::kernel::instance_selector_surface(view),
+        crate::kernel::instance_tree_surface(view),
+        crate::kernel::create_vkernel_surface(view),
+        crate::kernel::repo_browser_surface(view),
+    ];
+    if view.kernel_tree_mode == crate::kernel::TreeViewMode::Graph {
+        if let Some(center) = center_surface(view) {
+            surfaces.push(center);
+        }
     }
-    surfaces.push(crate::kernel::core_instances_surface(view));
     if let Some(snapshot) = view.snapshot {
         let target = view.focused.or(view.selected);
         if let Some(plugin) = selected_plugin(snapshot, target) {
@@ -2494,7 +2263,6 @@ pub fn local_surfaces(view: &AdminView) -> Vec<UiSurface> {
     }
     surfaces.push(launch_surface(view));
     surfaces.push(general::general_surface(view.appearance, view.system_dark));
-    surfaces.push(crate::kernel::kernel_surface(view));
     surfaces.push(crate::kernel::data_location_surface(view));
     surfaces
 }
@@ -2657,7 +2425,6 @@ mod launch_tests {
             selected: None,
             detail_page: DetailPage::default(),
             interface_path: None,
-            folder: "",
             focused: None,
             graph_zoom: 1.0,
             show_activity: false,
@@ -2673,7 +2440,9 @@ mod launch_tests {
             kernel_state: crate::kernel::empty_kernel_ui(),
             kernel_selected_plugins: crate::kernel::empty_selected_plugins(),
             kernel_view_instance: None,
-            window_scope: None,
+            kernel_tree_mode: crate::kernel::TreeViewMode::default(),
+            kernel_tree_folder: "",
+            kernel_repo_folder: "",
         }
     }
 
