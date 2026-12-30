@@ -23,11 +23,3 @@ pub(super) fn phase_label(info: &VKernelInfo) -> String {
         info.phase.trim().to_string()
     }
 }
-
-pub(super) fn join_list(items: &[String]) -> String {
-    if items.is_empty() {
-        "none".to_string()
-    } else {
-        items.join(", ")
-    }
-}

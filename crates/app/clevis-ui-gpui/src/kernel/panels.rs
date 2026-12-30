@@ -1,106 +1,10 @@
-//! Kernel service and instance-creation panels.
+//! Instance-creation panel (rendered on the standalone create page).
 
 use super::ui::*;
 use super::KernelUiState;
 use clevis_ui::{UiNode, UiTextStyle, UiTone};
 use serde_json::json;
 use std::collections::BTreeSet;
-
-pub(super) fn services_panel(state: &KernelUiState) -> UiNode {
-    let mut children = Vec::new();
-    if let Some(error) = &state.services_error {
-        if state.services.is_none() {
-            children.push(column(
-                "clevis.kernel.services.error",
-                1,
-                vec![
-                    badge(
-                        "clevis.kernel.services.error.badge",
-                        "Unavailable",
-                        UiTone::Warning,
-                    ),
-                    raw_text(
-                        "clevis.kernel.services.error.text",
-                        error,
-                        UiTextStyle::Small,
-                    ),
-                ],
-            ));
-        }
-    }
-    if let Some(services) = &state.services {
-        if services.services.is_empty() {
-            children.push(text(
-                "clevis.kernel.services.empty",
-                "No kernel services are enabled in kernel.json.",
-                UiTextStyle::Small,
-            ));
-        } else {
-            for service in &services.services {
-                let safe = node_id_part(&service.id);
-                let (label, tone) = if service.available {
-                    ("available", UiTone::Success)
-                } else if service.phase == "failed" {
-                    ("failed", UiTone::Danger)
-                } else {
-                    (service.phase.as_str(), UiTone::Warning)
-                };
-                let mut row_children = vec![
-                    badge_raw(
-                        &format!("clevis.kernel.services.{safe}.id"),
-                        &service.id,
-                        UiTone::Neutral,
-                    ),
-                    badge_raw(
-                        &format!("clevis.kernel.services.{safe}.phase"),
-                        if label.is_empty() {
-                            "unavailable"
-                        } else {
-                            label
-                        },
-                        tone,
-                    ),
-                ];
-                let detail = service
-                    .error
-                    .clone()
-                    .filter(|value| !value.trim().is_empty())
-                    .or_else(|| service.version.clone())
-                    .unwrap_or_else(|| {
-                        if service.enabled {
-                            String::new()
-                        } else {
-                            "not enabled".into()
-                        }
-                    });
-                if !detail.is_empty() {
-                    row_children.push(raw_text(
-                        &format!("clevis.kernel.services.{safe}.detail"),
-                        detail,
-                        UiTextStyle::Small,
-                    ));
-                }
-                children.push(row(
-                    &format!("clevis.kernel.services.{safe}.row"),
-                    2,
-                    row_children,
-                ));
-            }
-        }
-    } else if state.services_error.is_none() {
-        children.push(text(
-            "clevis.kernel.services.loading",
-            "Kernel service status available when the kernel control plane responds.",
-            UiTextStyle::Small,
-        ));
-    }
-    panel(
-        "clevis.kernel.services.panel",
-        Some(UiTone::Info),
-        Some("Services"),
-        children,
-    )
-}
 
 pub(super) fn create_panel(state: &KernelUiState, selected_plugins: &BTreeSet<String>) -> UiNode {
     let mut children = vec![
