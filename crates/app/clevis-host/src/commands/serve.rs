@@ -243,9 +243,11 @@ fn ensure_default_vkernel(kernel: &Arc<Kernel>, plugins: &[String]) -> Result<VK
                 first_error.kernel_code(),
                 Some("PIN_MISMATCH") | Some("ARTIFACT_MISSING")
             ) {
-                kernel.rebind_catalog_pins(&id).map_err(|error| {
-                    format!("rebind default v-kernel pins ({first_error}): {error}")
-                })?;
+                kernel
+                    .rebind_catalog_pins_for_upgrade(&id)
+                    .map_err(|error| {
+                        format!("rebind default v-kernel pins ({first_error}): {error}")
+                    })?;
                 kernel.start_vkernel(&id).map_err(|error| {
                     format!("start v-kernel {id} after refreshing pins ({first_error}): {error}")
                 })?;

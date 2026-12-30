@@ -207,6 +207,7 @@ impl Kernel {
             updated,
             "vkernel.plugin_install",
             plugin_id,
+            true,
         )?;
         self.vkernel_info(vk_id)
     }
@@ -217,6 +218,26 @@ impl Kernel {
     /// preflight `validate_record_loadable` checks all of them, so upgrades
     /// that change several plugin binaries at once do not fail halfway.
     pub fn rebind_catalog_pins(&self, vk_id: &VKernelId) -> Result<VKernelInfo, CoreError> {
+        self.rebind_catalog_pins_inner(vk_id, true)
+    }
+
+    /// Upgrade-path variant of [`Self::rebind_catalog_pins`] that refreshes
+    /// pins without loading plugin code in a throwaway preflight runtime.
+    /// Embedded UI plugins open real windows (and GPUI graphics resources) on
+    /// load, which makes an immediate teardown unsafe on Windows; the next
+    /// `start_vkernel` still performs full trust/load validation.
+    pub fn rebind_catalog_pins_for_upgrade(
+        &self,
+        vk_id: &VKernelId,
+    ) -> Result<VKernelInfo, CoreError> {
+        self.rebind_catalog_pins_inner(vk_id, false)
+    }
+
+    fn rebind_catalog_pins_inner(
+        &self,
+        vk_id: &VKernelId,
+        validate_loadable: bool,
+    ) -> Result<VKernelInfo, CoreError> {
         let _lifecycle = self.lifecycle_lock.lock().map_err(lock_error)?;
         let record = self.core.vk_record(vk_id).ok_or_else(|| {
             CoreError::kernel(
@@ -273,6 +294,7 @@ impl Kernel {
             updated,
             "vkernel.pin_rebind",
             vk_id.as_str(),
+            validate_loadable,
         )?;
         self.vkernel_info(vk_id)
     }
@@ -346,6 +368,7 @@ impl Kernel {
             updated,
             "vkernel.plugin_uninstall",
             plugin_id,
+            true,
         )?;
         self.vkernel_info(vk_id)
     }
@@ -357,11 +380,12 @@ impl Kernel {
         updated_record: VKernelRecord,
         operation: &str,
         plugin_id: &str,
+        validate_stopped: bool,
     ) -> Result<(), CoreError> {
         let was_running = self.runtime_for(vk_id).is_some();
         if was_running {
             self.stop_vkernel_locked(vk_id)?;
-        } else {
+        } else if validate_stopped {
             // Stopped instances have no runtime to restart, so validate the
             // whole updated selection (including previously installed plugins)
             // before persisting it. A pre-existing bad plugin must be removed
