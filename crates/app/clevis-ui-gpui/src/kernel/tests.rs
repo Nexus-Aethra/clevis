@@ -501,3 +501,76 @@ fn data_location_surface_shows_profile_paths_and_safe_migration_confirmation() {
     assert!(text.contains("DATA_DIR_CHANGE_REQUIRES_STOP"));
     assert!(!text.contains("store_uid"));
 }
+
+#[test]
+fn instance_tree_handles_colliding_folder_names_and_large_single_folder() {
+    let mut plugins = vec![
+        VKernelPluginNode {
+            id: "plug-a".into(),
+            mount: "/ui+v1/plug-a".into(),
+            layer: "v-kernel".into(),
+            trust_class: "ordinary".into(),
+            state: "loaded".into(),
+            pinned: true,
+        },
+        VKernelPluginNode {
+            id: "plug-b".into(),
+            mount: "/ui@v1/plug-b".into(),
+            layer: "v-kernel".into(),
+            trust_class: "ordinary".into(),
+            state: "loaded".into(),
+            pinned: true,
+        },
+        VKernelPluginNode {
+            id: "zh-a".into(),
+            mount: "/工具/zh-a".into(),
+            layer: "v-kernel".into(),
+            trust_class: "ordinary".into(),
+            state: "loaded".into(),
+            pinned: true,
+        },
+        VKernelPluginNode {
+            id: "zh-b".into(),
+            mount: "/插件/zh-b".into(),
+            layer: "v-kernel".into(),
+            trust_class: "ordinary".into(),
+            state: "loaded".into(),
+            pinned: true,
+        },
+    ];
+    for index in 0..360 {
+        plugins.push(VKernelPluginNode {
+            id: format!("flat-{index}"),
+            mount: format!("/flat-{index}"),
+            layer: "v-kernel".into(),
+            trust_class: "ordinary".into(),
+            state: "loaded".into(),
+            pinned: true,
+        });
+    }
+    let state = KernelUiState {
+        list: Some(sample_list()),
+        plugin_tree: Some(sample_tree("alpha", true, plugins)),
+        ..Default::default()
+    };
+    let selected = BTreeSet::new();
+    let mut view = view_with(&state, &selected, None, None);
+    view.kernel_view_instance = Some("alpha");
+
+    for mode in [
+        TreeViewMode::Folders,
+        TreeViewMode::Tree,
+        TreeViewMode::Graph,
+    ] {
+        view.kernel_tree_mode = mode;
+        let surface = instance_tree_surface(&view);
+        clevis_ui::validate_contribution(&surface.contribution)
+            .unwrap_or_else(|error| panic!("mode {mode:?} failed validation: {error}"));
+    }
+
+    // Root folder has >300 items total (folders + root plugins): capped with notice.
+    view.kernel_tree_mode = TreeViewMode::Folders;
+    let surface = instance_tree_surface(&view);
+    let text = serde_json::to_string(&surface.contribution).unwrap();
+    assert!(text.contains("clevis.folder.items.capped"));
+}

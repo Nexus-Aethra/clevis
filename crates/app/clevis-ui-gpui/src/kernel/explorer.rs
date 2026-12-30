@@ -14,6 +14,29 @@ use clevis_ui::{
 use serde_json::json;
 
 const MAX_TREE_ROWS: usize = 200;
+const MAX_FOLDER_ITEMS: usize = 300;
+
+fn node_tag(raw: &str) -> String {
+    // FNV-1a 64-bit suffix keeps sanitized node ids unique for non-ASCII or
+    // punctuation-differing sibling names.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in raw.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{}_{hash:x}", node_id_part(raw))
+}
+
+fn cap_folder_items(items: &mut Vec<UiNode>, total: usize) {
+    if total > MAX_FOLDER_ITEMS {
+        items.truncate(MAX_FOLDER_ITEMS);
+        items.push(raw_text(
+            "clevis.folder.items.capped",
+            format!("Folder has {total} items; showing first {MAX_FOLDER_ITEMS}"),
+            UiTextStyle::Small,
+        ));
+    }
+}
 
 fn instance_lifecycle_buttons(info: &VKernelInfo) -> UiNode {
     let safe_id = node_id_part(&info.id);
@@ -136,7 +159,7 @@ fn folder_list_items(folder: &MountFolder, prefix: &str, action: &str, out: &mut
     for (name, child) in &folder.folders {
         let count = child.descendant_count();
         out.push(list_item(
-            &format!("{prefix}.folder.{}", node_id_part(name)),
+            &format!("{prefix}.folder.{}", node_tag(name)),
             name,
             Some(child.path.clone()),
             Some(count.to_string()),
@@ -233,7 +256,7 @@ pub fn instance_selector_surface(view: &AdminView<'_>) -> UiSurface {
                 for info in &list.vkernels {
                     let selected = chosen.as_deref() == Some(info.id.as_str());
                     children.push(list_item(
-                        &format!("clevis.instances.item.{}", node_id_part(&info.id)),
+                        &format!("clevis.instances.item.{}", node_tag(&info.id)),
                         if info.display_name.trim().is_empty() {
                             info.id.as_str()
                         } else {
@@ -413,7 +436,7 @@ pub fn instance_tree_surface(view: &AdminView<'_>) -> UiSurface {
                                 items.push(list_item(
                                     &format!(
                                         "clevis.instance.tree.plugin.{}",
-                                        node_id_part(&plugin.id)
+                                        node_tag(&plugin.id)
                                     ),
                                     &plugin.id,
                                     Some(subtitle),
@@ -427,6 +450,10 @@ pub fn instance_tree_surface(view: &AdminView<'_>) -> UiSurface {
                                     None,
                                 ));
                             }
+                            cap_folder_items(
+                                &mut items,
+                                folder.folders.len() + folder.plugins.len(),
+                            );
                             if items.is_empty() {
                                 items.push(text(
                                     "clevis.instance.tree.folder.empty",
@@ -556,7 +583,7 @@ fn render_tree_rows(
             return;
         }
         *budget -= 1;
-        let child_prefix = format!("{id_prefix}.g.{}", node_id_part(name));
+        let child_prefix = format!("{id_prefix}.g.{}", node_tag(name));
         out.push(list_item(
             &format!("{child_prefix}.row"),
             name,
@@ -578,7 +605,7 @@ fn render_tree_rows(
         }
         *budget -= 1;
         out.push(list_item(
-            &format!("{id_prefix}.p.{}", node_id_part(&plugin.id)),
+            &format!("{id_prefix}.p.{}", node_tag(&plugin.id)),
             &plugin.id,
             Some(plugin.mount.clone()),
             Some(plugin.badge.clone()),
@@ -800,7 +827,7 @@ pub fn repo_browser_surface(view: &AdminView<'_>) -> UiSurface {
                 ("admin.inspect", Some(json!({"plugin_id": plugin.id})))
             };
             items.push(list_item(
-                &format!("clevis.repo.plugin.{}", node_id_part(&plugin.id)),
+                &format!("clevis.repo.plugin.{}", node_tag(&plugin.id)),
                 &plugin.id,
                 Some(subtitle),
                 Some(plugin.badge.clone()),
@@ -813,6 +840,7 @@ pub fn repo_browser_surface(view: &AdminView<'_>) -> UiSurface {
                 None,
             ));
         }
+        cap_folder_items(&mut items, folder.folders.len() + folder.plugins.len());
         if items.is_empty() {
             items.push(text(
                 "clevis.repo.folder.empty",
