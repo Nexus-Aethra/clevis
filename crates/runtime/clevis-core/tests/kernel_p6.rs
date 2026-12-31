@@ -694,6 +694,109 @@ fn install_falls_back_to_catalog_when_repo_is_not_initialized() {
     assert_eq!(status["ok"], true, "{status}");
 }
 
+/// Install the v-kernel fixture from the plugin-directory catalog before the
+/// global repository exists, then let `mutate_catalog` change the staged
+/// catalog directory, initialize the repository and reopen the kernel. This
+/// mirrors an in-place upgrade where a bundled plugin (installed from the
+/// plugin directory, never loaded into the repository) changes on disk.
+fn reopen_catalog_installed_instance_with_repo(
+    temp: &TempTree,
+    mutate_catalog: impl FnOnce(&Path),
+) -> (Arc<Kernel>, clevis_kernel_api::VKernelId, String) {
+    let config_root = temp.0.join("config");
+    let data_dir = temp.0.join("data");
+    let plugin_dir = temp.0.join("plugins");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    install_bridge_into_plugin_dir(&plugin_dir);
+    let catalog_pkg = plugin_dir.join("catalog-demo");
+    write_fixture_package_dir(&catalog_pkg);
+    let profile = profile::init_profile(Some(&config_root), None, &data_dir).unwrap();
+    let old_pin = {
+        let kernel = Kernel::open(
+            profile,
+            KernelOptions::new().with_plugin_dir(plugin_dir.clone()),
+        )
+        .unwrap();
+        call_raw(
+            &kernel,
+            "vkernel.create",
+            &json!({"id": "alpha", "kernel_services": []}),
+        )
+        .unwrap();
+        call_raw(
+            &kernel,
+            "vkernel.install",
+            &json!({"vkernel": "alpha", "plugin_id": "vkernel-fixture"}),
+        )
+        .unwrap();
+        kernel.vkernel_record_json("alpha").unwrap()["pins"]["vkernel-fixture"]["artifact_sha256"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    mutate_catalog(&catalog_pkg);
+    Repo::init_data_dir(&data_dir).unwrap();
+    let profile = profile::open_profile(Some(&config_root), None).unwrap();
+    let kernel = Kernel::open(profile, KernelOptions::new().with_plugin_dir(plugin_dir)).unwrap();
+    let id = clevis_kernel_api::VKernelId::parse("alpha").unwrap();
+    (kernel, id, old_pin)
+}
+
+#[test]
+fn upgrade_rebind_refreshes_pins_for_catalog_only_plugins() {
+    let temp = temp_tree("rebind-catalog-only");
+    let (kernel, id, old_pin) = reopen_catalog_installed_instance_with_repo(&temp, |pkg| {
+        let artifact = pkg.join(lib_file_name("clevis_plugin_vkernel_fixture"));
+        let mut bytes = fs::read(&artifact).unwrap();
+        bytes.extend(std::iter::repeat(0u8).take(128));
+        fs::write(&artifact, bytes).unwrap();
+    });
+    let first_error = kernel.start_vkernel(&id).unwrap_err();
+    assert_eq!(first_error.kernel_code(), Some("PIN_MISMATCH"));
+
+    let info = kernel.rebind_catalog_pins_for_upgrade(&id).unwrap();
+    assert_eq!(info.plugins, vec!["vkernel-fixture".to_string()]);
+    assert_ne!(info.pins["vkernel-fixture"].artifact_sha256, old_pin);
+    let record = kernel.vkernel_record_json("alpha").unwrap();
+    assert!(record["repo_revision"].is_null(), "{record}");
+
+    kernel.start_vkernel(&id).unwrap();
+    assert!(kernel.vkernel_info(&id).unwrap().running);
+    kernel.stop_vkernel(&id).unwrap();
+}
+
+#[test]
+fn upgrade_rebind_propagates_repository_integrity_errors() {
+    let temp = temp_tree("rebind-repo-corrupt");
+    let (kernel, id, old_pin) = reopen_catalog_installed_instance_with_repo(&temp, |_| {});
+    let head_path = kernel.profile().repo_root().join(".clevis-repo/head.json");
+    fs::write(&head_path, b"{not valid json").unwrap();
+
+    let error = kernel.rebind_catalog_pins_for_upgrade(&id).unwrap_err();
+    assert_eq!(error_code(error), "KERNEL_REPO_CORRUPT");
+    let record = kernel.vkernel_record_json("alpha").unwrap();
+    assert_eq!(record["plugins"], json!(["vkernel-fixture"]));
+    assert_eq!(
+        record["pins"]["vkernel-fixture"]["artifact_sha256"],
+        json!(old_pin)
+    );
+}
+
+#[test]
+fn upgrade_rebind_preserves_selection_and_pin_when_plugin_is_unresolvable() {
+    let temp = temp_tree("rebind-preserve");
+    let (kernel, id, old_pin) = reopen_catalog_installed_instance_with_repo(&temp, |pkg| {
+        fs::remove_dir_all(pkg).unwrap();
+    });
+    let info = kernel.rebind_catalog_pins_for_upgrade(&id).unwrap();
+    assert_eq!(info.plugins, vec!["vkernel-fixture".to_string()]);
+    assert_eq!(info.pins["vkernel-fixture"].artifact_sha256, old_pin);
+
+    // The next start still reports the real problem instead of the plugin
+    // having silently disappeared.
+    let error = kernel.start_vkernel(&id).unwrap_err();
+    assert!(error.kernel_code().is_some(), "{error}");
+}
 #[test]
 fn removing_corrupted_plugin_clears_failed_state_for_stopped_instance() {
     let temp = temp_tree("failed-state-clear");
