@@ -1,16 +1,13 @@
 use clevis_repo::{GcRefs, GcRequest, Layer, LoadedPackage, PluginPin, Repo, TrustClass};
 use clevis_trust::{hex_encode, sha256_bytes};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::mapping::{BlobBinding, PathBinding, StoreInfo, TableBinding};
-use super::meta::{
-    read_json_file, write_json_file, VKernelPin, VKernelRecord, VKernelRollback,
-    VKERNEL_RECORD_FORMAT_VERSION,
-};
-use super::{normalize_plugins, Kernel};
+use super::meta::{read_json_file, write_json_file, VKernelRecord};
+use super::Kernel;
 use crate::CoreError;
 use clevis_kernel_api::VKernelId;
 
@@ -334,7 +331,7 @@ impl Kernel {
                 .blob_put(blob_uid, bytes)
                 .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
         }
-        next.save(&self.core.profile.mapping_file())?;
+        self.core.control.save_mapping(&next)?;
         if let Ok(mut txs) = self.core.active_txs.lock() {
             txs.retain(|(vk, _), _| vk != vk_id.as_str());
         }
@@ -432,7 +429,7 @@ impl Kernel {
             !plan.removed_blobs.contains(&blob.blob_uid)
                 && !plan.removed_stores.contains(&blob.store_uid)
         });
-        next.save(&self.core.profile.mapping_file())?;
+        self.core.control.save_mapping(&next)?;
         *mapping = next;
         Ok(plan)
     }
@@ -536,7 +533,8 @@ impl Kernel {
 
     /// Upgrades one v-kernel's plugin pins/selection to a repository revision
     /// (default head). Other v-kernels are untouched; the previous pins are
-    /// kept for rollback.
+    /// kept for rollback. Selection validation and persistence run through the
+    /// shared `InstanceController` pipeline.
     pub fn upgrade_vkernel(
         &self,
         vk_id: &VKernelId,
@@ -547,181 +545,9 @@ impl Kernel {
             .lifecycle_lock
             .lock()
             .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel lock poisoned"))?;
-        let record = self.core.vk_record(vk_id).ok_or_else(|| {
-            CoreError::kernel(
-                "VKERNEL_NOT_FOUND",
-                format!("v-kernel {vk_id} does not exist"),
-            )
-        })?;
-        if self.runtime_for(vk_id).is_some() {
-            return Err(CoreError::kernel(
-                "VKERNEL_RUNNING",
-                format!("v-kernel {vk_id} is running; stop it before upgrade"),
-            ));
-        }
-        let repo = match Repo::open_data_dir(&self.core.profile.data_dir) {
-            Ok(repo) => repo,
-            Err(clevis_repo::RepoError::NotInitialized { .. }) => {
-                return Err(CoreError::kernel(
-                    "KERNEL_REPO_NOT_INITIALIZED",
-                    "kernel repository is not initialized",
-                ))
-            }
-            Err(error) => {
-                return Err(CoreError::kernel(
-                    "KERNEL_REPO_CORRUPT",
-                    format!("open kernel repository: {error}"),
-                ))
-            }
-        };
-        let target_revision = match revision {
-            Some(revision) => revision,
-            None => {
-                repo.head()
-                    .map_err(|error| CoreError::kernel("KERNEL_REPO_CORRUPT", error.to_string()))?
-                    .revision
-            }
-        };
-        let catalog = repo.list_entries(Some(target_revision)).map_err(|error| {
-            CoreError::kernel("PIN_MISMATCH", format!("load repository revision: {error}"))
-        })?;
-        let entries: BTreeMap<String, clevis_repo::Entry> = catalog
-            .entries
-            .into_iter()
-            .map(|entry| (entry.plugin_id.clone(), entry))
-            .collect();
-        let plugins = normalize_plugins(&plugins.unwrap_or_else(|| record.plugins.clone()))?;
-        let meta = self
-            .core
-            .meta
-            .lock()
-            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel meta lock poisoned"))?
-            .clone();
-        let available = self.core.available_kernel_service_versions();
-        let mut pins = BTreeMap::new();
-        for plugin_id in &plugins {
-            let entry = entries.get(plugin_id).ok_or_else(|| {
-                CoreError::kernel(
-                    "PLUGIN_NOT_FOUND",
-                    format!("plugin {plugin_id} is not present in repository revision {target_revision}"),
-                )
-            })?;
-            if entry.layer != Layer::VKernel {
-                return Err(CoreError::kernel(
-                    "LAYER_MISMATCH",
-                    format!(
-                        "plugin {plugin_id} declares layer {} in revision {target_revision}",
-                        entry.layer
-                    ),
-                ));
-            }
-            let verified = repo.verify_package(entry).map_err(|error| {
-                CoreError::kernel(
-                    "PIN_MISMATCH",
-                    format!("verify package for {plugin_id}: {error}"),
-                )
-            })?;
-            let manifest =
-                clevis_manifest::Manifest::load(&verified.manifest_path).map_err(|error| {
-                    CoreError::kernel(
-                        "MANIFEST_INVALID",
-                        format!("load manifest for {plugin_id}: {error}"),
-                    )
-                })?;
-            if manifest.plugin.id != *plugin_id
-                || manifest.plugin.layer != entry.layer
-                || format!("{:016x}", manifest.interface_hash()) != entry.interface_hash
-                || manifest.plugin.state_schema != entry.state_schema
-            {
-                return Err(CoreError::kernel(
-                    "PIN_MISMATCH",
-                    format!("package manifest for {plugin_id} disagrees with repository entry"),
-                ));
-            }
-            for requirement in &manifest.plugin.requires {
-                if !record
-                    .kernel_services
-                    .iter()
-                    .any(|service| service == &requirement.service_id)
-                {
-                    return Err(CoreError::kernel(
-                        "KERNEL_SERVICE_UNAVAILABLE",
-                        format!(
-                            "plugin {plugin_id} requires kernel service {} which is not selected",
-                            requirement.service_id
-                        ),
-                    ));
-                }
-                if let Some(version) = available.get(&requirement.service_id) {
-                    if *version < requirement.api_version {
-                        return Err(CoreError::kernel(
-                            "KERNEL_SERVICE_UNAVAILABLE",
-                            format!(
-                                "plugin {plugin_id} requires kernel service {} API {}, available {}",
-                                requirement.service_id, requirement.api_version, version
-                            ),
-                        ));
-                    }
-                } else if meta.kernel_services.contains(&requirement.service_id) {
-                    return Err(CoreError::kernel(
-                        "KERNEL_SERVICE_UNAVAILABLE",
-                        format!(
-                            "plugin {plugin_id} requires kernel service {} which is not available",
-                            requirement.service_id
-                        ),
-                    ));
-                }
-            }
-            pins.insert(
-                plugin_id.clone(),
-                VKernelPin {
-                    layer: entry.layer.as_str().to_string(),
-                    artifact_sha256: entry.artifact_sha256.clone(),
-                    manifest_sha256: entry.manifest_sha256.clone(),
-                    interface_hash: entry.interface_hash.clone(),
-                    state_schema: entry.state_schema,
-                    trust_class: entry.trust_class.as_str().to_string(),
-                },
-            );
-        }
-        let updated = VKernelRecord {
-            format_version: VKERNEL_RECORD_FORMAT_VERSION,
-            id: record.id.clone(),
-            display_name: record.display_name.clone(),
-            enabled: record.enabled,
-            kernel_base_revision: meta.base_revision,
-            kernel_services: record.kernel_services.clone(),
-            plugins,
-            pins,
-            store_binding: record.store_binding.clone(),
-            repo_revision: Some(target_revision),
-            rollback: Some(VKernelRollback {
-                pins: record.pins.clone(),
-                plugins: record.plugins.clone(),
-                repo_revision: record.repo_revision,
-            }),
-        };
-        write_json_file(
-            &self.core.profile.vkernel_file(vk_id.as_str()),
-            &updated,
-            "KERNEL_META_WRITE_FAILED",
-        )?;
-        self.core
-            .vkernels
-            .lock()
-            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "v-kernel meta lock poisoned"))?
-            .insert(vk_id.as_str().to_string(), updated.clone());
-        let _ = self.core.audit_event(
-            vk_id.as_str(),
-            "kernel",
-            "vkernel.upgrade",
-            vk_id.as_str(),
-            None,
-            None,
-            "ok",
-            &format!("revision={target_revision}"),
-        );
-        Ok(self.vkernel_info(vk_id)?)
+        crate::instance::InstanceController::new(self)
+            .upgrade_vkernel_locked(vk_id, revision, plugins)?;
+        self.vkernel_info(vk_id)
     }
 
     /// Restores the previous pinned selection saved by `upgrade_vkernel`.
@@ -733,58 +559,8 @@ impl Kernel {
             .lifecycle_lock
             .lock()
             .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel lock poisoned"))?;
-        let record = self.core.vk_record(vk_id).ok_or_else(|| {
-            CoreError::kernel(
-                "VKERNEL_NOT_FOUND",
-                format!("v-kernel {vk_id} does not exist"),
-            )
-        })?;
-        if self.runtime_for(vk_id).is_some() {
-            return Err(CoreError::kernel(
-                "VKERNEL_RUNNING",
-                format!("v-kernel {vk_id} is running; stop it before rollback"),
-            ));
-        }
-        let rollback = record.rollback.clone().ok_or_else(|| {
-            CoreError::kernel(
-                "NO_ROLLBACK_POINT",
-                format!("v-kernel {vk_id} has no previous pin generation to roll back to"),
-            )
-        })?;
-        let updated = VKernelRecord {
-            format_version: VKERNEL_RECORD_FORMAT_VERSION,
-            id: record.id.clone(),
-            display_name: record.display_name.clone(),
-            enabled: record.enabled,
-            kernel_base_revision: record.kernel_base_revision,
-            kernel_services: record.kernel_services.clone(),
-            plugins: rollback.plugins.clone(),
-            pins: rollback.pins.clone(),
-            store_binding: record.store_binding.clone(),
-            repo_revision: rollback.repo_revision,
-            rollback: None,
-        };
-        write_json_file(
-            &self.core.profile.vkernel_file(vk_id.as_str()),
-            &updated,
-            "KERNEL_META_WRITE_FAILED",
-        )?;
-        self.core
-            .vkernels
-            .lock()
-            .map_err(|_| CoreError::kernel("KERNEL_BUSY", "v-kernel meta lock poisoned"))?
-            .insert(vk_id.as_str().to_string(), updated);
-        let _ = self.core.audit_event(
-            vk_id.as_str(),
-            "kernel",
-            "vkernel.rollback",
-            vk_id.as_str(),
-            None,
-            None,
-            "ok",
-            "",
-        );
-        Ok(self.vkernel_info(vk_id)?)
+        crate::instance::InstanceController::new(self).rollback_vkernel_locked(vk_id)?;
+        self.vkernel_info(vk_id)
     }
 }
 

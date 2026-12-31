@@ -3,26 +3,25 @@
 //!
 //! The repository (`kernel.plugin_load`) and this loader are both kernel-level
 //! capabilities: an artifact is verified and pinned from the global repository
-//! or catalog, then attached to the target instance record. If the instance is
-//! running, the kernel restarts its runtime with the updated plugin set and
-//! rolls back the record if the new runtime fails to start. If the instance is
-//! stopped, the updated record is preflight-loaded before it is persisted so a
-//! bad artifact cannot leave behind an unloadable selection.
+//! or catalog, then attached to the target instance record. Running instances go
+//! through the shared `InstanceController` hot reconcile path (Runtime
+//! load/reload/unload) for incremental plugin-set changes, with a full
+//! stop/rebuild fallback and record rollback on failure. Stopped instances are
+//! statically validated (resolve/trust/ABI inspect) before the record is
+//! persisted so a bad artifact cannot leave behind an unloadable selection.
 
 use std::collections::{BTreeMap, HashSet};
 
 use clevis_bridge_protocol::BRIDGE_PLUGIN_ID;
 use clevis_kernel_api::VKernelId;
-use clevis_manifest::{normalize_path, Layer, Manifest};
-use clevis_repo::{Repo, RepoError};
+use clevis_manifest::{normalize_path, Layer};
 use clevis_rpc::{
     VKernelInfo, VKernelPluginNode, VKernelPluginTreeResponse, KERNEL_CONTROL_FORMAT_VERSION,
 };
 
-use super::catalog::CatalogEntry;
-use super::meta::{write_json_file, VKernelRecord, VKERNEL_RECORD_FORMAT_VERSION};
-use super::{normalize_plugins, Kernel, VKernelLiveState};
-use crate::vkernel::lifecycle::validate_requirements;
+use super::meta::{VKernelRecord, VKERNEL_RECORD_FORMAT_VERSION};
+use super::{normalize_plugins, Kernel};
+use crate::instance::{validate_requirements, InstanceController};
 use crate::vkernel::virtual_plugins::{
     is_virtual_plugin_id, plan_virtual_plugins, BACKING_ARTIFACT, ORIGIN_SELECTED,
 };
@@ -33,99 +32,16 @@ fn lock_error<T>(_: T) -> CoreError {
 }
 
 impl Kernel {
-    /// Resolve the newest installable artifact for `plugin_id`. An initialized
-    /// global repository is authoritative; direct catalog/plugin-dir entries
-    /// are only a fallback for profiles whose repository is not initialized.
-    fn resolve_install_entry(
-        &self,
-        plugin_id: &str,
-    ) -> Result<(CatalogEntry, Option<u64>), CoreError> {
-        match Repo::open_data_dir(&self.core.profile.data_dir) {
-            Ok(repo) => {
-                let head = repo.head().map_err(|error| {
-                    CoreError::kernel("KERNEL_REPO_CORRUPT", format!("read repo head: {error}"))
-                })?;
-                let catalog = repo.list_entries(Some(head.revision)).map_err(|error| {
-                    CoreError::kernel("KERNEL_REPO_CORRUPT", format!("list repo entries: {error}"))
-                })?;
-                if let Some(entry) = catalog
-                    .entries
-                    .into_iter()
-                    .find(|entry| entry.plugin_id == plugin_id)
-                {
-                    let verified = repo.verify_package(&entry).map_err(|error| {
-                        CoreError::kernel(
-                            "KERNEL_REPO_CORRUPT",
-                            format!("verify package for {plugin_id}: {error}"),
-                        )
-                    })?;
-                    let manifest = Manifest::load(&verified.manifest_path).map_err(|error| {
-                        CoreError::kernel(
-                            "MANIFEST_INVALID",
-                            format!("load manifest for {plugin_id}: {error}"),
-                        )
-                    })?;
-                    if manifest.plugin.id != plugin_id
-                        || manifest.plugin.layer != entry.layer
-                        || format!("{:016x}", manifest.interface_hash()) != entry.interface_hash
-                        || manifest.plugin.state_schema != entry.state_schema
-                    {
-                        return Err(CoreError::kernel(
-                            "PIN_MISMATCH",
-                            format!(
-                                "package manifest for {plugin_id} disagrees with repository entry"
-                            ),
-                        ));
-                    }
-                    let artifact_sha256 = entry.artifact_sha256.clone();
-                    return Ok((
-                        CatalogEntry {
-                            plugin_id: plugin_id.to_string(),
-                            layer: manifest.plugin.layer,
-                            trust_class: entry.trust_class.as_str().to_string(),
-                            manifest_sha256: entry.manifest_sha256,
-                            artifact_sha256: Some(artifact_sha256),
-                            library_path: Some(verified.artifact_path),
-                            manifest,
-                        },
-                        Some(head.revision),
-                    ));
-                }
-                // An initialized repository is authoritative: never silently
-                // fall back to legacy plugin-dir/catalog entries for a plugin
-                // that is absent from the repository head.
-                return Err(CoreError::kernel(
-                    "PLUGIN_NOT_FOUND",
-                    format!(
-                        "plugin {plugin_id} is not present in the kernel repository at revision {}",
-                        head.revision
-                    ),
-                ));
-            }
-            Err(RepoError::NotInitialized { .. }) => {}
-            Err(error) => {
-                return Err(CoreError::kernel(
-                    "KERNEL_REPO_CORRUPT",
-                    format!("open kernel repository: {error}"),
-                ))
-            }
-        }
-        if let Some(entry) = self.core.catalog_entry(plugin_id) {
-            return Ok((entry, None));
-        }
-        Err(CoreError::kernel(
-            "PLUGIN_NOT_FOUND",
-            format!("plugin {plugin_id} is not present in the kernel catalog or repository"),
-        ))
-    }
-
     /// Install (pin + load) a plugin from the kernel-global repository/catalog
     /// into any v-kernel instance.
     ///
     /// Re-installing the same plugin at the same artifact pin is idempotent;
     /// installing a newer repository revision updates the pin. Running
-    /// instances are restarted with the new runtime and rolled back if the new
-    /// runtime fails to start. Stopped instances are preflight-loaded before
+    /// instances hot-reconcile the single added/removed/replaced plugin through
+    /// the shared `InstanceController` (Runtime load/reload/unload + mounts and
+    /// permissions recompute), falling back to stop/rebuild when the change
+    /// needs re-assembly; failures roll back the runtime and record. Stopped
+    /// instances are statically validated (resolve/trust/ABI inspect) before
     /// their record is persisted.
     pub fn install_plugin(
         &self,
@@ -139,7 +55,8 @@ impl Kernel {
                 format!("v-kernel {vk_id} does not exist"),
             )
         })?;
-        let (entry, repo_revision) = self.resolve_install_entry(plugin_id)?;
+        let (entry, repo_revision) =
+            InstanceController::new(self).resolve_install_entry(plugin_id)?;
         if entry.layer != Layer::VKernel {
             return Err(CoreError::kernel(
                 "LAYER_MISMATCH",
@@ -201,7 +118,7 @@ impl Kernel {
             // rollback snapshot from an older generation is no longer valid.
             rollback: None,
         };
-        self.apply_instance_record_change(
+        InstanceController::new(self).apply_vkernel_record_change(
             vk_id,
             record,
             updated,
@@ -257,7 +174,8 @@ impl Kernel {
         let mut pins = BTreeMap::new();
         let mut repo_revision = record.repo_revision;
         for plugin_id in &record.plugins {
-            let Ok((entry, rev)) = self.resolve_install_entry(plugin_id) else {
+            let Ok((entry, rev)) = InstanceController::new(self).resolve_install_entry(plugin_id)
+            else {
                 continue;
             };
             if entry.layer != Layer::VKernel {
@@ -288,7 +206,7 @@ impl Kernel {
             repo_revision,
             rollback: None,
         };
-        self.apply_instance_record_change(
+        InstanceController::new(self).apply_vkernel_record_change(
             vk_id,
             record,
             updated,
@@ -362,7 +280,7 @@ impl Kernel {
             // old upgrade rollback snapshot.
             rollback: None,
         };
-        self.apply_instance_record_change(
+        InstanceController::new(self).apply_vkernel_record_change(
             vk_id,
             record,
             updated,
@@ -371,160 +289,6 @@ impl Kernel {
             true,
         )?;
         self.vkernel_info(vk_id)
-    }
-
-    fn apply_instance_record_change(
-        &self,
-        vk_id: &VKernelId,
-        old_record: VKernelRecord,
-        updated_record: VKernelRecord,
-        operation: &str,
-        plugin_id: &str,
-        validate_stopped: bool,
-    ) -> Result<(), CoreError> {
-        let was_running = self.runtime_for(vk_id).is_some();
-        if was_running {
-            self.stop_vkernel_locked(vk_id)?;
-        } else if validate_stopped {
-            // Stopped instances have no runtime to restart, so validate the
-            // whole updated selection (including previously installed plugins)
-            // before persisting it. A pre-existing bad plugin must be removed
-            // before unrelated installs can pass this fail-closed preflight.
-            self.validate_record_loadable(&updated_record)?;
-        }
-        if let Err(error) = write_json_file(
-            &self.core.profile.vkernel_file(vk_id.as_str()),
-            &updated_record,
-            "KERNEL_META_WRITE_FAILED",
-        ) {
-            if was_running {
-                if let Err(restart) = self.start_vkernel_locked(vk_id) {
-                    let detail = format!(
-                        "{operation} failed to write record: {error}; restart previous runtime failed: {restart}"
-                    );
-                    let _ = self.core.audit_event(
-                        vk_id.as_str(),
-                        "kernel",
-                        operation,
-                        plugin_id,
-                        None,
-                        None,
-                        "rollback_failed",
-                        &detail,
-                    );
-                    return Err(CoreError::kernel("ROLLBACK_FAILED", detail));
-                }
-                let _ = self.core.audit_event(
-                    vk_id.as_str(),
-                    "kernel",
-                    operation,
-                    plugin_id,
-                    None,
-                    None,
-                    "error",
-                    &format!(
-                        "{operation} failed to write record: {error}; previous runtime restarted"
-                    ),
-                );
-            } else {
-                let _ = self.core.audit_event(
-                    vk_id.as_str(),
-                    "kernel",
-                    operation,
-                    plugin_id,
-                    None,
-                    None,
-                    "error",
-                    &format!("{operation} failed to write record: {error}"),
-                );
-            }
-            return Err(error);
-        }
-        self.core
-            .vkernels
-            .lock()
-            .map_err(lock_error)?
-            .insert(vk_id.as_str().to_string(), updated_record.clone());
-        if was_running {
-            if let Err(error) = self.start_vkernel_locked(vk_id) {
-                let mut problems = Vec::new();
-                match write_json_file(
-                    &self.core.profile.vkernel_file(vk_id.as_str()),
-                    &old_record,
-                    "KERNEL_META_WRITE_FAILED",
-                ) {
-                    Ok(()) => {
-                        match self.core.vkernels.lock() {
-                            Ok(mut records) => {
-                                records.insert(vk_id.as_str().to_string(), old_record.clone());
-                            }
-                            Err(_) => problems.push(
-                                "restore in-memory v-kernel record: lock poisoned".to_string(),
-                            ),
-                        }
-                        if problems.is_empty() {
-                            if let Err(restart) = self.start_vkernel_locked(vk_id) {
-                                problems.push(format!("restart previous runtime: {restart}"));
-                            }
-                        } else {
-                            problems.push(
-                                "previous runtime not restarted because record rollback failed"
-                                    .to_string(),
-                            );
-                        }
-                    }
-                    Err(restore_error) => {
-                        problems.push(format!("restore record file: {restore_error}"));
-                        problems.push(format!(
-                            "previous runtime not restarted; in-memory record remains {operation} state"
-                        ));
-                    }
-                }
-                let detail = if problems.is_empty() {
-                    format!("{operation} failed and rolled back: {error}")
-                } else {
-                    format!(
-                        "{operation} failed: {error}; rollback problems: {}",
-                        problems.join("; ")
-                    )
-                };
-                let outcome = if problems.is_empty() {
-                    "rollback"
-                } else {
-                    "rollback_failed"
-                };
-                let _ = self.core.audit_event(
-                    vk_id.as_str(),
-                    "kernel",
-                    operation,
-                    plugin_id,
-                    None,
-                    None,
-                    outcome,
-                    &detail,
-                );
-                if problems.is_empty() {
-                    return Err(error);
-                }
-                return Err(CoreError::kernel("ROLLBACK_FAILED", detail));
-            }
-        }
-        if !was_running {
-            // A successful preflight replaces any stale failure from an older
-            // start attempt; phase should no longer report that obsolete error.
-            self.set_live_state(vk_id.as_str(), VKernelLiveState::Stopped);
-        }
-        let _ = self.core.audit_event(
-            vk_id.as_str(),
-            "kernel",
-            operation,
-            plugin_id,
-            None,
-            None,
-            "ok",
-            &format!("plugins={}", updated_record.plugins.join(",")),
-        );
-        Ok(())
     }
 
     /// Returns the plugin tree of one v-kernel instance for the kernel control

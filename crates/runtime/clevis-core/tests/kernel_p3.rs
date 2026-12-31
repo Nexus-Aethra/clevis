@@ -161,14 +161,8 @@ fn read_store_file(data_dir: &Path, store_uid: &str) -> Vec<u8> {
     bytes
 }
 
-fn metadata_text(h: &KernelHarness, id: &VKernelId) -> String {
-    let mut text = String::new();
-    let mut paths = h.meta_json_paths(id);
-    paths.push(h.profile().mapping_file());
-    for path in paths {
-        text.push_str(&fs::read_to_string(&path).unwrap());
-        text.push('\n');
-    }
+fn metadata_text(h: &KernelHarness, _id: &VKernelId) -> String {
+    let mut text = h.metadata_snapshot_text().unwrap();
     text.push_str(&fs::read_to_string(h.config_root().join("clevis.conf")).unwrap());
     text
 }
@@ -181,8 +175,7 @@ fn kernel_harness_profile_boundary_and_lock() {
     let h = KernelHarness::init_profile(&config_root, &data_dir).unwrap();
     only_config_file(&config_root);
     assert!(data_dir.join("kernel/format.json").is_file());
-    assert!(data_dir.join("kernel/kernel.json").is_file());
-    assert!(data_dir.join("kernel/meta/mapping.json").is_file());
+    assert!(data_dir.join("stores/kernel-control/db/store.db").is_file());
     assert!(h.list_vkernels().unwrap().is_empty());
     assert_eq!(h.current_vkernel(), "default");
     let error = KernelHarness::open_profile(&config_root).unwrap_err();
@@ -257,8 +250,8 @@ fn data_isolation_mapping_persistence_and_lifecycle() {
         .unwrap();
     cb.data_path_put("/demo/storage-demo", "k", b"beta-path")
         .unwrap();
-    let meta_before = h.meta_json_hashes(&alpha).unwrap();
-    let mapping_before = fs::read(h.profile().mapping_file()).unwrap();
+    let meta_before = h.metadata_snapshot_hashes().unwrap();
+    let mapping_before = h.mapping_json().unwrap();
     let config_before = fs::read_to_string(config_root.join("clevis.conf")).unwrap();
 
     ca.data_table_put("default", "items", b"same-key", b"alpha-row")
@@ -308,11 +301,8 @@ fn data_isolation_mapping_persistence_and_lifecycle() {
         vec!["k".to_string()]
     );
 
-    assert_eq!(meta_before, h.meta_json_hashes(&alpha).unwrap());
-    assert_eq!(
-        mapping_before,
-        fs::read(h.profile().mapping_file()).unwrap()
-    );
+    assert_eq!(meta_before, h.metadata_snapshot_hashes().unwrap());
+    assert_eq!(mapping_before, h.mapping_json().unwrap());
     assert_eq!(
         config_before,
         fs::read_to_string(config_root.join("clevis.conf")).unwrap()
@@ -351,8 +341,7 @@ fn data_isolation_mapping_persistence_and_lifecycle() {
     assert!(!alpha_store
         .windows(b"beta-row".len())
         .any(|w| w == b"beta-row"));
-    let mapping_value: Value =
-        serde_json::from_slice(&fs::read(h.profile().mapping_file()).unwrap()).unwrap();
+    let mapping_value: Value = h.mapping_json().unwrap();
     let paths = mapping_value["path_namespaces"].as_array().unwrap();
     assert_eq!(paths.len(), 2);
     assert_ne!(paths[0]["physical_table"], paths[1]["physical_table"]);
@@ -806,15 +795,15 @@ fn vkernel_fixture_plugin_state_config_rpc_mount_and_permissions() {
         .unwrap();
     cb.declare_table("default", "items", 1, cols).unwrap();
 
-    let meta_before = h.meta_json_hashes(&alpha).unwrap();
-    let meta_before_beta = h.meta_json_hashes(&beta).unwrap();
+    let meta_before = h.metadata_snapshot_hashes().unwrap();
+    let meta_before_beta = h.metadata_snapshot_hashes().unwrap();
     // Unique sentinel key: it must never be a substring of the plugin id,
     // mount or staging path (the v-kernel fixture id is `vkernel-fixture`),
     // otherwise the metadata leak check below would false-positive on the
     // legitimate identity recorded in metadata.
     let config_value = br#"{"cfg_sentinel":true}"#;
     ca.config_set("vkernel-fixture", config_value).unwrap();
-    assert_eq!(meta_before, h.meta_json_hashes(&alpha).unwrap());
+    assert_eq!(meta_before, h.metadata_snapshot_hashes().unwrap());
     let store_uid = h
         .inspect_binding(&alpha, "kernel", "_config")
         .unwrap()
@@ -826,7 +815,7 @@ fn vkernel_fixture_plugin_state_config_rpc_mount_and_permissions() {
 
     ca.start().unwrap();
     cb.start().unwrap();
-    assert_eq!(meta_before, h.meta_json_hashes(&alpha).unwrap());
+    assert_eq!(meta_before, h.metadata_snapshot_hashes().unwrap());
     assert!(ca.status().unwrap().running);
     assert!(cb.status().unwrap().running);
     assert_eq!(
@@ -866,8 +855,8 @@ fn vkernel_fixture_plugin_state_config_rpc_mount_and_permissions() {
         cb.invoke("/demo/vkernel", "recall", b"").unwrap(),
         b"beta-remember"
     );
-    assert_eq!(meta_before, h.meta_json_hashes(&alpha).unwrap());
-    assert_eq!(meta_before_beta, h.meta_json_hashes(&beta).unwrap());
+    assert_eq!(meta_before, h.metadata_snapshot_hashes().unwrap());
+    assert_eq!(meta_before_beta, h.metadata_snapshot_hashes().unwrap());
 
     assert_eq!(
         ca.invoke("/demo/vkernel", "data_put", b"plugin-alpha-row")
@@ -916,7 +905,7 @@ fn vkernel_fixture_plugin_state_config_rpc_mount_and_permissions() {
         Some(b"alpha-path-value".to_vec())
     );
     assert_eq!(cb.data_path_get("/demo/vkernel/inside", "k").unwrap(), None);
-    let meta_after_path = h.meta_json_hashes(&alpha).unwrap();
+    let meta_after_path = h.metadata_snapshot_hashes().unwrap();
     assert_eq!(
         h.library_cache().open_count(),
         1,
@@ -1003,7 +992,7 @@ fn vkernel_fixture_plugin_state_config_rpc_mount_and_permissions() {
         ca.invoke("/demo/vkernel", "recall", b"").unwrap(),
         b"alpha-remember"
     );
-    assert_eq!(meta_after_path, h.meta_json_hashes(&alpha).unwrap());
+    assert_eq!(meta_after_path, h.metadata_snapshot_hashes().unwrap());
 
     dirs_named_vk_or_dot_clevis(&data_dir);
     only_config_file(&config_root);

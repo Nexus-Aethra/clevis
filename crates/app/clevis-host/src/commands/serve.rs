@@ -381,6 +381,17 @@ fn dispatch(
             }
         };
     }
+    if request.service == "/system/host/apply" && request.method == "apply" {
+        // Legacy CLI/TUI apply endpoint: forward to the unified kernel.apply
+        // attribute pipeline (scope policies, grants, deletions).
+        return match handle_control(kernel, target_hint, "cli", "kernel.apply", &request.payload) {
+            Ok(payload) => ok_response(request_id, payload),
+            Err(error) => {
+                let (code, message) = core_error_parts(&error);
+                error_response(request_id, &code, &message)
+            }
+        };
+    }
     if request.service.starts_with("/system/host/") {
         return error_response(
             request_id,

@@ -48,8 +48,8 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Legacy: Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; reload blocks new leases, drains, runs old `close`, candidate automatic `initial`, then switches routes; failed candidates restore old generation state (or fail closed as `resident_retired`) |
 | Rollback | ✅ | Synchronized rollback drains and `close`s the current generation, restores the previous generation (including remote worker slot and its `initial` state restore), then retires the old current generation; snapshot restore also switches routes back |
 | Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
-| v-kernel lifecycle | ✅ | Kernel-global plugin catalog + per-v-kernel pinned installs; `vkernel install/uninstall/config get\|set/start/stop` and grant/revoke; instance restart reloads updated pins |
-| Kernel-global plugin repository | ✅ | One kernel-wide plugin catalog and shared `LibraryCache` across all v-kernels; `clevis plugin load <package-dir>` publishes packages, `clevis plugin catalog` lists selectable plugins, and `clevis vkernel install/uninstall` pins plugins into an instance (running instances restart with rollback on failure) |
+| v-kernel lifecycle | ✅ | Kernel-global plugin catalog + per-v-kernel pinned installs; `vkernel install/uninstall/config get\|set/start/stop` and grant/revoke; running instances hot-reconcile add/remove/re-pin in place (rebuild fallback) |
+| Kernel-global plugin repository | ✅ | One kernel-wide plugin catalog and shared `LibraryCache` across all v-kernels; `clevis plugin load <package-dir>` publishes packages, `clevis plugin catalog` lists selectable plugins, and `clevis vkernel install/uninstall` pins plugins into an instance (running instances hot-reconcile add/remove/re-pin, with rebuild fallback and rollback on failure) |
 | Plugin repository manager | ✅ | `/common/plugins-repo` maintains inventory and enable intent, file remote sources, and portable single/bundle ZIP export/import with SHA-256/interface verification, strict archive allowlists, transactional replace/rollback and idempotent byte-identical imports |
 | CI/CD artifact builder | ✅ | `/common/cicd` resolves profiles/plans and builds installer artifacts (Linux DEB/RPM, Windows NSIS EXE); release workflow uses independent `clevis-packager` to scan the staged package repo and build selected installers (portable `plugin_bundle` ZIP is not part of the new release workflow) |
 | Plugin process isolation | ✅ | `/system/plugin-bridge` routes plugin generations to worker groups by path policy; the plugin embeds the worker runtime and re-execs the host in generic `plugin-process` mode (no standalone `clevis-worker` binary); remote generation calls cross the bridge with host-side routing and authorization |
@@ -247,7 +247,7 @@ impl Plugin for PluginA {
 export_plugin!(PluginA, "plugin-a", "0.1.0");
 ~~~
 
-`export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. The kernel keeps one global plugin repository/catalog and one shared `LibraryCache` for all v-kernels; `clevis plugin load <package-dir>` publishes into that repository, `clevis plugin catalog` lists loadable v-kernel plugins, and `clevis vkernel install <id> <plugin_id>` / `uninstall` attach a repository plugin to a specific instance (running instances restart with rollback on failure). See `doc/rpc-v1.md` §9. In the desktop UI, **Settings → Core** shows the currently active instances and lets you switch between them to inspect each instance's mounted plugin tree (`vkernel.plugins`).
+`export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. The kernel keeps one global plugin repository/catalog and one shared `LibraryCache` for all v-kernels; `clevis plugin load <package-dir>` publishes into that repository, `clevis plugin catalog` lists loadable v-kernel plugins, and `clevis vkernel install <id> <plugin_id>` / `uninstall` attach a repository plugin to a specific instance (running instances hot-reconcile add/remove/re-pin, with rebuild fallback and rollback on failure). See `doc/rpc-v1.md` §9. In the desktop UI, **Settings → Core** shows the currently active instances and lets you switch between them to inspect each instance's mounted plugin tree (`vkernel.plugins`).
 
 ### 04.4 ABI v6 HostApi
 
@@ -320,7 +320,7 @@ Hot reload guarantees:
 
 ## 06 // System Storage Plugin: NexusDB
 
-`/system/nexusdb` is mounted by default as a system plugin (crate `clevis-system-nexusdb`, pinned NexusDB rev `2263b60`). The host does not link NexusDB directly; core depends only on the `StateStore` abstraction, and the host `PluginStateStore` adapter forwards `host.state_*` to `/system/nexusdb/host`.
+`/system/nexusdb` is mounted by default as a system plugin (crate `clevis-system-nexusdb`, pinned NexusDB rev `3138e8d`). The host does not link NexusDB directly; core depends only on the `StateStore` abstraction, and the host `PluginStateStore` adapter forwards `host.state_*` to `/system/nexusdb/host`.
 
 ### 06.1 Service Responsibilities
 
@@ -501,7 +501,7 @@ TUI design: Tokyo-night inspired dark layered palette, no tree connector glyphs,
 - Windows (`x86_64-pc-windows-msvc`, Rust 1.100.1 + MSVC Build Tools): single implementation for host/CLI/plugins/plugin-bridge/worker; see [doc/windows-support.md](doc/windows-support.md) for the platform layer, validation status and remaining gaps;
 - Rust toolchain `1.100.1` (workspace edition 2021); GPUI 0.3 needs it;
 - Linux GPUI linking needs `libxkbcommon-x11` development files;
-- NexusDB is built from a pinned Git rev `2263b60`.
+- NexusDB is built from a pinned Git rev `3138e8d`.
 
 ### 09.2 Build & Demo
 

@@ -27,6 +27,10 @@ pub fn handle_control(
         Some("vkernel.grant".to_string())
     } else if method == "revoke" {
         Some("vkernel.revoke".to_string())
+    } else if let Some(rest) = method.strip_prefix("scope.") {
+        // CLI/TUI still speak the legacy `scope.*` verbs; route them to the
+        // unified node-attribute control methods.
+        Some(format!("kernel.scope_{rest}"))
     } else {
         method
             .strip_prefix("instance.")
@@ -35,6 +39,119 @@ pub fn handle_control(
     let method = normalized_method.as_deref().unwrap_or(method);
 
     match method {
+        "kernel.apply" => {
+            let result = super::apply::apply_manifest(kernel, payload, actor, target_hint);
+            match &result {
+                Ok(_) => {
+                    let _ = kernel.core.audit_event(
+                        "kernel",
+                        actor,
+                        "kernel.apply",
+                        "manifest",
+                        None,
+                        None,
+                        "ok",
+                        &format!("bytes={}", payload.len()),
+                    );
+                }
+                Err(error) => {
+                    let _ = kernel.core.audit_event(
+                        "kernel",
+                        actor,
+                        "kernel.apply",
+                        "manifest",
+                        None,
+                        None,
+                        error.kernel_code().unwrap_or("error"),
+                        &error.to_string(),
+                    );
+                }
+            }
+            result
+        }
+        "kernel.scope_list" => {
+            let request: ScopeLookup = if payload.is_empty() {
+                ScopeLookup::default()
+            } else {
+                serde_json::from_slice(payload)
+                    .map_err(|error| CoreError::kernel("BAD_REQUEST", format!("parse kernel.scope_list: {error}")))?
+            };
+            let target = resolve_target(request.vkernel.as_deref(), None, target_hint, kernel)?;
+            let policies = kernel.core.control.load_scopes_for(target.as_str())?;
+            serde_json::to_vec(&json!({ "policies": policies }))
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.scope_get" => {
+            let request: ScopeLookup = serde_json::from_slice(payload)
+                .map_err(|error| CoreError::kernel("BAD_REQUEST", format!("parse kernel.scope_get: {error}")))?;
+            let scope = request.scope.ok_or_else(|| {
+                CoreError::kernel("BAD_REQUEST", "kernel.scope_get requires scope")
+            })?;
+            let target = resolve_target(request.vkernel.as_deref(), None, target_hint, kernel)?;
+            let canonical = clevis_rpc::canonical_grant_path(&scope)
+                .ok_or_else(|| CoreError::kernel("DATA_VALIDATION", format!("invalid scope path: {scope}")))?;
+            let policy = kernel.core.control.load_scope(target.as_str(), &canonical)?;
+            serde_json::to_vec(&json!({ "policy": policy }))
+                .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.scope_set" => {
+            let value = parse_value(payload)?;
+            let request: ScopeSetRequest = serde_json::from_value(value)
+                .map_err(|error| CoreError::kernel("BAD_REQUEST", format!("parse kernel.scope_set: {error}")))?;
+            let scope = clevis_rpc::canonical_grant_path(&request.scope)
+                .ok_or_else(|| CoreError::kernel("DATA_VALIDATION", format!("invalid scope path: {}", request.scope)))?;
+            let target = resolve_target(request.vkernel.as_deref(), None, target_hint, kernel)?;
+            // Patch semantics: omitted attributes keep their persisted value,
+            // so `scope set --execution ...` never wipes default grants or
+            // trust requirements set earlier.
+            let existing = kernel.core.control.load_scope(target.as_str(), &scope)?;
+            let policy = super::scope::ScopePolicy {
+                scope: scope.clone(),
+                required_trust: request
+                    .required_trust
+                    .or_else(|| existing.as_ref().and_then(|item| item.required_trust.clone())),
+                default_grants: request
+                    .default_grants
+                    .or_else(|| existing.as_ref().map(|item| item.default_grants.clone()))
+                    .unwrap_or_default(),
+                execution: request
+                    .execution
+                    .or_else(|| existing.as_ref().and_then(|item| item.execution.clone())),
+            };
+            policy.validate().map_err(|message| {
+                CoreError::kernel("DATA_VALIDATION", format!("scope {scope}: {message}"))
+            })?;
+            kernel.core.control.save_scope(target.as_str(), &policy)?;
+            // Attribute trigger: a running instance reconciles immediately;
+            // a stopped one picks the attribute up on next start.
+            let warnings = kernel.trigger_scope_reconcile(target.as_str());
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": target.as_str(),
+                "scope": scope,
+                "warnings": warnings
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
+        "kernel.scope_remove" => {
+            let request: ScopeLookup = serde_json::from_slice(payload)
+                .map_err(|error| CoreError::kernel("BAD_REQUEST", format!("parse kernel.scope_remove: {error}")))?;
+            let scope = request.scope.ok_or_else(|| {
+                CoreError::kernel("BAD_REQUEST", "kernel.scope_remove requires scope")
+            })?;
+            let target = resolve_target(request.vkernel.as_deref(), None, target_hint, kernel)?;
+            let canonical = clevis_rpc::canonical_grant_path(&scope)
+                .ok_or_else(|| CoreError::kernel("DATA_VALIDATION", format!("invalid scope path: {scope}")))?;
+            kernel.core.control.delete_scope(target.as_str(), &canonical)?;
+            let warnings = kernel.trigger_scope_reconcile(target.as_str());
+            serde_json::to_vec(&json!({
+                "ok": true,
+                "vkernel": target.as_str(),
+                "scope": canonical,
+                "warnings": warnings
+            }))
+            .map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+        }
         "kernel.status" => {
             let meta = kernel
                 .core
@@ -1119,4 +1236,19 @@ fn display_mount_path(mount: Option<&str>, plugin_id: &str) -> String {
     } else {
         format!("/{trimmed}")
     }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ScopeLookup {
+    vkernel: Option<String>,
+    scope: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ScopeSetRequest {
+    vkernel: Option<String>,
+    scope: String,
+    required_trust: Option<String>,
+    default_grants: Option<Vec<String>>,
+    execution: Option<String>,
 }

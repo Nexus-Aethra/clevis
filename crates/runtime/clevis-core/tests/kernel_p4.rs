@@ -206,8 +206,12 @@ fn open_with_plugins(config_root: &Path, data_dir: &Path, plugin_dir: &Path) -> 
     .unwrap()
 }
 
-fn meta_hash(h: &KernelHarness, id: &VKernelId) -> BTreeMap<String, String> {
-    let mut hashes = h.meta_json_hashes(id).unwrap();
+fn meta_hash(h: &KernelHarness, _id: &VKernelId) -> BTreeMap<String, String> {
+    let mut hashes = h.metadata_snapshot_hashes().unwrap();
+    // Mapping changes legitimately with schema declarations/migrations; these
+    // tests assert kernel meta + v-kernel record remain untouched by data ops.
+    hashes.remove("mapping");
+    hashes.remove("grants");
     hashes.insert(
         "clevis.conf".into(),
         clevis_trust::hex_encode(
@@ -271,8 +275,7 @@ fn kernel_public_services_register_call_isolate_and_pin() {
         storage_data.enabled && storage_data.available,
         "{storage_data:?}"
     );
-    let kernel_json: Value =
-        serde_json::from_slice(&fs::read(data_dir.join("kernel/kernel.json")).unwrap()).unwrap();
+    let kernel_json: Value = h.kernel_meta_json().unwrap();
     assert_eq!(kernel_json["base_revision"], 1);
     assert!(kernel_json["service_pins"]["nexusdb"].is_object());
     assert!(kernel_json["service_pins"]["storage-data"].is_object());
@@ -554,9 +557,8 @@ fn kernel_public_services_register_call_isolate_and_pin() {
         info.plugins,
         vec!["storage", "storage-demo", "plugin-a", "vkernel-fixture"]
     );
-    // The pinned nexusdb artifact remains the original in kernel.json
-    let stored: Value =
-        serde_json::from_slice(&fs::read(data_dir.join("kernel/kernel.json")).unwrap()).unwrap();
+    // The pinned nexusdb artifact remains the original in kernel control metadata
+    let stored: Value = reopened.kernel_meta_json().unwrap();
     assert_ne!(
         stored["service_pins"]["nexusdb"]["artifact_sha256"],
         Value::Null
@@ -849,12 +851,18 @@ fn transactions_schema_migration_rollback_and_mapping_corruption() {
     drop(reopened);
 
     // Mapping corruption is detected fail-closed (no silent reset).
-    let mapping_path = profile::open_profile(Some(&config_root), None)
+    let raw_mapping = KernelHarness::read_control_raw_for_test(&data_dir, "mapping", b"registry")
         .unwrap()
-        .mapping_file();
-    let mut mapping: Value = serde_json::from_slice(&fs::read(&mapping_path).unwrap()).unwrap();
+        .expect("control-store mapping row");
+    let mut mapping: Value = serde_json::from_slice(&raw_mapping).unwrap();
     mapping["logical_table_bindings"][0]["schema_version"] = json!(999);
-    fs::write(&mapping_path, serde_json::to_vec_pretty(&mapping).unwrap()).unwrap();
+    KernelHarness::write_control_raw_for_test(
+        &data_dir,
+        "mapping",
+        b"registry",
+        &serde_json::to_vec_pretty(&mapping).unwrap(),
+    )
+    .unwrap();
     let error = KernelHarness::open_profile(&config_root).unwrap_err();
     assert_eq!(
         error.kernel_code(),
@@ -862,7 +870,8 @@ fn transactions_schema_migration_rollback_and_mapping_corruption() {
         "{error}"
     );
     // Invalid JSON also fails closed.
-    fs::write(&mapping_path, b"{not-json").unwrap();
+    KernelHarness::write_control_raw_for_test(&data_dir, "mapping", b"registry", b"{not-json")
+        .unwrap();
     let error = KernelHarness::open_profile(&config_root).unwrap_err();
     assert_eq!(
         error.kernel_code(),
@@ -919,15 +928,17 @@ fn dual_vkernel_disk_store_backup_restore_delete_and_data_gc() {
     let bb = h.inspect_binding(&beta, "default", "items").unwrap();
     assert_ne!(ba.store_uid, bb.store_uid);
     assert_ne!(ba.physical_table, bb.physical_table);
-    let control_files = [
-        data_dir.join("kernel/kernel.json"),
-        data_dir.join("kernel/meta/vkernels/alpha.json"),
-        data_dir.join("kernel/meta/vkernels/beta.json"),
-        data_dir.join("kernel/meta/mapping.json"),
-        config_root.join("clevis.conf"),
+    let control_texts = vec![
+        (
+            "kernel control store".to_string(),
+            h.metadata_snapshot_text().unwrap(),
+        ),
+        (
+            config_root.join("clevis.conf").display().to_string(),
+            fs::read_to_string(config_root.join("clevis.conf")).unwrap(),
+        ),
     ];
-    for path in &control_files {
-        let text = fs::read_to_string(path).unwrap();
+    for (name, text) in &control_texts {
         for marker in [
             "alpha-row",
             "beta-row",
@@ -940,7 +951,7 @@ fn dual_vkernel_disk_store_backup_restore_delete_and_data_gc() {
             "alpha-blob",
             "beta-blob",
         ] {
-            assert!(!text.contains(marker), "{} leaked {marker}", path.display());
+            assert!(!text.contains(marker), "{name} leaked {marker}");
         }
     }
     let alpha_dir = data_dir.join("stores").join(&ba.store_uid).join("db");
@@ -959,9 +970,7 @@ fn dual_vkernel_disk_store_backup_restore_delete_and_data_gc() {
         .windows(b"beta-row".len())
         .any(|w| w == b"beta-row"));
     // Same path in separate v-kernels maps to different physical tables
-    let mapping: Value =
-        serde_json::from_slice(&fs::read(data_dir.join("kernel/meta/mapping.json")).unwrap())
-            .unwrap();
+    let mapping: Value = h.mapping_json().unwrap();
     let paths = mapping["path_namespaces"].as_array().unwrap();
     assert_eq!(paths.len(), 2);
     assert_ne!(paths[0]["physical_table"], paths[1]["physical_table"]);

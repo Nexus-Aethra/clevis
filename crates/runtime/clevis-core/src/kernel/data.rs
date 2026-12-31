@@ -790,7 +790,7 @@ impl KernelCore {
                         store_schema(schema_version, &columns),
                     )
                     .map_err(|error| self.map_store_error(ctx, error))?;
-                if let Err(error) = next.save(&self.profile.mapping_file()) {
+                if let Err(error) = self.control.save_mapping(&next) {
                     let _ = self.stores.drop_table(vk_store_uid, &physical_table);
                     return Err(DataError::new(DataErrorCode::Engine, error.to_string()));
                 }
@@ -886,7 +886,7 @@ impl KernelCore {
                 if let Some(binding) = next.find_table_mut(ctx.vk_id.as_str(), &namespace, &table) {
                     binding.schema_version = to_version;
                 }
-                if let Err(error) = next.save(&self.profile.mapping_file()) {
+                if let Err(error) = self.control.save_mapping(&next) {
                     // Restore the physical table to the pre-migration schema and rows.
                     let _ = self.stores.replace_table(
                         &existing.store_uid,
@@ -1077,7 +1077,7 @@ impl KernelCore {
                 },
             )
             .map_err(|error| self.map_store_error(ctx, error))?;
-        if let Err(error) = next.save(&self.profile.mapping_file()) {
+        if let Err(error) = self.control.save_mapping(&next) {
             let _ = self.stores.drop_table(vk_store_uid, &physical_table);
             return Err(DataError::new(DataErrorCode::Engine, error.to_string()));
         }
@@ -1123,7 +1123,8 @@ impl KernelCore {
             key: key.to_string(),
             blob_uid: blob_uid.clone(),
         });
-        next.save(&self.profile.mapping_file())
+        self.control
+            .save_mapping(&next)
             .map_err(|error| DataError::new(DataErrorCode::Engine, error.to_string()))?;
         *mapping = next;
         info.physical_table = Some(blob_uid.clone());

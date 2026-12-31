@@ -125,7 +125,19 @@ impl MappingRegistry {
 
     pub fn load(path: &Path) -> Result<Self, super::super::CoreError> {
         let mapping: Option<Self> = read_json_file(path, MAPPING_META_CODE, 16 * 1024 * 1024)?;
-        let mapping = mapping.unwrap_or_else(Self::new);
+        match mapping {
+            Some(mapping) => Self::from_bytes_values(mapping),
+            None => Ok(Self::new()),
+        }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, super::super::CoreError> {
+        let mapping: Self = serde_json::from_slice(bytes)
+            .map_err(|error| mapping_error(format!("parse mapping metadata: {error}")))?;
+        Self::from_bytes_values(mapping)
+    }
+
+    fn from_bytes_values(mapping: Self) -> Result<Self, super::super::CoreError> {
         if let Some(expected) = &mapping.integrity_sha256 {
             let actual = mapping.compute_integrity()?;
             if expected != &actual {
@@ -138,6 +150,15 @@ impl MappingRegistry {
         Ok(mapping)
     }
 
+    pub fn to_bytes(&self) -> Result<Vec<u8>, super::super::CoreError> {
+        self.validate()?;
+        let mut copy = self.clone();
+        copy.integrity_sha256 = Some(self.compute_integrity()?);
+        serde_json::to_vec(&copy)
+            .map_err(|error| mapping_error(format!("encode mapping metadata: {error}")))
+    }
+
+    #[allow(dead_code)]
     pub fn save(&self, path: &Path) -> Result<(), super::super::CoreError> {
         self.validate()?;
         let mut copy = self.clone();
@@ -164,6 +185,11 @@ impl MappingRegistry {
             {
                 return Err(mapping_error(
                     "mapping contains an invalid store identifier",
+                ));
+            }
+            if uid == super::control_store::KERNEL_CONTROL_STORE_UID {
+                return Err(mapping_error(
+                    "mapping must not reference the reserved kernel control store",
                 ));
             }
             if info.engine.is_empty() || info.state.is_empty() {

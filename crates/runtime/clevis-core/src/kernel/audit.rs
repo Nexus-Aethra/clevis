@@ -1,11 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::super::CoreError;
+use super::control_store::ControlStore;
 use super::fsutil::now_ms;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,56 +26,20 @@ pub struct AuditEntry {
 }
 
 pub(crate) struct AuditLog {
-    file: File,
+    control: Arc<ControlStore>,
     next_seq: u64,
 }
 
 impl AuditLog {
-    pub fn open(path: &Path) -> Result<Self, CoreError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
-                CoreError::kernel(
-                    "DATA_DIR_NOT_WRITABLE",
-                    format!("create audit dir {}: {error}", parent.display()),
-                )
-            })?;
-        }
-        let mut next_seq = 1u64;
-        if path.exists() {
-            let file = File::open(path).map_err(|error| {
-                CoreError::kernel(
-                    "DATA_DIR_CORRUPT",
-                    format!("open audit {}: {error}", path.display()),
-                )
-            })?;
-            for line in BufReader::new(file).lines() {
-                let line = line.map_err(|error| {
-                    CoreError::kernel(
-                        "DATA_DIR_CORRUPT",
-                        format!("read audit {}: {error}", path.display()),
-                    )
-                })?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if let Ok(entry) = serde_json::from_str::<AuditEntry>(&line) {
-                    next_seq = next_seq.max(entry.seq.saturating_add(1));
-                }
-            }
-        }
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        // Audit log is owner-only on Unix; Windows relies on the private data
-        // directory ACL installed by clevis-platform.
-        #[cfg(unix)]
-        options.mode(0o600);
-        let file = options.open(path).map_err(|error| {
-            CoreError::kernel(
-                "DATA_DIR_NOT_WRITABLE",
-                format!("open audit {}: {error}", path.display()),
-            )
-        })?;
-        Ok(Self { file, next_seq })
+    pub fn open(control: Arc<ControlStore>) -> Result<Self, CoreError> {
+        let entries = control.load_audit_entries()?;
+        let next_seq = entries
+            .iter()
+            .map(|entry| entry.seq.saturating_add(1))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        Ok(Self { control, next_seq })
     }
 
     pub fn append(
@@ -102,29 +65,22 @@ impl AuditLog {
             outcome: outcome.to_string(),
             detail: detail.to_string(),
         };
-        let mut line = serde_json::to_vec(&entry).map_err(|error| {
-            CoreError::kernel("AUDIT_WRITE_FAILED", format!("encode audit entry: {error}"))
-        })?;
-        line.push(b'\n');
-        self.file.write_all(&line).map_err(|error| {
-            CoreError::kernel("AUDIT_WRITE_FAILED", format!("append audit: {error}"))
-        })?;
-        self.file.flush().map_err(|error| {
-            CoreError::kernel("AUDIT_WRITE_FAILED", format!("flush audit: {error}"))
-        })?;
+        self.control.append_audit(&entry)?;
         self.next_seq = self.next_seq.saturating_add(1);
         Ok(entry)
     }
 }
 
-pub fn read_audit_entries(path: &Path) -> Result<Vec<AuditEntry>, CoreError> {
+/// Parses a legacy JSONL audit file for one-time control-store import.
+/// Malformed lines are skipped (matching the old tolerant `AuditLog::open`).
+pub(crate) fn read_legacy_audit_entries(path: &Path) -> Result<Vec<AuditEntry>, CoreError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
             return Err(CoreError::kernel(
                 "DATA_DIR_CORRUPT",
-                format!("read audit {}: {error}", path.display()),
+                format!("read legacy audit {}: {error}", path.display()),
             ))
         }
     };
@@ -133,13 +89,9 @@ pub fn read_audit_entries(path: &Path) -> Result<Vec<AuditEntry>, CoreError> {
         if line.trim().is_empty() {
             continue;
         }
-        let entry: AuditEntry = serde_json::from_str(line).map_err(|error| {
-            CoreError::kernel(
-                "DATA_DIR_CORRUPT",
-                format!("parse audit {}: {error}", path.display()),
-            )
-        })?;
-        entries.push(entry);
+        if let Ok(entry) = serde_json::from_str::<AuditEntry>(line) {
+            entries.push(entry);
+        }
     }
     Ok(entries)
 }

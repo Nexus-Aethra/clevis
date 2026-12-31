@@ -7,6 +7,7 @@ mod backend;
 pub mod direct;
 mod events;
 mod host_api;
+pub(crate) mod instance;
 mod invocation;
 pub mod kernel;
 mod library_cache;

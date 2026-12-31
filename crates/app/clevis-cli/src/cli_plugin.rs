@@ -184,7 +184,10 @@ pub(crate) fn scope_command(args: &[String]) -> Result<(), String> {
     let mut socket = default_control_socket();
     let mut scope: Option<String> = None;
     let mut default_grants: Vec<String> = Vec::new();
+    let mut default_grants_set = false;
     let mut required_trust: Option<String> = None;
+    let mut execution: Option<String> = None;
+    let mut vkernel: Option<String> = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -192,8 +195,21 @@ pub(crate) fn scope_command(args: &[String]) -> Result<(), String> {
                 index += 1;
                 socket = PathBuf::from(args.get(index).ok_or("--socket requires a path")?);
             }
+            "--vkernel" => {
+                index += 1;
+                vkernel = Some(args.get(index).ok_or("--vkernel requires an id")?.clone());
+            }
+            "--execution" => {
+                index += 1;
+                execution = Some(
+                    args.get(index)
+                        .ok_or("--execution requires a target")?
+                        .clone(),
+                );
+            }
             "--default-grant" => {
                 index += 1;
+                default_grants_set = true;
                 default_grants.push(
                     args.get(index)
                         .ok_or("--default-grant requires a path")?
@@ -202,6 +218,7 @@ pub(crate) fn scope_command(args: &[String]) -> Result<(), String> {
             }
             "--default-grants" => {
                 index += 1;
+                default_grants_set = true;
                 let raw = args.get(index).ok_or("--default-grants requires paths")?;
                 for item in raw.split(',') {
                     let item = item.trim();
@@ -222,16 +239,35 @@ pub(crate) fn scope_command(args: &[String]) -> Result<(), String> {
         index += 1;
     }
     let payload = match subcommand {
-        "list" => json!({}),
+        "list" => {
+            let mut payload = json!({});
+            if let Some(vkernel) = vkernel {
+                payload["vkernel"] = json!(vkernel);
+            }
+            payload
+        }
         "get" | "remove" => {
             let scope = scope.ok_or(format!("scope {subcommand} requires <path>"))?;
-            json!({"scope": scope})
+            let mut payload = json!({"scope": scope});
+            if let Some(vkernel) = vkernel {
+                payload["vkernel"] = json!(vkernel);
+            }
+            payload
         }
         "set" => {
             let scope = scope.ok_or("scope set requires <path>")?;
-            let mut payload = json!({"scope": scope, "default_grants": default_grants});
+            let mut payload = json!({"scope": scope});
+            if default_grants_set {
+                payload["default_grants"] = json!(default_grants);
+            }
             if let Some(trust) = required_trust {
                 payload["required_trust"] = json!(trust);
+            }
+            if let Some(execution) = execution {
+                payload["execution"] = json!(execution);
+            }
+            if let Some(vkernel) = vkernel {
+                payload["vkernel"] = json!(vkernel);
             }
             payload
         }

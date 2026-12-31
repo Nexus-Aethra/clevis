@@ -71,8 +71,14 @@ fn stage(dir: &Path, lib_dir: &Path, pad: usize) {
 }
 
 fn read_pins(data: &Path) -> Value {
-    let meta: Value =
-        serde_json::from_slice(&fs::read(data.join("kernel/kernel.json")).unwrap()).unwrap();
+    let bytes = clevis_core::test_harness::KernelHarness::read_control_raw_for_test(
+        data,
+        "meta",
+        b"kernel_meta",
+    )
+    .unwrap()
+    .expect("kernel meta row in control store");
+    let meta: Value = serde_json::from_slice(&bytes).unwrap();
     meta["service_pins"].clone()
 }
 

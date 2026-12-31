@@ -1,17 +1,19 @@
-// The bridge transport is Unix-domain-socket only; the Windows build compiles
-// this integration target as an empty crate.
-#![cfg(unix)]
+// Cross-platform bridge-protocol integration test: exercises the Runtime
+// <-> BridgeClient remote generation path (policy routing, ensure_remote,
+// remote invoke/async/stream) against an in-process mock bridge listener.
+// The transport is `clevis_platform::local` (Unix-domain socket on Unix,
+// named pipe on Windows), so the same assertions run on both platforms.
 
 use clevis_bridge_protocol::{
     read_frame, write_frame, BridgeClient, ClientMessage, ExecutionPolicy, ExecutionTarget,
     HostRequest, RemoteReady, ServerMessage, BRIDGE_PROTOCOL_VERSION,
 };
+use clevis_platform::local::{LocalListener, LocalStream};
 const HOST_TOKEN: &str = "host-test-token";
 use clevis_core::{PermissionStore, PluginSpec, Runtime};
 use clevis_rpc::{encode_response, RpcError, RpcRequest, RpcResponse, RPC_VERSION};
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -34,7 +36,7 @@ fn unique_temp_path(prefix: &str, extension: &str) -> PathBuf {
 
 struct MockBridge {
     socket: PathBuf,
-    stop: Arc<AtomicBool>,
+    listener: Option<Arc<LocalListener>>,
     invokes: Arc<AtomicU64>,
     streams: Arc<AtomicU64>,
     thread: Option<thread::JoinHandle<()>>,
@@ -51,55 +53,51 @@ impl MockBridge {
 
     fn start_with_policy(policy: ExecutionPolicy) -> Self {
         let socket = unique_temp_path("clevis-core-bridge-test", "sock");
-        let _ = std::fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
+        let listener = LocalListener::bind(&socket).unwrap();
+        let listener = Arc::new(listener);
         let invokes = Arc::new(AtomicU64::new(0));
         let streams = Arc::new(AtomicU64::new(0));
-        let stop_thread = stop.clone();
+        let accept_listener = listener.clone();
         let invokes_thread = invokes.clone();
         let streams_thread = streams.clone();
-        let thread = thread::spawn(move || {
-            while !stop_thread.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let hello: Option<ClientMessage> =
-                            read_frame(&mut stream).expect("read hello");
-                        assert!(matches!(
-                            hello,
-                            Some(ClientMessage::HostHello { protocol, token })
-                                if protocol == BRIDGE_PROTOCOL_VERSION && token == HOST_TOKEN
-                        ));
-                        write_frame(
-                            &mut stream,
-                            &ServerMessage::HelloAck {
-                                protocol: BRIDGE_PROTOCOL_VERSION,
-                            },
-                        )
-                        .unwrap();
-                        let request: Option<ClientMessage> =
-                            read_frame(&mut stream).expect("read request");
-                        let (id, request) = match request {
-                            Some(ClientMessage::HostRequest { id, request }) => (id, request),
-                            other => panic!("unexpected bridge request: {other:?}"),
-                        };
-                        let result =
-                            handle_request(request, &policy, &invokes_thread, &streams_thread);
-                        write_frame(&mut stream, &ServerMessage::HostResponse { id, result })
-                            .unwrap();
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("mock bridge accept failed: {error}"),
+        let thread = thread::spawn(move || loop {
+            // One connection per host request (BridgeClient::request
+            // connects per call); a closed listener surfaces as an
+            // Interrupted accept, which ends the loop.
+            let mut stream: LocalStream = match accept_listener.accept() {
+                Ok(stream) => stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::Interrupted
+                        || error.kind() == std::io::ErrorKind::Other =>
+                {
+                    return;
                 }
-            }
+                Err(error) => panic!("mock bridge accept failed: {error}"),
+            };
+            let hello: Option<ClientMessage> = read_frame(&mut stream).expect("read hello");
+            assert!(matches!(
+                hello,
+                Some(ClientMessage::HostHello { protocol, token })
+                    if protocol == BRIDGE_PROTOCOL_VERSION && token == HOST_TOKEN
+            ));
+            write_frame(
+                &mut stream,
+                &ServerMessage::HelloAck {
+                    protocol: BRIDGE_PROTOCOL_VERSION,
+                },
+            )
+            .unwrap();
+            let request: Option<ClientMessage> = read_frame(&mut stream).expect("read request");
+            let (id, request) = match request {
+                Some(ClientMessage::HostRequest { id, request }) => (id, request),
+                other => panic!("unexpected bridge request: {other:?}"),
+            };
+            let result = handle_request(request, &policy, &invokes_thread, &streams_thread);
+            write_frame(&mut stream, &ServerMessage::HostResponse { id, result }).unwrap();
         });
         Self {
             socket,
-            stop,
+            listener: Some(listener),
             invokes,
             streams,
             thread: Some(thread),
@@ -113,10 +111,15 @@ impl MockBridge {
 
 impl Drop for MockBridge {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        if let Some(listener) = self.listener.take() {
+            // Wake a blocked accept before joining the accept thread; the
+            // accept loop exits when accept returns the interrupted error.
+            listener.close();
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.socket);
     }
 }

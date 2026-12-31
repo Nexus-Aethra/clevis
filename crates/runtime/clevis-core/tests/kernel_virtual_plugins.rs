@@ -357,8 +357,7 @@ fn virtual_plugins_auto_assemble_and_project_full_instance_views() {
     let info = h.vkernel_info(&alpha).unwrap();
     assert!(info.plugins.is_empty(), "{info:?}");
     assert!(info.pins.is_empty(), "{info:?}");
-    let record: Value =
-        serde_json::from_slice(&fs::read(h.profile().vkernel_file("alpha")).unwrap()).unwrap();
+    let record: Value = h.vkernel_record_json("alpha").unwrap();
     assert_eq!(record["plugins"], json!([]));
     assert!(record["pins"].get("storage").is_none(), "{record}");
     assert!(record["pins"].get("nexusdb").is_none(), "{record}");
@@ -837,8 +836,7 @@ fn virtual_plugin_lifecycle_is_protected_and_storage_demo_keeps_explicit_grants(
     assert!(storage_nodes[0].pinned);
     let info = h.vkernel_info(&gamma).unwrap();
     assert_eq!(info.plugins, vec!["storage".to_string()]);
-    let record: Value =
-        serde_json::from_slice(&fs::read(h.profile().vkernel_file("gamma")).unwrap()).unwrap();
+    let record: Value = h.vkernel_record_json("gamma").unwrap();
     assert_eq!(record["plugins"], json!(["storage"]));
     assert!(record["pins"].get("storage").is_some(), "{record}");
     assert!(record["pins"].get("nexusdb").is_none(), "{record}");

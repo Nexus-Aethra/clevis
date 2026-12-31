@@ -22,6 +22,13 @@ use crate::kernel::{
 };
 use crate::CoreError;
 
+const CONTROL_METADATA_TABLES: [&str; 4] = [
+    crate::kernel::control_store::TABLE_META,
+    crate::kernel::control_store::TABLE_VKERNELS,
+    crate::kernel::control_store::TABLE_GRANTS,
+    crate::kernel::control_store::TABLE_MAPPING,
+];
+
 #[derive(Clone)]
 pub struct KernelHarness {
     kernel: Arc<Kernel>,
@@ -213,6 +220,110 @@ impl KernelHarness {
 
     pub fn audit_entries(&self) -> Result<Vec<AuditEntry>, CoreError> {
         self.kernel.audit_entries()
+    }
+
+    /// Reads one v-kernel record from the kernel control store as JSON.
+    pub fn vkernel_record_json(&self, id: &str) -> Result<Value, CoreError> {
+        self.kernel.vkernel_record_json(id)
+    }
+
+    pub fn mapping_json(&self) -> Result<Value, CoreError> {
+        self.kernel.mapping_json()
+    }
+
+    pub fn kernel_meta_json(&self) -> Result<Value, CoreError> {
+        self.kernel.kernel_meta_json()
+    }
+
+    /// Reads a raw kernel-control table row while no kernel holds the store.
+    pub fn read_control_raw_for_test(
+        data_dir: &Path,
+        table: &str,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let manager = clevis_store::StoreManager::new(data_dir);
+        let store = manager
+            .open_store(crate::kernel::control_store::KERNEL_CONTROL_STORE_UID)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
+        store
+            .get(table, key)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))
+    }
+
+    /// Deletes a raw kernel-control table row while no kernel holds the store.
+    pub fn delete_control_raw_for_test(
+        data_dir: &Path,
+        table: &str,
+        key: &[u8],
+    ) -> Result<bool, CoreError> {
+        let manager = clevis_store::StoreManager::new(data_dir);
+        let store = manager
+            .open_store(crate::kernel::control_store::KERNEL_CONTROL_STORE_UID)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
+        store
+            .delete(table, key)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))
+    }
+
+    /// Drops a kernel-control table while no kernel holds the store.
+    pub fn drop_control_table_for_test(data_dir: &Path, table: &str) -> Result<bool, CoreError> {
+        let manager = clevis_store::StoreManager::new(data_dir);
+        let store = manager
+            .open_store(crate::kernel::control_store::KERNEL_CONTROL_STORE_UID)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
+        store
+            .drop_table(table)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))
+    }
+
+    /// Writes a raw kernel-control table row while no kernel holds the store.
+    pub fn write_control_raw_for_test(
+        data_dir: &Path,
+        table: &str,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<(), CoreError> {
+        let manager = clevis_store::StoreManager::new(data_dir);
+        let store = manager
+            .open_store(crate::kernel::control_store::KERNEL_CONTROL_STORE_UID)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))?;
+        store
+            .put(table, key, value)
+            .map_err(|error| CoreError::kernel(error.public_code(), error.public_message()))
+    }
+
+    /// Concatenated kernel control-store metadata rows (excludes audit) for
+    /// leak/immutability assertions in tests.
+    pub fn metadata_snapshot_text(&self) -> Result<String, CoreError> {
+        let mut out = String::new();
+        for table in CONTROL_METADATA_TABLES {
+            for (key, value) in self.kernel.core.control.raw_rows(table)? {
+                out.push_str(table);
+                out.push('/');
+                out.push_str(&String::from_utf8_lossy(&key));
+                out.push('=');
+                out.push_str(&String::from_utf8_lossy(&value));
+                out.push('\n');
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn metadata_snapshot_hashes(&self) -> Result<BTreeMap<String, String>, CoreError> {
+        let mut hashes = BTreeMap::new();
+        for table in CONTROL_METADATA_TABLES {
+            let mut bytes = Vec::new();
+            for (key, value) in self.kernel.core.control.raw_rows(table)? {
+                bytes.extend_from_slice(&key);
+                bytes.push(0);
+                bytes.extend_from_slice(&value);
+            }
+            hashes.insert(
+                table.to_string(),
+                hex_encode(&clevis_trust::sha256_bytes(&bytes)),
+            );
+        }
+        Ok(hashes)
     }
 
     /// Control-metadata JSON files whose bytes must stay free of plugin

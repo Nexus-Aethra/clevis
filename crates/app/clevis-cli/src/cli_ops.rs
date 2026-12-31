@@ -6,6 +6,7 @@ pub(crate) fn apply(args: &[String]) -> Result<(), String> {
     let mut dry_run = false;
     let mut prune = false;
     let mut namespace: Option<String> = None;
+    let mut vkernel: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -21,6 +22,10 @@ pub(crate) fn apply(args: &[String]) -> Result<(), String> {
             }
             "--dry-run" => dry_run = true,
             "--prune" => prune = true,
+            "--vkernel" => {
+                index += 1;
+                vkernel = Some(args.get(index).ok_or("--vkernel requires an id")?.clone());
+            }
             "--namespace" => {
                 index += 1;
                 namespace = Some(
@@ -39,6 +44,7 @@ pub(crate) fn apply(args: &[String]) -> Result<(), String> {
     let payload = serde_json::to_vec(&json!({
         "yaml": yaml,
         "namespace": namespace,
+        "vkernel": vkernel,
         "prune": prune,
         "dryRun": dry_run
     }))

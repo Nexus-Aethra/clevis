@@ -17,7 +17,7 @@ use super::super::kernel::meta::VKernelRecord;
 use super::super::kernel::{CallOrigin, KernelCallContext, KernelCore};
 use super::super::runtime::VirtualPluginHandler;
 use super::super::{CoreError, PluginSpec};
-use super::lifecycle::{build_plugin_spec, validate_requirements};
+use crate::instance::{build_plugin_spec, validate_requirements};
 
 pub(crate) const ORIGIN_SELECTED: &str = "selected";
 pub(crate) const ORIGIN_BOOTSTRAP: &str = "bootstrap";

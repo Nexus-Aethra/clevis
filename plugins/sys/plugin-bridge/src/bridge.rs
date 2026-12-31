@@ -732,21 +732,45 @@ impl Group {
         }
         if restart {
             let group = self.clone();
-            let state = state.clone();
-            let _ = thread::Builder::new()
+            let spawn_state = state.clone();
+            let track_state = state.clone();
+            let spawned = thread::Builder::new()
                 .name(format!("clevis-bridge-restart-{}", self.id))
                 .spawn(move || {
                     for _ in 0..8 {
-                        if state.shutdown.load(Ordering::Acquire) || group.is_manual_stop() {
+                        if spawn_state.shutdown.load(Ordering::Acquire) || group.is_manual_stop() {
                             break;
                         }
-                        thread::sleep(group.restart_delay);
-                        match group.ensure_running(&state) {
+                        let mut waited = Duration::ZERO;
+                        while waited < group.restart_delay {
+                            if spawn_state.shutdown.load(Ordering::Acquire)
+                                || group.is_manual_stop()
+                            {
+                                return;
+                            }
+                            let remain = group.restart_delay.saturating_sub(waited);
+                            let step = remain.min(Duration::from_millis(25));
+                            if step.is_zero() {
+                                break;
+                            }
+                            thread::sleep(step);
+                            waited += step;
+                        }
+                        if spawn_state.shutdown.load(Ordering::Acquire) || group.is_manual_stop() {
+                            break;
+                        }
+                        match group.ensure_running(&spawn_state) {
                             Ok(_) => break,
                             Err(error) => group.set_error(&error.to_string()),
                         }
                     }
                 });
+            match spawned {
+                Ok(handle) => track_state.track_background_thread(handle),
+                Err(error) => {
+                    eprintln!("plugin-bridge restart thread failed: {error}");
+                }
+            }
         }
     }
 
@@ -823,6 +847,9 @@ struct PluginState {
     shutdown: AtomicBool,
     listener: Mutex<Option<Arc<LocalListener>>>,
     accept_thread: Mutex<Option<thread::JoinHandle<()>>>,
+    conn_threads: Mutex<Vec<thread::JoinHandle<()>>>,
+    connections: Mutex<HashMap<u64, (LocalStream, Option<thread::ThreadId>)>>,
+    background_threads: Mutex<Vec<thread::JoinHandle<()>>>,
     next_conn: AtomicU64,
     restart_delay: Duration,
     ready_timeout: Duration,
@@ -847,10 +874,59 @@ impl PluginState {
                 }
                 match accept_listener.accept() {
                     Ok(stream) => {
-                        let state = state.clone();
-                        let _ = thread::Builder::new()
+                        let conn_id = state.next_conn.fetch_add(1, Ordering::Relaxed);
+                        if state.shutdown.load(Ordering::Acquire) {
+                            let _ = stream.shutdown();
+                            break;
+                        }
+                        let cancellation = match stream.try_clone() {
+                            Ok(clone) => clone,
+                            Err(error) => {
+                                eprintln!("plugin-bridge connection clone failed: {error}");
+                                continue;
+                            }
+                        };
+                        state
+                            .connections
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(conn_id, (cancellation, None));
+                        let conn_state = state.clone();
+                        match thread::Builder::new()
                             .name("clevis-plugin-bridge-conn".into())
-                            .spawn(move || state.handle_connection(stream));
+                            .spawn(move || {
+                                {
+                                    let mut connections = conn_state
+                                        .connections
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if let Some((_, owner)) = connections.get_mut(&conn_id) {
+                                        *owner = Some(thread::current().id());
+                                    }
+                                }
+                                let cleanup_state = conn_state.clone();
+                                conn_state.handle_connection(stream);
+                                cleanup_state
+                                    .connections
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&conn_id);
+                            }) {
+                            Ok(handle) => {
+                                let mut threads =
+                                    state.conn_threads.lock().unwrap_or_else(|e| e.into_inner());
+                                threads.retain(|entry| !entry.is_finished());
+                                threads.push(handle);
+                            }
+                            Err(error) => {
+                                state
+                                    .connections
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&conn_id);
+                                eprintln!("plugin-bridge connection thread failed: {error}");
+                            }
+                        }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => break,
                     Err(error) => {
@@ -887,6 +963,10 @@ impl PluginState {
     }
 
     fn handle_connection(self: Arc<Self>, mut stream: LocalStream) {
+        if self.shutdown.load(Ordering::Acquire) {
+            let _ = stream.shutdown();
+            return;
+        }
         let first: ClientMessage = match read_frame(&mut stream) {
             Ok(Some(message)) => message,
             Ok(None) => return,
@@ -954,7 +1034,7 @@ impl PluginState {
     }
 
     fn serve_host(self: Arc<Self>, mut stream: LocalStream) {
-        loop {
+        while !self.shutdown.load(Ordering::Acquire) {
             match read_frame::<ClientMessage>(&mut stream) {
                 Ok(Some(ClientMessage::HostRequest { id, request })) => {
                     let result = self.handle_host_request(request);
@@ -987,7 +1067,7 @@ impl PluginState {
             self.request_timeout,
         ));
         group.on_connected(handle.clone());
-        loop {
+        while !self.shutdown.load(Ordering::Acquire) {
             match read_frame::<ClientMessage>(&mut stream) {
                 Ok(Some(ClientMessage::WorkerReply { id, result })) => {
                     handle.complete(id, result);
@@ -1010,15 +1090,28 @@ impl PluginState {
                             .fetch_add(1, Ordering::Relaxed)
                             .max(1);
                     }
+                    if self.shutdown.load(Ordering::Acquire) {
+                        let _ = handle.send_server(ServerMessage::HostCallResponse {
+                            id,
+                            result: BridgeHostResult::error("plugin-bridge is shutting down"),
+                        });
+                        continue;
+                    }
+                    let state = self.clone();
                     let host = self.host.clone();
                     let worker = handle.clone();
-                    let _ = thread::Builder::new()
+                    match thread::Builder::new()
                         .name("clevis-plugin-bridge-hostcall".into())
                         .spawn(move || {
                             let result = host.bridge_call(call);
                             let _ =
                                 worker.send_server(ServerMessage::HostCallResponse { id, result });
-                        });
+                        }) {
+                        Ok(thread) => state.track_background_thread(thread),
+                        Err(error) => {
+                            eprintln!("plugin-bridge hostcall thread failed: {error}");
+                        }
+                    }
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
@@ -1462,40 +1555,132 @@ impl PluginState {
         info
     }
 
+    fn track_background_thread(&self, handle: thread::JoinHandle<()>) {
+        let mut threads = self
+            .background_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        threads.retain(|entry| !entry.is_finished());
+        threads.push(handle);
+    }
+
+    fn cancel_connections(&self, current_thread: thread::ThreadId) {
+        let connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        for (_id, (stream, owner)) in connections.iter() {
+            if owner.as_ref() == Some(&current_thread) {
+                continue;
+            }
+            let _ = stream.shutdown();
+        }
+    }
+
     fn shutdown_all(&self) {
-        if self.shutdown.swap(true, Ordering::AcqRel) {
-            return;
+        let first = !self.shutdown.swap(true, Ordering::AcqRel);
+        let current_thread = thread::current().id();
+        if first {
+            // Stop the accept loop and join it before returning: on Windows the
+            // named pipe name must be released while the DLL is still loaded,
+            // and no thread may keep executing code in this library after it
+            // unloads.
+            let listener = self
+                .listener
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(listener) = listener {
+                listener.close();
+            }
+            let accept_thread = self
+                .accept_thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(handle) = accept_thread {
+                if handle.thread().id() != current_thread {
+                    let _ = handle.join();
+                } else {
+                    *self.accept_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                }
+            }
+            let groups: Vec<Arc<Group>> = self
+                .groups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            for group in groups {
+                let _ = group.stop("plugin-bridge shutting down");
+            }
+            let _ = std::fs::remove_file(&self.socket_path);
         }
-        // Stop the accept loop and join it before returning: on Windows the
-        // named pipe name must be released while the DLL is still loaded, and
-        // no thread may keep executing code in this library after it unloads.
-        let listener = self
-            .listener
+        // Wake blocked connection reads/writes (including a thread that enters
+        // read_frame just after the first cancellation), then join every
+        // connection thread before the library can unload. A shutdown request
+        // itself arrives on one of these threads: keep that handle in the list
+        // and let the later plugin Drop join it once the handler has returned.
+        let mut pending_conn: Vec<thread::JoinHandle<()>> = self
+            .conn_threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(listener) = listener {
-            listener.close();
-        }
-        let accept_thread = self
-            .accept_thread
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(handle) = accept_thread {
-            let _ = handle.join();
-        }
-        let groups: Vec<Arc<Group>> = self
-            .groups
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .cloned()
+            .drain(..)
             .collect();
-        for group in groups {
-            let _ = group.stop("plugin-bridge shutting down");
+        let mut deferred_conn = Vec::new();
+        loop {
+            let mut still_pending = Vec::new();
+            for handle in pending_conn {
+                if handle.thread().id() == current_thread {
+                    deferred_conn.push(handle);
+                } else if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    still_pending.push(handle);
+                }
+            }
+            pending_conn = still_pending;
+            if pending_conn.is_empty() {
+                break;
+            }
+            self.cancel_connections(current_thread);
+            thread::sleep(Duration::from_millis(5));
         }
-        let _ = std::fs::remove_file(&self.socket_path);
+        if !deferred_conn.is_empty() {
+            self.conn_threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(deferred_conn);
+        }
+        // Hostcall and restart threads execute code inside this cdylib too.
+        let mut pending_bg: Vec<thread::JoinHandle<()>> = self
+            .background_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        let mut deferred_bg = Vec::new();
+        loop {
+            let mut still_pending = Vec::new();
+            for handle in pending_bg {
+                if handle.thread().id() == current_thread {
+                    deferred_bg.push(handle);
+                } else if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    still_pending.push(handle);
+                }
+            }
+            pending_bg = still_pending;
+            if pending_bg.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !deferred_bg.is_empty() {
+            self.background_threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(deferred_bg);
+        }
     }
 }
 
@@ -1585,6 +1770,9 @@ impl Plugin for PluginBridge {
             shutdown: AtomicBool::new(false),
             listener: Mutex::new(None),
             accept_thread: Mutex::new(None),
+            conn_threads: Mutex::new(Vec::new()),
+            connections: Mutex::new(HashMap::new()),
+            background_threads: Mutex::new(Vec::new()),
             next_conn: AtomicU64::new(1),
             restart_delay: Duration::from_millis(config.restart_delay_ms.max(10)),
             ready_timeout: Duration::from_millis(config.ready_timeout_ms.max(100)),

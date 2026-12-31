@@ -305,8 +305,7 @@ fn kernel_global_repo_load_and_instance_install_flow() {
     assert_eq!(repeat["info"]["pins"]["vkernel-fixture"], *pin);
 
     // The installed selection is persisted in the v-kernel record.
-    let record: Value =
-        serde_json::from_slice(&fs::read(kernel.profile().vkernel_file("alpha")).unwrap()).unwrap();
+    let record: Value = kernel.vkernel_record_json("alpha").unwrap();
     assert_eq!(record["plugins"], json!(["vkernel-fixture"]));
     assert_eq!(
         record["pins"]["vkernel-fixture"]["artifact_sha256"],
@@ -375,8 +374,7 @@ fn kernel_global_repo_load_and_instance_install_flow() {
     assert_eq!(removed["ok"], true, "{removed}");
     assert_eq!(removed["info"]["plugins"], json!([]));
     assert!(removed["info"]["pins"].get("vkernel-fixture").is_none());
-    let record: Value =
-        serde_json::from_slice(&fs::read(kernel.profile().vkernel_file("alpha")).unwrap()).unwrap();
+    let record: Value = kernel.vkernel_record_json("alpha").unwrap();
     assert!(record.get("repo_revision").is_none(), "{record}");
 
     let missing_uninstall = call_raw(
@@ -422,8 +420,7 @@ fn running_instance_install_failure_rolls_back_runtime_and_record() {
     assert_eq!(info["running"], true, "{info}");
     assert_eq!(info["plugins"], json!([]), "{info}");
     assert!(info["pins"].get("bad-artifact").is_none());
-    let record: Value =
-        serde_json::from_slice(&fs::read(kernel.profile().vkernel_file("live")).unwrap()).unwrap();
+    let record: Value = kernel.vkernel_record_json("live").unwrap();
     assert_eq!(record["plugins"], json!([]));
     let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
     assert_eq!(tree["id"], "live", "{tree}");
@@ -471,8 +468,7 @@ fn stopped_install_rejects_unloadable_artifact_without_persisting() {
     assert_eq!(error_code(error), "LOAD_ERROR");
     let info = call_raw(&kernel, "vkernel.status", &json!({"id": "alpha"})).unwrap();
     assert_eq!(info["plugins"], json!([]), "{info}");
-    let record: Value =
-        serde_json::from_slice(&fs::read(kernel.profile().vkernel_file("alpha")).unwrap()).unwrap();
+    let record: Value = kernel.vkernel_record_json("alpha").unwrap();
     assert_eq!(record["plugins"], json!([]));
     assert!(record["pins"].get("bad-stopped").is_none());
 }
@@ -747,4 +743,740 @@ fn removing_corrupted_plugin_clears_failed_state_for_stopped_instance() {
     assert_eq!(removed["info"]["plugins"], json!([]), "{removed}");
     assert_eq!(removed["info"]["phase"], "stopped", "{removed}");
     assert_eq!(removed["info"]["running"], false, "{removed}");
+}
+
+fn built_library(package: &str, stem: &str) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let release = exe
+        .components()
+        .any(|component| component.as_os_str() == "release");
+    let target_root = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root().join("target"));
+    let profile_dir = target_root.join(if release { "release" } else { "debug" });
+    let path = profile_dir.join(lib_file_name(stem));
+    if !path.is_file() {
+        let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        command.current_dir(workspace_root());
+        command
+            .args(["build", "-p", package, "--target-dir"])
+            .arg(&target_root);
+        if release {
+            command.arg("--release");
+        }
+        let status = command.status().expect("build plugin fixture library");
+        assert!(status.success(), "building {package} failed");
+    }
+    assert!(path.is_file(), "missing built library {}", path.display());
+    path
+}
+
+fn write_manifest_package(
+    parent: &Path,
+    name: &str,
+    manifest_rel: &str,
+    library: &Path,
+    default_artifact: &str,
+) -> PathBuf {
+    let dir = parent.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = fs::read_to_string(workspace_root().join(manifest_rel)).unwrap();
+    let artifact = manifest
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("artifact ").map(str::trim))
+        .map(str::to_string)
+        .unwrap_or_else(|| default_artifact.to_string());
+    fs::write(dir.join("plugin.clevis"), manifest).unwrap();
+    fs::copy(library, dir.join(&artifact)).unwrap();
+    dir
+}
+
+#[test]
+fn hot_install_and_uninstall_reconcile_without_stopping_running_instance() {
+    let temp = temp_tree("hot-reconcile");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let pkg = write_package(&temp.0, "pkg-demo", "vkernel-fixture", "0.1.0");
+    call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": pkg.to_string_lossy()}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    call_raw(&kernel, "vkernel.start", &json!({"id": "live"})).unwrap();
+
+    let before = kernel.audit_entries().unwrap().len();
+    let installed = call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "live", "plugin_id": "vkernel-fixture"}),
+    )
+    .unwrap();
+    assert_eq!(installed["ok"], true, "{installed}");
+    assert_eq!(installed["info"]["running"], true, "{installed}");
+    assert_eq!(installed["info"]["plugins"], json!(["vkernel-fixture"]));
+    let entries = kernel.audit_entries().unwrap();
+    let events = &entries[before..];
+    assert!(
+        events
+            .iter()
+            .any(|event| event.op == "vkernel.plugin_install" && event.outcome == "ok"),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.op == "vkernel.stop" || event.op == "vkernel.start"),
+        "hot install must not stop/start the instance: {events:?}"
+    );
+    let id = clevis_kernel_api::VKernelId::parse("live").unwrap();
+    let response = kernel
+        .invoke_vkernel_rpc(
+            &id,
+            "cli",
+            clevis_rpc::RpcRequest {
+                version: clevis_rpc::RPC_VERSION,
+                id: 1,
+                service: "/demo/vkernel".into(),
+                method: "ping".into(),
+                payload: b"hi".to_vec(),
+            },
+        )
+        .unwrap();
+    assert_eq!(response.payload, b"vkernel-fixture pong: hi");
+
+    let before_uninstall = kernel.audit_entries().unwrap().len();
+    let uninstalled = call_raw(
+        &kernel,
+        "vkernel.uninstall",
+        &json!({"vkernel": "live", "plugin_id": "vkernel-fixture"}),
+    )
+    .unwrap();
+    assert_eq!(uninstalled["ok"], true, "{uninstalled}");
+    assert_eq!(uninstalled["info"]["running"], true, "{uninstalled}");
+    assert_eq!(uninstalled["info"]["plugins"], json!([]));
+    let entries = kernel.audit_entries().unwrap();
+    let events = &entries[before_uninstall..];
+    assert!(
+        events
+            .iter()
+            .any(|event| event.op == "vkernel.plugin_uninstall" && event.outcome == "ok"),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.op == "vkernel.stop" || event.op == "vkernel.start"),
+        "hot uninstall must not stop/start the instance: {events:?}"
+    );
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
+    let ids: Vec<&str> = tree["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"vkernel-fixture"), "{tree}");
+    assert!(ids.contains(&"plugin-bridge"), "{tree}");
+}
+
+#[test]
+fn hot_reinstall_new_pin_reloads_plugin_generation_without_stopping() {
+    let temp = temp_tree("hot-replace");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let lib_b = built_library("clevis-plugin-b", "clevis_plugin_b");
+    let lib_a = built_library("clevis-plugin-a", "clevis_plugin_a");
+    let lib_a_v2 = built_library(
+        "clevis-plugin-p4-upgrade-fixture",
+        "clevis_plugin_p4_upgrade_fixture",
+    );
+    let pkg_b = write_manifest_package(
+        &temp.0,
+        "pkg-b",
+        "plugins/example/plugin-b/plugin.clevis",
+        &lib_b,
+        "libclevis_plugin_b.so",
+    );
+    let pkg_a = write_manifest_package(
+        &temp.0,
+        "pkg-a-v1",
+        "plugins/example/plugin-a/plugin.clevis",
+        &lib_a,
+        "libclevis_plugin_a.so",
+    );
+    for pkg in [&pkg_b, &pkg_a] {
+        let loaded = call_raw(
+            &kernel,
+            "kernel.plugin_load",
+            &json!({"source": pkg.to_string_lossy()}),
+        )
+        .unwrap();
+        assert_eq!(loaded["ok"], true, "{loaded}");
+    }
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": [], "plugins": ["plugin-a", "plugin-b"]}),
+    )
+    .unwrap();
+    call_raw(&kernel, "vkernel.start", &json!({"id": "live"})).unwrap();
+    let id = clevis_kernel_api::VKernelId::parse("live").unwrap();
+    let ping = |payload: &[u8]| {
+        kernel
+            .invoke_vkernel_rpc(
+                &id,
+                "cli",
+                clevis_rpc::RpcRequest {
+                    version: clevis_rpc::RPC_VERSION,
+                    id: 1,
+                    service: "/demo/a".into(),
+                    method: "ping".into(),
+                    payload: payload.to_vec(),
+                },
+            )
+            .unwrap()
+            .payload
+    };
+    assert_eq!(ping(b"a"), b"pong A");
+
+    let pkg_a_v2 = write_manifest_package(
+        &temp.0,
+        "pkg-a-v2",
+        "crates/runtime/clevis-plugin-p4-upgrade-fixture/plugin.clevis",
+        &lib_a_v2,
+        "libclevis_plugin_p4_upgrade_fixture.so",
+    );
+    let loaded = call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": pkg_a_v2.to_string_lossy()}),
+    )
+    .unwrap();
+    assert_eq!(loaded["ok"], true, "{loaded}");
+
+    let before = kernel.audit_entries().unwrap().len();
+    let installed = call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "live", "plugin_id": "plugin-a"}),
+    )
+    .unwrap();
+    assert_eq!(installed["ok"], true, "{installed}");
+    assert_eq!(installed["info"]["running"], true, "{installed}");
+    let entries = kernel.audit_entries().unwrap();
+    let events = &entries[before..];
+    assert!(
+        events
+            .iter()
+            .any(|event| event.op == "vkernel.plugin_install" && event.outcome == "ok"),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.op == "vkernel.stop" || event.op == "vkernel.start"),
+        "hot reinstall must not stop/start the instance: {events:?}"
+    );
+    assert_eq!(ping(b"b"), b"pong A v2");
+}
+
+#[test]
+fn upgrade_and_rollback_use_controller_pin_pipeline() {
+    let temp = temp_tree("upgrade-rollback");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let lib_b = built_library("clevis-plugin-b", "clevis_plugin_b");
+    let lib_a = built_library("clevis-plugin-a", "clevis_plugin_a");
+    let lib_a_v2 = built_library(
+        "clevis-plugin-p4-upgrade-fixture",
+        "clevis_plugin_p4_upgrade_fixture",
+    );
+    let pkg_b = write_manifest_package(
+        &temp.0,
+        "pkg-b",
+        "plugins/example/plugin-b/plugin.clevis",
+        &lib_b,
+        "libclevis_plugin_b.so",
+    );
+    let pkg_a = write_manifest_package(
+        &temp.0,
+        "pkg-a-v1",
+        "plugins/example/plugin-a/plugin.clevis",
+        &lib_a,
+        "libclevis_plugin_a.so",
+    );
+    for pkg in [&pkg_b, &pkg_a] {
+        let loaded = call_raw(
+            &kernel,
+            "kernel.plugin_load",
+            &json!({"source": pkg.to_string_lossy()}),
+        )
+        .unwrap();
+        assert_eq!(loaded["ok"], true, "{loaded}");
+    }
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "beta", "kernel_services": [], "plugins": ["plugin-a", "plugin-b"]}),
+    )
+    .unwrap();
+    let id = clevis_kernel_api::VKernelId::parse("beta").unwrap();
+    let ping = || {
+        kernel
+            .invoke_vkernel_rpc(
+                &id,
+                "cli",
+                clevis_rpc::RpcRequest {
+                    version: clevis_rpc::RPC_VERSION,
+                    id: 1,
+                    service: "/demo/a".into(),
+                    method: "ping".into(),
+                    payload: b"x".to_vec(),
+                },
+            )
+            .unwrap()
+            .payload
+    };
+    kernel.start_vkernel(&id).unwrap();
+    assert_eq!(ping(), b"pong A");
+    kernel.stop_vkernel(&id).unwrap();
+
+    let pkg_a_v2 = write_manifest_package(
+        &temp.0,
+        "pkg-a-v2",
+        "crates/runtime/clevis-plugin-p4-upgrade-fixture/plugin.clevis",
+        &lib_a_v2,
+        "libclevis_plugin_p4_upgrade_fixture.so",
+    );
+    let loaded = call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": pkg_a_v2.to_string_lossy()}),
+    )
+    .unwrap();
+    let rev = loaded["revision"].as_u64().unwrap();
+    let upgraded = call_raw(
+        &kernel,
+        "vkernel.upgrade",
+        &json!({"id": "beta", "revision": rev}),
+    )
+    .unwrap();
+    assert_eq!(upgraded["ok"], true, "{upgraded}");
+    kernel.start_vkernel(&id).unwrap();
+    assert_eq!(ping(), b"pong A v2");
+    kernel.stop_vkernel(&id).unwrap();
+    let rolled = call_raw(&kernel, "vkernel.rollback", &json!({"id": "beta"})).unwrap();
+    assert_eq!(rolled["ok"], true, "{rolled}");
+    kernel.start_vkernel(&id).unwrap();
+    assert_eq!(ping(), b"pong A");
+    kernel.stop_vkernel(&id).unwrap();
+}
+#[test]
+fn hot_install_routes_to_worker_group_and_fails_closed_without_worker() {
+    let temp = temp_tree("hot-remote");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    // Fixture package mounted at /demo/remote; the execution policy below
+    // routes exactly this path to a bridge worker group.
+    let pkg = write_package_with(
+        &temp.0,
+        "pkg-remote",
+        "remote",
+        "0.1.0",
+        "layer v-kernel",
+        "",
+        &fixture_bytes(),
+        &lib_file_name("clevis_plugin_vkernel_fixture"),
+    );
+    call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": pkg.to_string_lossy()}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    call_raw(&kernel, "vkernel.start", &json!({"id": "live"})).unwrap();
+    // plugin-bridge is bootstrapped into every running instance; grant the
+    // control service to the cli role and route /demo/remote to group g1.
+    call_raw(
+        &kernel,
+        "vkernel.grant",
+        &json!({"vkernel": "live", "plugin_id": "cli", "service": "/system/plugin-bridge/control"}),
+    )
+    .unwrap();
+    let id = clevis_kernel_api::VKernelId::parse("live").unwrap();
+    let set_policy = clevis_rpc::RpcRequest {
+        version: clevis_rpc::RPC_VERSION,
+        id: 7,
+        service: "/system/plugin-bridge/control".into(),
+        method: "set_policy".into(),
+        payload: serde_json::to_vec(&json!({
+            "path": "/demo/remote",
+            "target": "group:g1"
+        }))
+        .unwrap(),
+    };
+    let response = kernel.invoke_vkernel_rpc(&id, "cli", set_policy).unwrap();
+    assert!(
+        response.ok,
+        "{}",
+        String::from_utf8_lossy(&response.payload)
+    );
+
+    // Hot install resolves the execution target through the bridge and
+    // attempts a worker load. No plugin-process host is available inside this
+    // test binary, so the bridge fails closed after its worker ready timeout;
+    // the install must leave the running instance, the plugin set and the
+    // record untouched, and must not stop/start the instance.
+    let before = kernel.audit_entries().unwrap().len();
+    let error = call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "live", "plugin_id": "remote"}),
+    )
+    .unwrap_err();
+    let message = error.to_string().to_lowercase();
+    assert!(
+        message.contains("worker") || message.contains("bridge"),
+        "unexpected install error: {error}"
+    );
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
+    assert_eq!(tree["running"], true, "{tree}");
+    let ids: Vec<&str> = tree["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !ids.contains(&"remote"),
+        "failed remote install must not persist the plugin: {tree}"
+    );
+    assert!(ids.contains(&"plugin-bridge"), "{tree}");
+    let entries = kernel.audit_entries().unwrap();
+    let events = &entries[before..];
+    assert!(
+        events
+            .iter()
+            .any(|event| event.op == "vkernel.plugin_install" && event.outcome != "ok"),
+        "audit must record the failed install: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.op == "vkernel.stop" || event.op == "vkernel.start"),
+        "failed remote load must not stop the running instance: {events:?}"
+    );
+}
+
+#[test]
+fn scope_policy_apply_persists_attributes_honours_dry_run_and_prune() {
+    let temp = temp_tree("apply-scope");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    let yaml = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: ui-isolated
+  vkernel: live
+spec:
+  scope: /ui/render
+  execution: worker-group:ui
+  default_grants:
+    - /demo/a
+";
+    let applied = call_raw(
+        &kernel,
+        "kernel.apply",
+        &json!({"yaml": yaml, "dryRun": false}),
+    )
+    .unwrap();
+    assert_eq!(applied["dry_run"], false, "{applied}");
+    assert_eq!(applied["unchanged"], 0, "{applied}");
+    assert_eq!(applied["applied"][0]["kind"], "ScopePolicy", "{applied}");
+    assert_eq!(applied["applied"][0]["action"], "applied", "{applied}");
+
+    let policy = call_raw(
+        &kernel,
+        "kernel.scope_get",
+        &json!({"vkernel": "live", "scope": "/ui/render"}),
+    )
+    .unwrap();
+    assert_eq!(policy["policy"]["scope"], "/ui/render", "{policy}");
+    assert_eq!(policy["policy"]["execution"], "worker-group:ui", "{policy}");
+    assert_eq!(
+        policy["policy"]["default_grants"],
+        json!(["/demo/a"]),
+        "{policy}"
+    );
+
+    // Re-applying the identical manifest is a no-op.
+    let again = call_raw(&kernel, "kernel.apply", &json!({"yaml": yaml})).unwrap();
+    assert_eq!(again["unchanged"], 1, "{again}");
+    assert_eq!(again["applied"], json!([]), "{again}");
+
+    // dryRun plans the change without persisting it.
+    let changed = yaml.replace("worker-group:ui", "local");
+    let planned = call_raw(
+        &kernel,
+        "kernel.apply",
+        &json!({"yaml": changed, "dryRun": true}),
+    )
+    .unwrap();
+    assert_eq!(planned["dry_run"], true, "{planned}");
+    let policy = call_raw(
+        &kernel,
+        "kernel.scope_get",
+        &json!({"vkernel": "live", "scope": "/ui/render"}),
+    )
+    .unwrap();
+    assert_eq!(
+        policy["policy"]["execution"], "worker-group:ui",
+        "dryRun must not persist: {policy}"
+    );
+
+    // prune removes applied scope records missing from the new manifest.
+    let other = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: other-scope
+  vkernel: live
+spec:
+  scope: /demo/other
+  execution: local
+";
+    let pruned = call_raw(
+        &kernel,
+        "kernel.apply",
+        &json!({"yaml": other, "prune": true}),
+    )
+    .unwrap();
+    assert_eq!(pruned["pruned"][0]["name"], "ui-isolated", "{pruned}");
+    let list = call_raw(&kernel, "kernel.scope_list", &json!({"vkernel": "live"})).unwrap();
+    let names: Vec<&str> = list["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|policy| policy["scope"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["/demo/other"], "{list}");
+
+    // Delete kind removes the scope policy and its applied record.
+    let delete = "apiVersion: clevis/v1
+kind: Delete
+metadata:
+  name: other-scope
+  vkernel: live
+spec:
+  target_kind: ScopePolicy
+";
+    let deleted = call_raw(&kernel, "kernel.apply", &json!({"yaml": delete})).unwrap();
+    assert_eq!(deleted["applied"][0]["action"], "deleted", "{deleted}");
+    let list = call_raw(&kernel, "kernel.scope_list", &json!({"vkernel": "live"})).unwrap();
+    assert_eq!(list["policies"], json!([]), "{list}");
+}
+
+#[test]
+fn scope_set_updates_bridge_execution_policy_of_running_instance() {
+    let temp = temp_tree("scope-trigger");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    call_raw(&kernel, "vkernel.start", &json!({"id": "live"})).unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.grant",
+        &json!({"vkernel": "live", "plugin_id": "cli", "service": "/system/plugin-bridge/control"}),
+    )
+    .unwrap();
+    // Attribute write on a running instance triggers the reconcile: the
+    // bridge execution policy must show the new rule immediately.
+    call_raw(
+        &kernel,
+        "kernel.scope_set",
+        &json!({"vkernel": "live", "scope": "/demo/remote", "execution": "worker-group:g1"}),
+    )
+    .unwrap();
+    let id = clevis_kernel_api::VKernelId::parse("live").unwrap();
+    let get_policy = clevis_rpc::RpcRequest {
+        version: clevis_rpc::RPC_VERSION,
+        id: 9,
+        service: "/system/plugin-bridge/control".into(),
+        method: "get_policy".into(),
+        payload: b"{}".to_vec(),
+    };
+    let response = kernel.invoke_vkernel_rpc(&id, "cli", get_policy).unwrap();
+    assert!(
+        response.ok,
+        "{}",
+        String::from_utf8_lossy(&response.payload)
+    );
+    let policy: Value = serde_json::from_slice(&response.payload).unwrap();
+    assert_eq!(
+        policy["path_rules"]["/demo/remote"], "group:g1",
+        "scope attribute must reach the bridge policy: {policy}"
+    );
+    // Removing the attribute triggers a reconcile back to local default.
+    call_raw(
+        &kernel,
+        "kernel.scope_remove",
+        &json!({"vkernel": "live", "scope": "/demo/remote"}),
+    )
+    .unwrap();
+    let get_policy = clevis_rpc::RpcRequest {
+        version: clevis_rpc::RPC_VERSION,
+        id: 10,
+        service: "/system/plugin-bridge/control".into(),
+        method: "get_policy".into(),
+        payload: b"{}".to_vec(),
+    };
+    let response = kernel.invoke_vkernel_rpc(&id, "cli", get_policy).unwrap();
+    assert!(response.ok);
+    let policy: Value = serde_json::from_slice(&response.payload).unwrap();
+    assert_eq!(
+        policy["path_rules"].get("/demo/remote"),
+        None,
+        "removed scope attribute must clear the bridge rule: {policy}"
+    );
+}
+
+#[test]
+fn apply_prune_is_scoped_to_target_vkernel_and_manifest_namespaces() {
+    let temp = temp_tree("apply-prune-scope");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    for id in ["alpha", "beta"] {
+        call_raw(
+            &kernel,
+            "vkernel.create",
+            &json!({"id": id, "kernel_services": []}),
+        )
+        .unwrap();
+    }
+    let alpha_manifest = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: alpha-one
+  vkernel: alpha
+spec:
+  scope: /demo/alpha
+  execution: local
+";
+    let beta_manifest = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: beta-one
+  vkernel: beta
+  namespace: team-b
+spec:
+  scope: /demo/beta
+  execution: local
+";
+    call_raw(&kernel, "kernel.apply", &json!({"yaml": alpha_manifest})).unwrap();
+    call_raw(&kernel, "kernel.apply", &json!({"yaml": beta_manifest})).unwrap();
+    // Pruning alpha must not trip over beta's applied rows and must leave
+    // beta's records and its non-manifest namespace untouched.
+    let replacement = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: alpha-two
+  vkernel: alpha
+spec:
+  scope: /demo/alpha-2
+  execution: local
+";
+    let pruned = call_raw(
+        &kernel,
+        "kernel.apply",
+        &json!({"yaml": replacement, "prune": true}),
+    )
+    .unwrap();
+    assert_eq!(pruned["pruned"][0]["name"], "alpha-one", "{pruned}");
+    let alpha_scopes =
+        call_raw(&kernel, "kernel.scope_list", &json!({"vkernel": "alpha"})).unwrap();
+    assert_eq!(
+        alpha_scopes["policies"][0]["scope"], "/demo/alpha-2",
+        "{alpha_scopes}"
+    );
+    let beta_scopes = call_raw(&kernel, "kernel.scope_list", &json!({"vkernel": "beta"})).unwrap();
+    assert_eq!(
+        beta_scopes["policies"][0]["scope"], "/demo/beta",
+        "prune must not touch other namespaces/vkernels: {beta_scopes}"
+    );
+}
+
+#[test]
+fn apply_converges_after_out_of_band_scope_remove_and_scope_set_patches() {
+    let temp = temp_tree("apply-converge");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    let manifest = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: patch-policy
+  vkernel: live
+spec:
+  scope: /demo/patch
+  default_grants:
+    - /demo/a
+";
+    call_raw(&kernel, "kernel.apply", &json!({"yaml": manifest})).unwrap();
+    // scope_set patches only the provided attribute and keeps the rest.
+    call_raw(
+        &kernel,
+        "kernel.scope_set",
+        &json!({"vkernel": "live", "scope": "/demo/patch", "execution": "worker-group:g1"}),
+    )
+    .unwrap();
+    let policy = call_raw(
+        &kernel,
+        "kernel.scope_get",
+        &json!({"vkernel": "live", "scope": "/demo/patch"}),
+    )
+    .unwrap();
+    assert_eq!(policy["policy"]["execution"], "worker-group:g1", "{policy}");
+    assert_eq!(
+        policy["policy"]["default_grants"],
+        json!(["/demo/a"]),
+        "scope_set must preserve attributes it was not given: {policy}"
+    );
+    // Out-of-band removal invalidates the applied record: re-applying the
+    // manifest must recreate the policy instead of reporting unchanged.
+    call_raw(
+        &kernel,
+        "kernel.scope_remove",
+        &json!({"vkernel": "live", "scope": "/demo/patch"}),
+    )
+    .unwrap();
+    let again = call_raw(&kernel, "kernel.apply", &json!({"yaml": manifest})).unwrap();
+    assert_eq!(again["unchanged"], 0, "{again}");
+    assert_eq!(again["applied"][0]["action"], "applied", "{again}");
+    let policy = call_raw(
+        &kernel,
+        "kernel.scope_get",
+        &json!({"vkernel": "live", "scope": "/demo/patch"}),
+    )
+    .unwrap();
+    assert_eq!(policy["policy"]["scope"], "/demo/patch", "{policy}");
 }
