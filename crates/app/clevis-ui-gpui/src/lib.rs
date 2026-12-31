@@ -74,11 +74,17 @@ struct ManagedWindow {
     stop: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct OpenWindowRequest {
+    compact: bool,
+}
+
 pub struct UiHandle {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     registry: WindowRegistry,
     appearance: Arc<Mutex<AppearanceRuntime>>,
+    requests: Arc<Mutex<Vec<OpenWindowRequest>>>,
 }
 
 impl UiHandle {
@@ -87,6 +93,22 @@ impl UiHandle {
             .as_ref()
             .map(|thread| !thread.is_finished())
             .unwrap_or(false)
+    }
+
+    /// Asks the live GPUI foreground loop to open its window(s) again after
+    /// the user closed them. The app loop stays alive with no windows, so
+    /// this never restarts the GPUI application; the foreground reconciler
+    /// creates fresh windows in the requested window mode.
+    pub fn open_window(&self, compact: bool) -> Result<(), String> {
+        if !self.is_running() {
+            return Err("UI thread is not running".to_string());
+        }
+        let mut requests = self
+            .requests
+            .lock()
+            .map_err(|_| "open window request lock poisoned".to_string())?;
+        requests.push(OpenWindowRequest { compact });
+        Ok(())
     }
 
     pub fn stop(&mut self) {
@@ -344,9 +366,11 @@ pub fn spawn_ui_with_mode(
         settings: appearance,
         effective: Theme::from_appearance(appearance, true),
     }));
+    let requests: Arc<Mutex<Vec<OpenWindowRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let thread_stop = stop.clone();
     let thread_registry = registry.clone();
     let thread_appearance = appearance_state.clone();
+    let thread_requests = requests.clone();
     let thread = std::thread::Builder::new()
         .name("clevis-ui-gpui".into())
         .spawn(move || {
@@ -358,6 +382,7 @@ pub fn spawn_ui_with_mode(
                     thread_appearance,
                     thread_stop,
                     thread_registry,
+                    thread_requests,
                     compact,
                 )
             }));
@@ -373,6 +398,7 @@ pub fn spawn_ui_with_mode(
         thread: Some(thread),
         registry,
         appearance: appearance_state,
+        requests,
     })
 }
 
@@ -396,11 +422,16 @@ fn run_ui(
     appearance_state: Arc<Mutex<AppearanceRuntime>>,
     stop: Arc<AtomicBool>,
     registry: WindowRegistry,
+    requests: Arc<Mutex<Vec<OpenWindowRequest>>>,
     compact: bool,
 ) -> Result<(), String> {
     let stop_after_run = stop.clone();
     gpui_platform::application()
-        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        // Keep the GPUI app loop alive when the user closes the last window
+        // (QuitMode::Explicit): the renderer plugin can then reopen a window
+        // in process without restarting the application, which crashes.
+        // The loop exits only when `stop` is set (plugin deactivate/drop).
+        .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx: &mut App| {
             cx.set_app_identity("dev.clevis.control", "Clevis Control");
             if reduce_motion_requested() {
@@ -414,6 +445,7 @@ fn run_ui(
                 appearance_state,
                 stop,
                 registry,
+                requests,
                 compact,
             );
             cx.activate(true);
@@ -472,8 +504,10 @@ fn spawn_window_sync(
     appearance_state: Arc<Mutex<AppearanceRuntime>>,
     stop: Arc<AtomicBool>,
     registry: WindowRegistry,
+    requests: Arc<Mutex<Vec<OpenWindowRequest>>>,
     compact: bool,
 ) {
+    let mut compact = compact;
     // Never perform control-socket I/O on the GPUI foreground thread: a
     // synchronous list poll would block UI updates while the host is handling
     // another renderer RPC (deadlock/timeout). A tiny watcher thread polls and
@@ -509,6 +543,7 @@ fn spawn_window_sync(
         let mut windows: BTreeMap<String, ManagedWindow> = BTreeMap::new();
         let mut first_open = true;
         let mut desired_scopes: Option<Vec<ScopeInfo>> = None;
+        let mut latest_scopes: Vec<ScopeInfo> = Vec::new();
         loop {
             if stop.load(Ordering::Relaxed) {
                 for (key, managed) in std::mem::take(&mut windows) {
@@ -527,7 +562,53 @@ fn spawn_window_sync(
             }
 
             while let Ok(next) = scope_rx.try_recv() {
+                latest_scopes = next.clone();
                 desired_scopes = Some(next);
+            }
+
+            // Open-window requests from the renderer plugin (`open_window`):
+            // the app loop persists with zero windows after the user closes
+            // them, so reopening just re-materialises windows in the
+            // foreground loop for the latest known scopes (or the global
+            // scope before the first watcher update).
+            let pending: Vec<OpenWindowRequest> = match requests.lock() {
+                Ok(mut guard) => std::mem::take(&mut *guard),
+                Err(_) => Vec::new(),
+            };
+            if !pending.is_empty() {
+                let mut target_compact = compact;
+                for request in pending {
+                    target_compact = request.compact;
+                }
+                let mut reopen = false;
+                if target_compact != compact && !windows.is_empty() {
+                    // Window mode changed: close the existing windows and
+                    // recreate them with the new bounds.
+                    for (key, managed) in std::mem::take(&mut windows) {
+                        managed.stop.store(true, Ordering::Relaxed);
+                        cx.update(|cx| {
+                            let _ = managed
+                                .handle
+                                .update(cx, |_, window, _| window.remove_window());
+                        });
+                        if let Ok(mut slots) = registry.lock() {
+                            slots.remove(&key);
+                        }
+                    }
+                    reopen = true;
+                } else if windows.is_empty() {
+                    reopen = true;
+                }
+                compact = target_compact;
+                if reopen {
+                    let scopes = if latest_scopes.is_empty() {
+                        global_scope()
+                    } else {
+                        latest_scopes.clone()
+                    };
+                    first_open = true;
+                    desired_scopes = Some(scopes);
+                }
             }
 
             // Drop windows the user closed and keep the registry consistent.
@@ -686,6 +767,7 @@ mod tests {
             thread: None,
             registry: Arc::new(Mutex::new(BTreeMap::new())),
             appearance: Arc::new(Mutex::new(AppearanceRuntime::default())),
+            requests: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -799,6 +881,7 @@ mod tests {
             thread: None,
             registry,
             appearance: Arc::new(Mutex::new(AppearanceRuntime::default())),
+            requests: Arc::new(Mutex::new(Vec::new())),
         };
         let windows: Vec<UiWindowInfo> = handle.windows();
         assert_eq!(

@@ -11,4 +11,5 @@ provide /ui/render/r-gpui 1 {
   rpc elements(bytes) -> bytes
   rpc click(bytes) -> bytes
   rpc type_text(bytes) -> bytes
+  rpc open_window(bytes) -> bytes
 }
