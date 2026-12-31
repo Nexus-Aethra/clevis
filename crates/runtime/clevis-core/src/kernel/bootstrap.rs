@@ -177,25 +177,28 @@ impl Kernel {
             let (entry, rev) = match InstanceController::new(self).resolve_install_entry(plugin_id)
             {
                 Ok(resolved) => resolved,
-                Err(_) => match self.core.catalog_entry(plugin_id) {
-                    // Installed artifacts provided by the installation's
-                    // plugin directory (for example the bundled UI plugins)
-                    // are not necessarily present in an initialized global
-                    // repository. Upgrade rebinding must refresh their pins
-                    // from the catalog instead of dropping the plugin.
-                    Some(entry) => (entry, None),
-                    None => {
-                        // Never silently drop a selected plugin when its
-                        // entry cannot be resolved here: keep the selection
-                        // and its existing pin so the next start can
-                        // validate it and report the real problem.
-                        if let Some(pin) = record.pins.get(plugin_id) {
-                            plugins.push(plugin_id.clone());
-                            pins.insert(plugin_id.clone(), pin.clone());
+                // Bundled plugins installed from the plugin directory (for
+                // example the UI plugins) are not necessarily present in an
+                // initialized global repository. Only a plugin that is
+                // genuinely absent from the repository falls back to the
+                // catalog; repository integrity errors must propagate.
+                Err(error) if error.kernel_code() == Some("PLUGIN_NOT_FOUND") => {
+                    match self.core.catalog_entry(plugin_id) {
+                        Some(entry) => (entry, None),
+                        None => {
+                            // Never silently drop a selected plugin when its
+                            // entry cannot be resolved here: keep the
+                            // selection and its recorded pin so the next start
+                            // can validate it and report the real problem.
+                            if let Some(pin) = record.pins.get(plugin_id) {
+                                plugins.push(plugin_id.clone());
+                                pins.insert(plugin_id.clone(), pin.clone());
+                            }
+                            continue;
                         }
-                        continue;
                     }
-                },
+                }
+                Err(error) => return Err(error),
             };
             if entry.layer != Layer::VKernel {
                 continue;
@@ -225,6 +228,15 @@ impl Kernel {
             repo_revision,
             rollback: None,
         };
+        if !validate_loadable
+            && updated.plugins == record.plugins
+            && updated.pins == record.pins
+            && updated.repo_revision == record.repo_revision
+        {
+            // Nothing was refreshed: do not rewrite the record, clear its
+            // upgrade rollback snapshot or log a misleading successful rebind.
+            return self.vkernel_info(vk_id);
+        }
         InstanceController::new(self).apply_vkernel_record_change(
             vk_id,
             record,
