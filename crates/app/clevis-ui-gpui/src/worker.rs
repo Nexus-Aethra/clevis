@@ -451,6 +451,7 @@ fn run_worker(
                     last_kernel.plugin_tree = None;
                     last_kernel.plugin_tree_error = None;
                     next_kernel_poll = Instant::now();
+                    next_admin_poll = Instant::now();
                 }
                 WorkerCommand::AdminAction {
                     label,
@@ -695,7 +696,7 @@ fn run_worker(
 
         let now = Instant::now();
         if now >= next_admin_poll {
-            let admin_result = fetch_admin(&client);
+            let admin_result = fetch_admin(&client, kernel_view_instance.as_deref());
             let launch_result = fetch_launch(&client);
             let launch_error = launch_result
                 .as_ref()
@@ -910,8 +911,15 @@ fn fetch_kernel_state(
     state
 }
 
-fn fetch_admin(client: &ControlClient) -> Result<(ControlSnapshot, Vec<AuditEvent>), String> {
-    let snapshot = client.control_json("snapshot.current", &json!({}))?;
+fn fetch_admin(
+    client: &ControlClient,
+    view_instance: Option<&str>,
+) -> Result<(ControlSnapshot, Vec<AuditEvent>), String> {
+    let payload = match view_instance.map(str::trim) {
+        Some(id) if !id.is_empty() => json!({"id": id}),
+        _ => json!({}),
+    };
+    let snapshot = client.control_json("snapshot.current", &payload)?;
     let snapshot: ControlSnapshot =
         serde_json::from_value(snapshot).map_err(|error| format!("decode snapshot: {error}"))?;
     let audit = client.control_json("audit.list", &json!({"limit": 40}))?;

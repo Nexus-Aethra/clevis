@@ -1,6 +1,7 @@
 use clevis_store::{StoreError, StoreManager as EngineManager, TableSchema};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::super::CoreError;
 use super::fsutil::atomic_write;
@@ -31,6 +32,14 @@ impl StoreManager {
 
     pub fn blobs_root(&self) -> PathBuf {
         self.data_dir.join("blobs")
+    }
+
+    pub fn store_exists(&self, uid: &str) -> bool {
+        self.engine.store_exists(uid)
+    }
+
+    pub fn open_store(&self, uid: &str) -> Result<Arc<clevis_store::Store>, StoreError> {
+        self.engine.open_store(uid)
     }
 
     pub fn create_store(&self, uid: &str) -> Result<(), StoreError> {

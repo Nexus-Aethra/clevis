@@ -243,9 +243,11 @@ fn ensure_default_vkernel(kernel: &Arc<Kernel>, plugins: &[String]) -> Result<VK
                 first_error.kernel_code(),
                 Some("PIN_MISMATCH") | Some("ARTIFACT_MISSING")
             ) {
-                kernel.rebind_catalog_pins(&id).map_err(|error| {
-                    format!("rebind default v-kernel pins ({first_error}): {error}")
-                })?;
+                kernel
+                    .rebind_catalog_pins_for_upgrade(&id)
+                    .map_err(|error| {
+                        format!("rebind default v-kernel pins ({first_error}): {error}")
+                    })?;
                 kernel.start_vkernel(&id).map_err(|error| {
                     format!("start v-kernel {id} after refreshing pins ({first_error}): {error}")
                 })?;
@@ -372,6 +374,17 @@ fn dispatch(
             &request.method,
             &request.payload,
         ) {
+            Ok(payload) => ok_response(request_id, payload),
+            Err(error) => {
+                let (code, message) = core_error_parts(&error);
+                error_response(request_id, &code, &message)
+            }
+        };
+    }
+    if request.service == "/system/host/apply" && request.method == "apply" {
+        // Legacy CLI/TUI apply endpoint: forward to the unified kernel.apply
+        // attribute pipeline (scope policies, grants, deletions).
+        return match handle_control(kernel, target_hint, "cli", "kernel.apply", &request.payload) {
             Ok(payload) => ok_response(request_id, payload),
             Err(error) => {
                 let (code, message) = core_error_parts(&error);

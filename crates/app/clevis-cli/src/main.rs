@@ -76,7 +76,7 @@ fn print_help() {
     println!("  clevis sdk list | generate <plugin-dir> --lang L --out DIR [--mode M] [--package P] [--transport T]");
     println!("  clevis sdk check <plugin-dir> --lang L --out DIR [--mode M]; sdk pack <plugin-dir> --lang L --out DIR");
     println!("  clevis grant/revoke <plugin-id> <service|aggregate-path> [--socket PATH]");
-    println!("  clevis scope list | get <path> | set <path> [--default-grant PATH]... | remove <path> [--socket PATH]");
+    println!("  clevis scope list | get <path> | set <path> [--vkernel ID] [--execution local|worker-group:ID] [--default-grant PATH]... | remove <path> [--socket PATH]");
     println!("  clevis plugin admit <plugin-id> --mount /system/<path> [--library PATH] [--manifest FILE] [--socket PATH]");
     println!("  clevis plugin reload <plugin-id|--all> [--library PATH] [--manifest FILE] [--socket PATH]");
     println!(
@@ -86,7 +86,7 @@ fn print_help() {
     println!("  clevis plugin load <package-dir> [--message TEXT] [--socket PATH]");
     println!("  clevis plugin catalog [--socket PATH]");
     println!("  clevis snapshot [list|show|diff|replay|restore] [options] [--socket PATH]");
-    println!("  clevis apply -f FILE [--dry-run] [--prune] [--namespace NS] [--socket PATH]");
+    println!("  clevis apply -f FILE [--vkernel ID] [--dry-run] [--prune] [--namespace NS] [--socket PATH]");
     println!("  clevis audit [--limit N] [--plugin-id ID] [--action NAME] [--socket PATH]");
     println!("  clevis config get <plugin-id> | set <plugin-id> --file FILE [--no-reload] | reload [--socket PATH]");
     println!(

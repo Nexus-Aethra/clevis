@@ -48,8 +48,8 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Legacy: Hot reload | ✅ | Service-set changes, mount remount and config changes reload atomically; reload blocks new leases, drains, runs old `close`, candidate automatic `initial`, then switches routes; failed candidates restore old generation state (or fail closed as `resident_retired`) |
 | Rollback | ✅ | Synchronized rollback drains and `close`s the current generation, restores the previous generation (including remote worker slot and its `initial` state restore), then retires the old current generation; snapshot restore also switches routes back |
 | Safe retirement | ✅ | No unload while active calls remain; explicit `resident_retired` when dlclose/drain cannot finish |
-| v-kernel lifecycle | ✅ | Kernel-global plugin catalog + per-v-kernel pinned installs; `vkernel install/uninstall/config get\|set/start/stop` and grant/revoke; instance restart reloads updated pins |
-| Kernel-global plugin repository | ✅ | One kernel-wide plugin catalog and shared `LibraryCache` across all v-kernels; `clevis plugin load <package-dir>` publishes packages, `clevis plugin catalog` lists selectable plugins, and `clevis vkernel install/uninstall` pins plugins into an instance (running instances restart with rollback on failure) |
+| v-kernel lifecycle | ✅ | Kernel-global plugin catalog + per-v-kernel pinned installs; `vkernel install/uninstall/config get\|set/start/stop` and grant/revoke; running instances hot-reconcile add/remove/re-pin in place (rebuild fallback) |
+| Kernel-global plugin repository | ✅ | One kernel-wide plugin catalog and shared `LibraryCache` across all v-kernels; `clevis plugin load <package-dir>` publishes packages, `clevis plugin catalog` lists selectable plugins, and `clevis vkernel install/uninstall` pins plugins into an instance (running instances hot-reconcile add/remove/re-pin, with rebuild fallback and rollback on failure) |
 | Plugin repository manager | ✅ | `/common/plugins-repo` maintains inventory and enable intent, file remote sources, and portable single/bundle ZIP export/import with SHA-256/interface verification, strict archive allowlists, transactional replace/rollback and idempotent byte-identical imports |
 | CI/CD artifact builder | ✅ | `/common/cicd` resolves profiles/plans and builds installer artifacts (Linux DEB/RPM, Windows NSIS EXE); release workflow uses independent `clevis-packager` to scan the staged package repo and build selected installers (portable `plugin_bundle` ZIP is not part of the new release workflow) |
 | Plugin process isolation | ✅ | `/system/plugin-bridge` routes plugin generations to worker groups by path policy; the plugin embeds the worker runtime and re-execs the host in generic `plugin-process` mode (no standalone `clevis-worker` binary); remote generation calls cross the bridge with host-side routing and authorization |
@@ -57,7 +57,7 @@ Clevis is not a collection of business plugins, nor a script runtime. It is a mi
 | Shared registry | ✅ | `/common/registry` enforces owner-namespace writes, resolves launch intents by stable id, persists via `/common/storage`, migrates v1 entries, and stores explicit localized text, PNG icons and desktop package metadata; registry v2 schema stays compatible while autostart registrations live in a separate versioned store |
 | Controlled gateway | ✅ | Trusted provider `/common/clevis-gateway` v1 exposes `discover/describe/invoke` (JSON↔bincode/schema); checks real-caller grants + manifest import + `/system/**` system boundary, executes targets as the real caller, audits `gateway.*` actions, HostApi v11 |
 | Desktop entry packaging | ✅ | `clevis-desktop` bootstraps the Kernel host (auto-creating profile and `default` v-kernel with `ui-bridge,ui-renderer`), opens the GPUI desktop window and supports Kernel-linked compact mode via `--compact` / `ui-renderer.window_mode` (900×640); installers bundle the R icon, desktop/Start Menu shortcuts (`Clevis`, `Clevis Compact`) and Linux `.desktop`/hicolor entries |
-| Kernel desktop entry | ✅ | Installers ship `clevis-host` (Kernel host), `clevis-desktop` (GPUI launcher), CLI and plugins; no headless/legacy HostSystem mode or host startup autostart; `clevis-desktop --compact` works against an already-running Kernel by persisting `window_mode` into the default v-kernel |
+| Kernel desktop entry | ✅ | Installers ship `clevis-host` (Kernel host), `clevis-desktop` (GPUI launcher), CLI and plugins; no headless/legacy HostSystem mode or host startup autostart; `clevis-desktop --compact` works against an already-running Kernel by persisting `window_mode` into the default v-kernel; on Windows the launcher stays resident in the notification area with a tray menu to open the standard/compact window, restart `clevis-host` or exit, and repeated launches signal the running tray |
 | Lifecycle interfaces | ✅ | Top-level `initial { ... }` exposes plugin-defined methods at `/common/initial/<plugin_id>`; standard `rpc initial(bytes) -> bytes` runs automatically after load/reload (and on rollback recovery) to restore state persisted by `close { ... }`; `close` receives `/common/close/<plugin_id>` before unload/reload/rollback retirement |
 | Permission storage | ✅ | SQL `grants` explicit grants + `scope_policies` defaults; effective = direct + inherited; Runtime uses `ArcSwap` explicit/inherited stores |
 | Permission boundary | ✅ | Explicit `trust_class`; ordinary plugins can never mount or receive `/system/**`; system admission requires verified signature unless from host-managed `system/**`; runtime guard blocks system calls |
@@ -247,7 +247,7 @@ impl Plugin for PluginA {
 export_plugin!(PluginA, "plugin-a", "0.1.0");
 ~~~
 
-`export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. The kernel keeps one global plugin repository/catalog and one shared `LibraryCache` for all v-kernels; `clevis plugin load <package-dir>` publishes into that repository, `clevis plugin catalog` lists loadable v-kernel plugins, and `clevis vkernel install <id> <plugin_id>` / `uninstall` attach a repository plugin to a specific instance (running instances restart with rollback on failure). See `doc/rpc-v1.md` §9. In the desktop UI, **Settings → Core** shows the currently active instances and lets you switch between them to inspect each instance's mounted plugin tree (`vkernel.plugins`).
+`export_plugin!` emits both `clevis_plugin_entry` and a static `clevis_plugin_descriptor` export. The loader verifies descriptor size, ABI version, API min/max, plugin id/version, interface hash, state schema and artifact digest before creating instances. The kernel keeps one global plugin repository/catalog and one shared `LibraryCache` for all v-kernels; `clevis plugin load <package-dir>` publishes into that repository, `clevis plugin catalog` lists loadable v-kernel plugins, and `clevis vkernel install <id> <plugin_id>` / `uninstall` attach a repository plugin to a specific instance (running instances hot-reconcile add/remove/re-pin, with rebuild fallback and rollback on failure). See `doc/rpc-v1.md` §9. In the desktop UI, **Settings → Core** shows the currently active instances and lets you switch between them to inspect each instance's mounted plugin tree (`vkernel.plugins`).
 
 ### 04.4 ABI v6 HostApi
 
@@ -320,7 +320,7 @@ Hot reload guarantees:
 
 ## 06 // System Storage Plugin: NexusDB
 
-`/system/nexusdb` is mounted by default as a system plugin (crate `clevis-system-nexusdb`, pinned NexusDB rev `2263b60`). The host does not link NexusDB directly; core depends only on the `StateStore` abstraction, and the host `PluginStateStore` adapter forwards `host.state_*` to `/system/nexusdb/host`.
+`/system/nexusdb` is mounted by default as a system plugin (crate `clevis-system-nexusdb`, pinned NexusDB rev `3138e8d`). The host does not link NexusDB directly; core depends only on the `StateStore` abstraction, and the host `PluginStateStore` adapter forwards `host.state_*` to `/system/nexusdb/host`.
 
 ### 06.1 Service Responsibilities
 
@@ -501,7 +501,7 @@ TUI design: Tokyo-night inspired dark layered palette, no tree connector glyphs,
 - Windows (`x86_64-pc-windows-msvc`, Rust 1.100.1 + MSVC Build Tools): single implementation for host/CLI/plugins/plugin-bridge/worker; see [doc/windows-support.md](doc/windows-support.md) for the platform layer, validation status and remaining gaps;
 - Rust toolchain `1.100.1` (workspace edition 2021); GPUI 0.3 needs it;
 - Linux GPUI linking needs `libxkbcommon-x11` development files;
-- NexusDB is built from a pinned Git rev `2263b60`.
+- NexusDB is built from a pinned Git rev `3138e8d`.
 
 ### 09.2 Build & Demo
 

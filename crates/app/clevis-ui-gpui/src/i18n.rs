@@ -112,6 +112,10 @@ fn localize_zh(text: &str) -> String {
         "Current location" => "当前位置".into(),
         "Move data directory" => "迁移数据目录".into(),
         "Current data directory" => "当前数据目录".into(),
+        "Storage location" => "存储位置".into(),
+        "Change location" => "更改位置".into(),
+        "Select new data directory" => "选择新的数据目录".into(),
+        "Confirm the migration to the selected directory" => "请确认迁移到所选目录".into(),
         "New data directory" => "新数据目录".into(),
         "Review migration" => "检查迁移".into(),
         "Confirm migration" => "确认迁移".into(),
@@ -190,6 +194,17 @@ fn localize_zh(text: &str) -> String {
             "来自 /common/registry 的启动入口，可生成安装包并控制宿主自动启动。".into()
         }
         "No launch entries registered." => "尚未注册启动入口。".into(),
+        "Desktop entry" => "桌面入口".into(),
+        "Desktop entry and optional /common/registry startup entries." => {
+            "桌面入口与可选的 /common/registry 启动入口。".into()
+        }
+        "No Kernel-managed launch entries." => "当前 Kernel 模式没有可管理的注册启动入口。".into(),
+        "clevis-desktop launcher not found next to clevis-host" => {
+            "未在 clevis-host 同级找到 clevis-desktop 引导程序".into()
+        }
+        "The Clevis / Clevis Compact shortcuts start the installer-provided clevis-desktop launcher, which spawns clevis-host directly. It is not registered as a /common/registry kind=launch entry, and Kernel mode does not manage legacy launch entries or autostart." => {
+            "Clevis / Clevis Compact 快捷方式启动安装包自带的 clevis-desktop 引导程序，由它直接拉起 clevis-host；它不是 /common/registry 的 kind=launch 入口，当前 Kernel 模式不管理旧版 HostSystem 启动入口或自动启动。".into()
+        }
         "Register a kind=launch entry in /common/registry to manage startup guides and packages." => {
             "请在 /common/registry 注册 kind=launch 入口以管理启动引导与安装包。".into()
         }
@@ -429,15 +444,10 @@ mod tests {
             ),
             "来自 /common/registry 的启动入口，可生成安装包并控制宿主自动启动。"
         );
+        assert_eq!(localize_zh("Desktop entry"), "桌面入口");
         assert_eq!(
-            localize_zh("No launch entries registered."),
-            "尚未注册启动入口。"
-        );
-        assert_eq!(
-            localize_zh(
-                "Register a kind=launch entry in /common/registry to manage startup guides and packages."
-            ),
-            "请在 /common/registry 注册 kind=launch 入口以管理启动引导与安装包。"
+            localize_zh("No Kernel-managed launch entries."),
+            "当前 Kernel 模式没有可管理的注册启动入口。"
         );
         assert_eq!(localize_zh("Last package result"), "最近打包结果");
         assert_eq!(localize_zh("Package portable"), "生成便携包");

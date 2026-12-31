@@ -208,16 +208,6 @@ pub fn instance_selector_surface(view: &AdminView<'_>) -> UiSurface {
                 selected: view.kernel_create_open,
                 disabled: false,
             },
-            button(
-                "clevis.instances.toggle",
-                "Collapse",
-                "kernel.sidebar.toggle",
-                None,
-                UiTone::Neutral,
-                false,
-                false,
-                true,
-            ),
         ],
     ));
 
@@ -554,6 +544,26 @@ fn plugin_detail_card(id: &str, plugins: &[VKernelPluginNode]) -> Option<UiNode>
                 "clevis.instance.tree.detail.pinned",
                 "Pinned",
                 if node.pinned { "yes" } else { "no" }.to_string(),
+                UiTone::Neutral,
+            ),
+            key_value(
+                "clevis.instance.tree.detail.origin",
+                "Origin",
+                if node.origin.trim().is_empty() {
+                    "selected".to_string()
+                } else {
+                    node.origin.trim().to_string()
+                },
+                UiTone::Neutral,
+            ),
+            key_value(
+                "clevis.instance.tree.detail.backing",
+                "Backing",
+                if node.backing.trim().is_empty() {
+                    "artifact".to_string()
+                } else {
+                    node.backing.trim().to_string()
+                },
                 UiTone::Neutral,
             ),
             row(

@@ -319,7 +319,7 @@ impl Entry {
     }
 }
 
-/// Pin written for a v-kernel plugin. Shape matches `vkernel.json` pins in the
+/// Pin written for a v-kernel plugin. Shape matches v-kernel record pins in the
 /// design examples; `version`, `platform` and `requires` are optional for
 /// compatibility with minimal pins.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

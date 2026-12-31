@@ -32,6 +32,8 @@ Verified on a real Windows host (`x86_64-pc-windows-msvc`, Rust `1.100.1`):
 
 - `cargo check --workspace --all-targets --locked` passes.
 - `cargo test --workspace --lib --bins --locked` passes (including the platform lock/pipe/process/library tests, the bridge-protocol client test, and the repo/profile/store/kernel lock tests that were previously `cfg(unix)`-only).
+- `clevis-core --test remote_generation` (Runtime ↔ BridgeClient remote generation: policy routing, `ensure_remote`, remote invoke/async/stream, `POLICY_CONFLICT` fail-closed) runs on Windows too: the mock bridge now uses `clevis_platform::local` instead of a Unix-only listener.
+- `kernel_p6::hot_install_routes_to_worker_group_and_fails_closed_without_worker` covers the v-kernel side end to end: `set_policy` routing through the bootstrapped bridge control service, a hot install whose worker load fails closed, and the guarantees that the running instance, plugin set and record stay untouched without any `vkernel.stop`/`vkernel.start`.
 - `clevis-host demo`, `reload-demo`, `retire-demo` and `clevis rpc check` (after `rpc generate`) pass.
 - `plugin-bridge` e2e on Windows: host `serve` with `plugin-bridge` installed; `set_policy` routes `/demo/probe` to `group:g1`; `plugin reload plugin-bridge-probe` commits; the probe runs inside one plugin-process worker child (host executable in `plugin-process` mode); `ping`, `state_set`, `state_get` (HostApi tunnel) and `host_call` (worker → local `plugin-b` invoke) succeed; `list_groups` reports `g1` `running`; after `shutdown` zero worker child processes remain.
 - `.github/workflows/windows.yml` runs `cargo check --workspace --all-targets --locked` and `cargo test --workspace --lib --bins --locked` on `windows-latest`.

@@ -1,6 +1,7 @@
 //! Clevis desktop entry: opens the Kernel host if needed and activates the
 //! default v-kernel instance that owns the GPUI window. Pass `--compact` to
-//! launch the compact (small-window) layout.
+//! launch the compact (small-window) layout. On Windows the launcher remains
+//! resident in the notification area so the host and window can be reopened.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::fs::OpenOptions;
@@ -10,11 +11,24 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use clevis_platform::ipc::{token_path, ControlStream};
+use clevis_repo::profile::Profile;
 use clevis_rpc::{
     encode_control_v2, ControlEnvelopeV2, RpcRequest, CONTROL_PROTOCOL_VERSION_V2, RPC_VERSION,
 };
 
+#[cfg(windows)]
+mod tray;
+
 const DEFAULT_PLUGINS: &str = "ui-bridge,ui-renderer";
+
+#[cfg(windows)]
+pub(crate) struct DesktopContext {
+    pub(crate) install_root: PathBuf,
+    pub(crate) host: PathBuf,
+    pub(crate) plugin_dir: PathBuf,
+    pub(crate) profile: Profile,
+    pub(crate) last_compact: std::sync::atomic::AtomicBool,
+}
 
 fn main() {
     if let Err(error) = run() {
@@ -62,45 +76,145 @@ fn run() -> Result<(), String> {
         ));
     }
     let profile = ensure_profile()?;
-    let socket = profile.control_socket.clone();
-    if control_connect(&socket).is_ok() {
-        // The Kernel is already running (possibly from CLI): restart only the
-        // default v-kernel so its GPUI renderer plugin reopens the window.
-        let token = read_token(&socket)?;
-        let exists = send_control(
-            &socket,
-            &token,
-            None,
-            "vkernel.status",
-            "{\"id\":\"default\"}",
-        )
-        .is_ok();
-        if exists {
-            send_control(&socket, &token, Some("default"), "vkernel.stop", "{}")
-                .map_err(|error| format!("stop default v-kernel: {error}"))?;
-            std::thread::sleep(Duration::from_millis(120));
-            update_ui_window_mode(&socket, &token, args.compact)?;
-        } else {
+    #[cfg(windows)]
+    {
+        let ctx = std::sync::Arc::new(DesktopContext {
+            install_root,
+            host,
+            plugin_dir,
+            profile,
+            last_compact: std::sync::atomic::AtomicBool::new(args.compact),
+        });
+        tray::run(ctx, args.compact)
+    }
+    #[cfg(not(windows))]
+    {
+        open_window_action(&host, &plugin_dir, &profile, args.compact)
+    }
+}
+
+/// Open (or reopen) the default v-kernel window. If the Kernel host is not
+/// running it is spawned first; otherwise the default instance is restarted
+/// with the requested window mode.
+fn open_window_action(
+    host: &Path,
+    plugin_dir: &Path,
+    profile: &Profile,
+    compact: bool,
+) -> Result<(), String> {
+    let socket = &profile.control_socket;
+    if control_connect(socket).is_err() {
+        spawn_host(host, plugin_dir, profile, compact)?;
+        let token = read_token(socket)?;
+        let desired = window_mode_name(compact);
+        let effective = read_ui_window_mode(socket, &token)?.unwrap_or_else(|| desired.to_string());
+        if effective == desired {
+            return Ok(());
+        }
+    }
+    reopen_window_on_running_host(socket, compact)
+}
+
+/// Waits until the embedded GPUI renderer has actually created its window.
+/// Stopping a v-kernel immediately after plugin startup can unload the renderer
+/// DLL while GPUI is still initializing its Windows graphics state.
+fn wait_for_ui_settled(socket: &Path, token: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match send_service_payload(
+            socket,
+            token,
+            Some("default"),
+            "/ui/render/r-gpui",
+            "info",
+            "{}",
+        ) {
+            Ok(raw) => {
+                let ready = serde_json::from_slice::<serde_json::Value>(&raw)
+                    .ok()
+                    .map(|value| {
+                        let running = value
+                            .get("ui_running")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let windows = value
+                            .get("window_count")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        running && windows > 0
+                    })
+                    .unwrap_or(false);
+                if ready {
+                    std::thread::sleep(Duration::from_millis(500));
+                    return;
+                }
+            }
+            Err(error) => {
+                if error.contains("NOT_FOUND") || error.contains("SERVICE_NOT_FOUND") {
+                    return;
+                }
+                if error.contains("PERMISSION_DENIED") {
+                    std::thread::sleep(Duration::from_millis(1000));
+                    return;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn reopen_window_on_running_host(socket: &Path, compact: bool) -> Result<(), String> {
+    let token = read_token(socket)?;
+    match send_control_payload(
+        socket,
+        &token,
+        None,
+        "vkernel.status",
+        "{\"id\":\"default\"}",
+    ) {
+        Ok(raw) => {
+            let running = serde_json::from_slice::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|value| value.get("running").and_then(serde_json::Value::as_bool))
+                .unwrap_or(true);
+            if running {
+                wait_for_ui_settled(socket, &token);
+                send_control(socket, &token, Some("default"), "vkernel.stop", "{}")
+                    .map_err(|error| format!("stop default v-kernel: {error}"))?;
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            update_ui_window_mode(socket, &token, compact)?;
+        }
+        Err(_) => {
             let create_payload = serde_json::json!({
                 "id": "default",
                 "display_name": "Default",
                 "plugins": ["ui-bridge", "ui-renderer"],
             });
             send_control(
-                &socket,
+                socket,
                 &token,
                 None,
                 "vkernel.create",
                 &create_payload.to_string(),
             )
             .map_err(|error| format!("create missing default v-kernel: {error}"))?;
-            update_ui_window_mode(&socket, &token, args.compact)?;
+            update_ui_window_mode(socket, &token, compact)?;
         }
-        send_control(&socket, &token, Some("default"), "vkernel.start", "{}")
-            .map_err(|error| format!("start default v-kernel: {error}"))?;
-        return Ok(());
     }
-    spawn_host(&host, &plugin_dir, &profile, args.compact)
+    send_control(socket, &token, Some("default"), "vkernel.start", "{}")
+        .map_err(|error| format!("start default v-kernel: {error}"))
+}
+
+fn window_mode_name(compact: bool) -> &'static str {
+    if compact {
+        "compact"
+    } else {
+        "standard"
+    }
 }
 
 fn resolve_install_root(override_root: Option<&Path>) -> Result<PathBuf, String> {
@@ -160,7 +274,7 @@ fn host_binary(root: &Path) -> Result<PathBuf, String> {
         })
 }
 
-fn ensure_profile() -> Result<clevis_repo::profile::Profile, String> {
+fn ensure_profile() -> Result<Profile, String> {
     match clevis_repo::profile::open_profile(None, None) {
         Ok(profile) => Ok(profile),
         Err(open_error) => {
@@ -193,7 +307,7 @@ fn default_data_dir() -> PathBuf {
 fn spawn_host(
     host: &Path,
     plugin_dir: &Path,
-    profile: &clevis_repo::profile::Profile,
+    profile: &Profile,
     compact: bool,
 ) -> Result<(), String> {
     let log_dir = profile.data_dir.join("log");
@@ -211,10 +325,7 @@ fn spawn_host(
         .arg(plugin_dir)
         .arg("--default-plugins")
         .arg(DEFAULT_PLUGINS);
-    command.env(
-        "CLEVIS_UI_WINDOW_MODE",
-        if compact { "compact" } else { "standard" },
-    );
+    command.env("CLEVIS_UI_WINDOW_MODE", window_mode_name(compact));
     if let Some(file) = log.as_ref() {
         if let Ok(stderr) = file.try_clone() {
             command.stdout(Stdio::from(
@@ -282,13 +393,13 @@ fn read_token(socket: &Path) -> Result<String, String> {
         .map_err(|error| format!("read control token {}: {error}", path.display()))
 }
 
-fn update_ui_window_mode(socket: &Path, token: &str, compact: bool) -> Result<(), String> {
+fn read_ui_renderer_config(socket: &Path, token: &str) -> Result<serde_json::Value, String> {
     let raw = send_control_payload(
         socket,
         token,
         Some("default"),
         "vkernel.config_get",
-        &serde_json::json!({"plugin_id": "ui-renderer"}).to_string(),
+        &serde_json::json!({ "plugin_id": "ui-renderer" }).to_string(),
     )?;
     let current: serde_json::Value = if raw.is_empty() {
         serde_json::json!({})
@@ -296,7 +407,7 @@ fn update_ui_window_mode(socket: &Path, token: &str, compact: bool) -> Result<()
         serde_json::from_slice(&raw)
             .map_err(|error| format!("decode ui-renderer config: {error}"))?
     };
-    let mut config = if current.get("found").and_then(serde_json::Value::as_bool) == Some(true) {
+    let config = if current.get("found").and_then(serde_json::Value::as_bool) == Some(true) {
         let text = current
             .get("value")
             .and_then(serde_json::Value::as_str)
@@ -313,7 +424,21 @@ fn update_ui_window_mode(socket: &Path, token: &str, compact: bool) -> Result<()
     } else {
         serde_json::json!({})
     };
-    config["window_mode"] = serde_json::json!(if compact { "compact" } else { "standard" });
+    Ok(config)
+}
+
+fn read_ui_window_mode(socket: &Path, token: &str) -> Result<Option<String>, String> {
+    let config = read_ui_renderer_config(socket, token)?;
+    Ok(config
+        .get("window_mode")
+        .and_then(serde_json::Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty()))
+}
+
+fn update_ui_window_mode(socket: &Path, token: &str, compact: bool) -> Result<(), String> {
+    let mut config = read_ui_renderer_config(socket, token)?;
+    config["window_mode"] = serde_json::json!(window_mode_name(compact));
     let text = serde_json::to_string(&config).map_err(|error| error.to_string())?;
     let payload = serde_json::json!({
         "plugin_id": "ui-renderer",
@@ -345,6 +470,24 @@ fn send_control_payload(
     method: &str,
     payload: &str,
 ) -> Result<Vec<u8>, String> {
+    send_service_payload(
+        socket,
+        token,
+        vkernel,
+        "/system/host/control",
+        method,
+        payload,
+    )
+}
+
+fn send_service_payload(
+    socket: &Path,
+    token: &str,
+    vkernel: Option<&str>,
+    service: &str,
+    method: &str,
+    payload: &str,
+) -> Result<Vec<u8>, String> {
     let mut stream = ControlStream::connect(socket)
         .map_err(|error| format!("connect {}: {error}", socket.display()))?;
     stream
@@ -360,7 +503,7 @@ fn send_control_payload(
         request: RpcRequest {
             version: RPC_VERSION,
             id: 1,
-            service: "/system/host/control".into(),
+            service: service.into(),
             method: method.into(),
             payload: payload.as_bytes().to_vec(),
         },
@@ -392,6 +535,65 @@ fn send_control_payload(
         return Err(format!("{method} failed: {detail}"));
     }
     Ok(response.payload)
+}
+
+#[cfg(windows)]
+pub(crate) fn host_running(profile: &Profile) -> bool {
+    control_connect(&profile.control_socket).is_ok()
+}
+
+#[cfg(windows)]
+fn shutdown_host(socket: &Path) -> Result<(), String> {
+    let token = read_token(socket)?;
+    send_control(socket, &token, None, "host.shutdown", "{}")
+}
+
+#[cfg(windows)]
+fn wait_host_stopped(socket: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if control_connect(socket).is_err() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn restart_host_action(ctx: &DesktopContext) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let socket = &ctx.profile.control_socket;
+    if control_connect(socket).is_ok() {
+        let _ = shutdown_host(socket);
+        if !wait_host_stopped(socket, Duration::from_secs(10)) {
+            return Err("clevis-host did not stop within 10 seconds".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let compact = ctx.last_compact.load(Ordering::SeqCst);
+    open_window_action(&ctx.host, &ctx.plugin_dir, &ctx.profile, compact)
+}
+
+#[cfg(windows)]
+pub(crate) fn shutdown_host_action(ctx: &DesktopContext) {
+    let socket = &ctx.profile.control_socket;
+    if control_connect(socket).is_ok() {
+        if let Err(error) = shutdown_host(socket) {
+            write_log_line(&format!("clevis-desktop: shutdown host failed: {error}"));
+            return;
+        }
+        let _ = wait_host_stopped(socket, Duration::from_secs(5));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn report_action_error(context: &str, error: &str) {
+    let message = format!("{context}: {error}");
+    write_log_line(&format!("clevis-desktop action failed: {message}"));
+    show_windows_error(&message);
 }
 
 fn write_log_line(line: &str) {

@@ -1,18 +1,19 @@
 use clevis_ui::{UiGraphEdge, UiGraphNode, UiTone};
 use std::collections::{HashMap, VecDeque};
 
-pub(crate) const NODE_WIDTH: f32 = 176.0;
-pub(crate) const NODE_HEIGHT: f32 = 64.0;
-const COLUMN_GAP: f32 = 70.0;
-const LAYER_GAP: f32 = 76.0;
-const PAD: f32 = 10.0;
-const LABEL_WIDTH: f32 = 68.0;
-pub(crate) const VIEWPORT_WIDTH: f32 = 688.0;
-pub(crate) const VIEWPORT_HEIGHT: f32 = 400.0;
+pub(crate) const NODE_WIDTH: f32 = 170.0;
+pub(crate) const NODE_HEIGHT: f32 = 56.0;
+const COLUMN_GAP: f32 = 30.0;
+const LAYER_GAP: f32 = 38.0;
+const PAD: f32 = 8.0;
+const LABEL_WIDTH: f32 = 54.0;
+const MAX_ROW_COLUMNS: usize = 3;
+pub(crate) const VIEWPORT_WIDTH: f32 = 560.0;
+pub(crate) const VIEWPORT_HEIGHT: f32 = 390.0;
 pub(crate) const DEFAULT_PAN_X: f32 = 0.0;
-pub(crate) const DEFAULT_PAN_Y: f32 = 18.0;
+pub(crate) const DEFAULT_PAN_Y: f32 = 8.0;
 pub(crate) const FOCUS_ZOOM: f32 = 1.25;
-pub(crate) const MIN_ZOOM: f32 = 0.75;
+pub(crate) const MIN_ZOOM: f32 = 0.4;
 pub(crate) const MAX_ZOOM: f32 = 2.0;
 
 #[derive(Clone, Debug)]
@@ -218,13 +219,28 @@ pub(crate) fn layout_graph(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Grap
             }
         }
     }
-    let node_layers: Vec<usize> = (0..node_count)
+    let component_layers: Vec<usize> = (0..node_count)
         .map(|node| component_layer[components[node]])
         .collect();
-    let layer_count = node_layers.iter().copied().max().unwrap_or(0) + 1;
-    let mut layer_nodes: Vec<Vec<usize>> = vec![Vec::new(); layer_count];
-    for (node, &layer) in node_layers.iter().enumerate() {
-        layer_nodes[layer].push(node);
+    let component_layer_count = component_layers.iter().copied().max().unwrap_or(0) + 1;
+    let mut component_nodes: Vec<Vec<usize>> = vec![Vec::new(); component_layer_count];
+    for (node, &layer) in component_layers.iter().enumerate() {
+        component_nodes[layer].push(node);
+    }
+    // Long layers wrap into sub-rows so wide graph data (for example a
+    // v-kernel with virtual plugins) stays inside the fixed viewport.
+    let mut layer_nodes: Vec<Vec<usize>> = Vec::new();
+    for members in &component_nodes {
+        for chunk in members.chunks(MAX_ROW_COLUMNS) {
+            layer_nodes.push(chunk.to_vec());
+        }
+    }
+    let layer_count = layer_nodes.len().max(1);
+    let mut node_layers = vec![0usize; node_count];
+    for (row, members) in layer_nodes.iter().enumerate() {
+        for &node in members {
+            node_layers[node] = row;
+        }
     }
     let max_row_len = layer_nodes.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let max_row_width =

@@ -7,7 +7,9 @@
 //!   audit logs and plugin state/config never live here.
 //! * `data_dir` is explicitly chosen by the user (never defaulted). All
 //!   kernel/persistent data lives under it:
-//!   `kernel/{format.json,kernel.json,meta/,repo/}`, `stores/<store_uid>/db`,
+//!   `kernel/{format.json,meta/,repo/}`, `stores/<store_uid>/db` (kernel control
+//!   metadata lives in the `stores/kernel-control` embedded store; legacy
+//!   `kernel.json` / `meta/*.json` files are imported once on first open),
 //!   `blobs/`, `snapshots/`, `tmp/`, `run/`.
 //!
 //! This module implements profile initialization, fail-closed validation and

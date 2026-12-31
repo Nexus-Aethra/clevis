@@ -223,6 +223,11 @@ mod imp {
             self.stream.try_clone().map(|stream| Self { stream })
         }
 
+        /// Wake any blocked read/write on this stream from another thread.
+        pub fn shutdown(&self) -> io::Result<()> {
+            self.stream.shutdown(std::net::Shutdown::Both)
+        }
+
         #[cfg(any(target_os = "linux", target_os = "android"))]
         pub fn peer_credentials(&self) -> io::Result<PeerCredentials> {
             let fd = self.stream.as_raw_fd();
@@ -282,8 +287,8 @@ mod imp {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         CloseHandle, DuplicateHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
-        ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE,
-        INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
+        ERROR_IO_PENDING, ERROR_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+        ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -489,6 +494,19 @@ mod imp {
             Ok(Self {
                 handle: RawHandle(duplicate),
             })
+        }
+
+        /// Cancel pending overlapped I/O on this stream from another thread.
+        pub fn shutdown(&self) -> io::Result<()> {
+            let ok = unsafe { CancelIoEx(self.handle.0, ptr::null()) };
+            if ok != 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                return Ok(());
+            }
+            Err(error)
         }
 
         pub fn peer_credentials(&self) -> io::Result<PeerCredentials> {
@@ -888,6 +906,34 @@ mod tests {
         writer.write_all(b"pong").unwrap();
         reader_thread.join().unwrap();
         client.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_unblocks_pending_read() {
+        let path = unique_endpoint("shutdown-read");
+        let listener = LocalListener::bind(&path).unwrap();
+        let client_path = path.clone();
+        let client = std::thread::spawn(move || {
+            let _stream = LocalStream::connect(&client_path).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+        });
+        let mut server = listener.accept().unwrap();
+        let control = server.try_clone().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0u8; 1];
+            let result = server.read(&mut buf);
+            let _ = tx.send(result);
+        });
+        // Let the reader enter its blocking ReadFile/read first.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        control.shutdown().unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("shutdown must wake a blocked read")
+            .unwrap_or(0);
+        reader.join().unwrap();
+        client.join().unwrap();
+        listener.close();
     }
 
     #[test]

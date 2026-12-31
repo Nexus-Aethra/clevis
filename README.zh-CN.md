@@ -47,14 +47,14 @@ Clevis 不是业务插件集合，也不是脚本运行时，而是一套**可�
 | 热重载 | ✅ | 支持 services 集合变化、挂载 remount、配置热更新；重载阻断新租约、排空、执行旧代 `close`、候选自动 `initial` 后再切换路由；失败候选恢复旧代状态（恢复失败 fail-closed 为 `resident_retired`） |
 | 回滚 | ✅ | 同步 rollback：阻断新租约、排空并 `close` 当前 generation，恢复旧 generation（含远端 worker 槽与其 `initial` 状态恢复），再退役旧当前代；快照恢复同样可切回路由 |
 | 安全退役 | ✅ | 活跃调用归零前不卸载；排空/dlclose 未完成显式 `resident_retired` |
-| v-kernel 生命周期 | ✅ | Kernel 全局插件目录 + 每实例 pin 安装；`vkernel install/uninstall/config get\|set/start/stop` 与 grant/revoke；实例重启加载更新后的 pin |
-| 内核级全局插件仓库 | ✅ | 所有 v-kernel 共享一个内核级插件目录与 `LibraryCache`；`clevis plugin load <package-dir>` 发布包，`clevis plugin catalog` 列出可选插件，`clevis vkernel install/uninstall` 将插件 pin 到实例（运行中实例失败重启回滚） |
+| v-kernel 生命周期 | ✅ | Kernel 全局插件目录 + 每实例 pin 安装；`vkernel install/uninstall/config get\|set/start/stop` 与 grant/revoke；运行中实例热协调安装/卸载/换 pin（必要时回退重建） |
+| 内核级全局插件仓库 | ✅ | 所有 v-kernel 共享一个内核级插件目录与 `LibraryCache`；`clevis plugin load <package-dir>` 发布包，`clevis plugin catalog` 列出可选插件，`clevis vkernel install/uninstall` 将插件 pin 到实例（运行中实例热协调增量变更，失败回滚） |
 | 插件仓库管理器 | ✅ | `/common/plugins-repo` 维护库存与启用意图、file 远程源，以及可移植单体/批量 ZIP 导出与导入；校验 SHA-256/interface、归档白名单、事务式替换/回滚与字节一致包的幂等静默导入 |
 | CI/CD 制品构筑 | ✅ | `/common/cicd` 解析 profile/plan，按 `kinds`（`plugin_bundle`/`installer`）与批量 `artifacts` 构筑；支持插件 bundle ZIP、portable 安装包、Linux DEB/RPM 与 Windows NSIS EXE，并记录版本与各制品插件集合 |
 | 插件进程隔离 | ✅ | `/system/plugin-bridge` 按路径策略把插件 generation 路由到 worker 组；插件内嵌 worker 运行时并以通用 `plugin-process` 模式重启宿主可执行文件（无独立 `clevis-worker` 二进制）；远端 generation 调用经 bridge 转发并走宿主路由与授权 |
 | 共享服务与存储抽象 | ✅ | 受保护 `/common/**` 共享命名空间与宿主受管 `plugins/common`；`/common/storage` 以请求 path 无碰撞映射 DB namespace，调用方无感 DB/table，storage 凭 bootstrap 调用 `/system/nexusdb/record` |
 | 共享注册表 | ✅ | `/common/registry` 按 owner 命名空间隔离写入，普通插件只能改自己条目，`host/cli/cli-control` 可代管；支持 launch intent 稳定 id resolve、冲突检测与 `/common/storage` 持久化；registry v2 schema 保持不变，自动启动登记使用独立版本化存储 |
-| Kernel 桌面入口 | ✅ | 安装包包含 `clevis-host`（Kernel 宿主）、`clevis-desktop`（GPUI 入口）、CLI 与插件；不再有 headless/旧 HostSystem 模式或宿主启动自动拉起；`clevis-desktop --compact` 通过向已运行 Kernel 的默认 v-kernel 写入 `ui-renderer.window_mode=compact` 切换 900×640 小窗 |
+| Kernel 桌面入口 | ✅ | 安装包包含 `clevis-host`（Kernel 宿主）、`clevis-desktop`（GPUI 入口）、CLI 与插件；不再有 headless/旧 HostSystem 模式或宿主启动自动拉起；`clevis-desktop --compact` 通过向已运行 Kernel 的默认 v-kernel 写入 `ui-renderer.window_mode=compact` 切换 900×640 小窗；Windows 下 `clevis-desktop` 常驻通知区域托盘图标，右键菜单可打开主窗口/小窗、重启 `clevis-host` 或退出，再次启动快捷方式会通知已有托盘重开窗口 |
 | 受控网关 | ✅ | `/common/clevis-gateway` v1 受信任 provider 提供 `discover/describe/invoke`（JSON↔bincode/schema）；真实调用方 grant + manifest import + `/system/**` 系统边界校验，目标以真实调用方身份执行；`gateway.*` 审计、HostApi v11 |
 | 生命周期接口 | ✅ | 顶层 `initial { ... }` 生成 `/common/initial/<plugin_id>`；标准 `rpc initial(bytes) -> bytes` 在加载/重载（及失败回滚恢复）后自动调用，用于恢复 `close` 持久化的内存状态；`close { ... }` 生成 `/common/close/<plugin_id>`（卸载/重载/回滚前优雅关闭） |
 | 权限存储 | ✅ | SQL `grants` 显式授权 + `scope_policies` 默认继承；有效权限 = 直接 + 继承；Runtime 使用 `ArcSwap` 显式/继承存储 |
@@ -316,7 +316,7 @@ candidate →│ Preparing │ ────────────────�
 
 ## 06 // 系统存储插件：NexusDB
 
-`/system/nexusdb` 是默认挂载的系统插件（crate `clevis-system-nexusdb`，依赖 NexusDB 固定 rev `2263b60`）。宿主不直接链接 NexusDB，核心只依赖 `StateStore` 抽象，由宿主 `PluginStateStore` 适配器把 `host.state_*` 转发到 `/system/nexusdb/host`。
+`/system/nexusdb` 是默认挂载的系统插件（crate `clevis-system-nexusdb`，依赖 NexusDB 固定 rev `3138e8d`）。宿主不直接链接 NexusDB，核心只依赖 `StateStore` 抽象，由宿主 `PluginStateStore` 适配器把 `host.state_*` 转发到 `/system/nexusdb/host`。
 
 ### 06.1 服务职责
 
@@ -487,7 +487,7 @@ TUI 设计要点：Tokyo-night 风格深色分层配色、无树形连接符、�
 - Linux（NativeBackend 使用 Unix `dlopen` / Unix control socket）；
 - Rust toolchain `1.100.1`（workspace edition 2021）；GPUI 0.3 需要该版本；
 - Linux 链接 GPUI 需要 `libxkbcommon-x11` 开发库；
-- NexusDB 通过 Git 固定 rev `2263b60` 构建。
+- NexusDB 通过 Git 固定 rev `3138e8d` 构建。
 
 ### 09.2 构建与演示
 

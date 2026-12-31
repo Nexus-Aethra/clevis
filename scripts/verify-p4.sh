@@ -216,9 +216,10 @@ SERVICES="$(vk services)"
 assert_json "$SERVICES" 'all(any(s["id"]==i and s["available"] is True for s in d["services"]) for i in ["nexusdb","storage-data"])' "kernel services available"
 assert_not_contains "$SERVICES" "store_uid" "service status hides store_uid"
 assert_not_contains "$SERVICES" "data_dir" "service status hides data_dir"
-KERNEL_JSON="$(cat "$DATA_DIR/kernel/kernel.json")"
-assert_contains "$KERNEL_JSON" '"service_pins"' "kernel.json pins services"
-assert_json "$KERNEL_JSON" 'd["base_revision"] == 1 and "service_pins" in d' "kernel base revision pinned"
+DEFAULT_STATUS="$(vk status default)"
+assert_json "$DEFAULT_STATUS" 'd["kernel_base_revision"] == 1' "kernel base revision pinned"
+[ -f "$DATA_DIR/stores/kernel-control/db/store.db" ] || { echo "kernel control store missing" >&2; exit 1; }
+[ ! -e "$DATA_DIR/kernel/kernel.json" ] || { echo "legacy kernel.json must not be created" >&2; exit 1; }
 
 CREATE_ALPHA="$(vk create alpha --kernel-services nexusdb,storage-data --plugins storage,storage-demo,plugin-a,plugin-b,vkernel-fixture)"
 assert_json "$CREATE_ALPHA" 'd["ok"] is True and d["vkernel"] == "alpha"' "create alpha"
@@ -231,9 +232,14 @@ assert_contains "$OUT" "LAYER_MISMATCH" "kernel-public layer rejected for vkerne
 expect_fail "kernel-internal not selectable as vkernel plugin" vk create bad2 --plugins cli-control
 assert_contains "$OUT" "LAYER_MISMATCH" "kernel-internal layer rejected for vkernel"
 
-echo "== p4 2: config/state physical persistence + control JSON hash invariant =="
-META_FILES=("$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/vkernels/alpha.json" "$DATA_DIR/kernel/meta/vkernels/beta.json" "$DATA_DIR/kernel/meta/mapping.json" "$CONFIG_ROOT/clevis.conf")
-hash_meta() { sha256sum "${META_FILES[@]}" | sha256sum | cut -d' ' -f1; }
+echo "== p4 2: config/state physical persistence + control metadata invariant =="
+hash_meta() {
+  local path
+  for path in "$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/mapping.json" "$DATA_DIR"/kernel/meta/vkernels/*.json; do
+    [ ! -e "$path" ] || { echo "legacy control JSON created: $path" >&2; exit 1; }
+  done
+  sha256sum "$CONFIG_ROOT/clevis.conf" | sha256sum | cut -d' ' -f1
+}
 CONFIG_SET_A="$(vk config set alpha vkernel-fixture --value '{"fixture":true}')"
 assert_json "$CONFIG_SET_A" 'd["ok"] is True' "config set alpha"
 META_BEFORE="$(hash_meta)"
@@ -251,7 +257,7 @@ vk call alpha /demo/vkernel remember --payload alpha-state-secret >/dev/null
 vk call beta /demo/vkernel remember --payload beta-state-secret >/dev/null
 assert_json "$(vk call alpha /demo/vkernel recall)" 'd["payload"] == "alpha-state-secret"' "alpha state physical"
 assert_json "$(vk call beta /demo/vkernel recall)" 'd["payload"] == "beta-state-secret"' "beta state physical"
-assert_eq "$META_BEFORE" "$(hash_meta)" "config/state operations leave control JSON unchanged"
+assert_eq "$META_BEFORE" "$(hash_meta)" "config/state operations leave control metadata unchanged"
 
 echo "== p4 3: logical table CRUD/schema/forged identity/tx/restart isolation =="
 declare_table() {
@@ -320,14 +326,14 @@ FORGED="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["vkernel_id"
 FORGED_RES="$(data_req alpha "$FORGED")"
 assert_json "$FORGED_RES" 'd["ok"] is False and d["error"]["code"] == "DATA_VALIDATION"' "forged fields rejected"
 assert_eq "$(table_get alpha items same-key)" "alpha-row-secret" "alpha row intact after forged"
-AUDIT_FILE="$DATA_DIR/kernel/meta/audit/kernel.jsonl"
-python3 - "$AUDIT_FILE" <<'PY'
+AUDIT_OUT="$("$CLEVIS" audit --socket "$SOCK" --limit 500)"
+python3 - "$AUDIT_OUT" <<'PY'
 import json,sys
-entries=[json.loads(line) for line in open(sys.argv[1]) if line.strip()]
-assert any(e["vkernel"]=="alpha" and e["op"]=="table.put" and e["outcome"]=="ok" for e in entries)
-assert any(e["vkernel"]=="alpha" and e["op"]=="tx.abort" and e["outcome"]=="ok" for e in entries)
-assert any(e["vkernel"]=="alpha" and e["op"]=="schema.migrate" and e["outcome"]=="ok" for e in entries)
-assert any(e["outcome"]=="DATA_VALIDATION" for e in entries)
+events=json.loads(sys.argv[1]).get("events", [])
+assert any(e["target"].startswith("alpha/") and e["action"]=="table.put" and e["outcome"]=="ok" for e in events)
+assert any(e["target"].startswith("alpha/") and e["action"]=="tx.abort" and e["outcome"]=="ok" for e in events)
+assert any(e["target"].startswith("alpha/") and e["action"]=="schema.migrate" and e["outcome"]=="ok" for e in events)
+assert any(e["outcome"]=="DATA_VALIDATION" for e in events)
 PY
 
 echo "== p4 4: kernel-public service call + storage-data facade + path isolation =="
@@ -360,14 +366,19 @@ BAD_GET_HEX="$(python3 "$EXT/codec.py" storage-get-req /demo/other greeting)"
 expect_fail "storage path outside caller mount" vk call alpha /common/storage get --hex "$BAD_GET_HEX" --as storage-demo
 assert_contains "$OUT" "PERMISSION_DENIED" "storage path isolation permission error"
 
-echo "== p4 5: control JSON invariant + backup/restore + host restart =="
+echo "== p4 5: control metadata invariant + backup/restore + host restart =="
 BLOB_PUT='{"version":1,"request_id":40,"op":{"BlobPut":{"key":"logo","bytes":[97,108,112,104,97,45,98,108,111,98]}}}'
 assert_json "$(data_req alpha "$BLOB_PUT")" 'd["ok"] is True' "blob put alpha"
 BLOB_PUT_B='{"version":1,"request_id":41,"op":{"BlobPut":{"key":"logo","bytes":[98,101,116,97,45,98,108,111,98]}}}'
 assert_json "$(data_req beta "$BLOB_PUT_B")" 'd["ok"] is True' "blob put beta"
-CONTROL_TEXT="$(cat "$CONFIG_ROOT/clevis.conf" "$DATA_DIR/kernel/kernel.json" "$DATA_DIR/kernel/meta/mapping.json" "$DATA_DIR"/kernel/meta/vkernels/*.json)"
+CONTROL_FILES=("$CONFIG_ROOT/clevis.conf" "$DATA_DIR/kernel/format.json" "$DATA_DIR/stores/kernel-control/db/store.db" "$DATA_DIR/stores/kernel-control/db/store.wal" "$DATA_DIR/stores/kernel-control/db/store.meta")
 for marker in alpha-row-secret beta-row-secret alpha-state-secret beta-state-secret alpha-audit tx-committed hello-p4 hello-beta alpha-blob beta-blob; do
-  assert_not_contains "$CONTROL_TEXT" "$marker" "control JSON leaked $marker"
+  for file in "${CONTROL_FILES[@]}"; do
+    if grep -aqF "$marker" "$file"; then
+      echo "ASSERT FAILED (control metadata leaked $marker in $file)" >&2
+      exit 1
+    fi
+  done
 done
 SERVICES2="$(vk services)"
 assert_not_contains "$SERVICES2" "alpha-row-secret" "service status no plugin data"
@@ -410,11 +421,11 @@ assert_eq "$(table_get beta items same-key)" "beta-row-secret" "beta persists ac
 assert_eq "$(table_get alpha items tx-key)" "tx-committed" "committed tx persists across host restart"
 assert_json "$(vk call alpha /demo/vkernel recall)" 'd["payload"] == "alpha-state-secret"' "alpha state persists across restart"
 assert_json "$(vk config get alpha vkernel-fixture)" 'd["found"] is True and d["value"] == "{\"fixture\":true}"' "alpha config persists across restart"
-# config delete removes physical row and does not modify control JSON
+# config delete removes physical row and does not modify control metadata
 BEFORE_DELETE="$(hash_meta)"
 vk config delete alpha vkernel-fixture >/dev/null
 assert_json "$(vk config get alpha vkernel-fixture)" 'd["found"] is False' "config delete persisted"
-assert_eq "$BEFORE_DELETE" "$(hash_meta)" "config delete leaves control JSON"
+assert_eq "$BEFORE_DELETE" "$(hash_meta)" "config delete leaves control metadata unchanged"
 
 echo "== p4 6: delete/tombstone/data GC + data_dir migrate with physical stores =="
 vk stop alpha >/dev/null

@@ -2,6 +2,15 @@
 
 `plugins/common/plugins-repo`（挂载 `/common/plugins-repo`，layer `kernel-internal`）除了 inventory、enable intent、目录导入和 file remote source 之外，还负责可移植插件包的单体/批量导出与导入。
 
+## v-kernel 实例内的虚拟只读视图
+
+当 kernel catalog 中存在 layer `kernel-internal` 的 `plugins-repo` 时，每个 v-kernel runtime 自动装配一个进程内虚拟 `plugins-repo`（不写入实例记录的 `plugins`/`pins`），通过正常路由与权限层提供：
+
+- `/common/plugins-repo`：只读方法 `status`、`list`、`inspect`、`sources_list`、`remote_list`，数据来自 kernel catalog 与本实例记录的 `installed` 标记。
+- `/common/plugins-repo-admin`：宿主专用的兄弟接口路径；`set_enabled`、`import_path`、`import_archive`、`export_plugin`、`export_bundle`、`source_add`、`source_remove`、`remote_install` 等写方法在 v-kernel 内一律返回 `NOT_SUPPORTED`，不会修改全局仓库。
+
+普通 `clevis vkernel install/uninstall` 不可手工操作该虚拟插件（以及 `storage`/`registry`/`clevis-gateway`/`nexusdb` 等其它虚拟插件），返回 `PLUGIN_VIRTUAL_PROTECTED`；`plugin-bridge` 仍返回 `PLUGIN_BOOTSTRAPPED`。
+
 ## 便携包格式
 
 导出产物是 ZIP 文件，根目录包含 `clevis-package.json`：
