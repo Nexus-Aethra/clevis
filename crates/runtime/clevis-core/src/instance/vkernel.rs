@@ -242,6 +242,7 @@ impl<'a> InstanceController<'a> {
             if !checked.insert(artifact.plugin_id.clone()) {
                 continue;
             }
+            self.enforce_scope_trust(&vk_id, &artifact.entry)?;
             let library = self.verify_entry_library(&artifact.entry, &artifact.plugin_id)?;
             let spec = build_virtual_artifact_spec(&artifact.entry);
             crate::inspect_library(&library, Some(&spec))?;
@@ -628,6 +629,27 @@ impl<'a> InstanceController<'a> {
         Ok(reload)
     }
 
+    /// Recomputes and installs the runtime permission store for a running
+    /// instance from the persisted record (persistent grants, cli/host
+    /// grants and scope default_grants). The scope-attribute trigger calls
+    /// this so default_grants changes and revocations on a running instance
+    /// take effect without a restart.
+    pub(crate) fn reconcile_runtime_permissions(
+        &self,
+        vk_id: &VKernelId,
+        runtime_view: &Arc<VKernelRuntime>,
+    ) -> Result<(), CoreError> {
+        let record = self.core().vk_record(vk_id).ok_or_else(|| {
+            CoreError::kernel(
+                "VKERNEL_NOT_FOUND",
+                format!("v-kernel {vk_id} does not exist"),
+            )
+        })?;
+        let plan = self.prepare_vkernel_plan(&record)?;
+        let permissions = self.compute_permissions(vk_id, &plan, &runtime_view.plugins)?;
+        runtime_view.runtime.replace_permissions(permissions);
+        Ok(())
+    }
     /// Scope policies whose path prefix covers one of the entry's effective
     /// services (matching the same prefix rule the bridge uses for execution
     /// targets).

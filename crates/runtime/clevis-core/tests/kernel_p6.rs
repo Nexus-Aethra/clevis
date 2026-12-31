@@ -1536,18 +1536,9 @@ fn scope_required_trust_rejects_ordinary_entries_and_default_grants_authorize_pl
         &json!({"vkernel": "live", "scope": "/demo/vkernel"}),
     )
     .unwrap();
-    // default_grants of a scope covering the probe authorize it as a caller:
-    // the probe imports /demo/a, so the only missing piece is the grant.
-    call_raw(
-        &kernel,
-        "kernel.scope_set",
-        &json!({
-            "vkernel": "live",
-            "scope": "/demo/probe",
-            "default_grants": ["/demo/a"]
-        }),
-    )
-    .unwrap();
+
+    // Install the caller/callee pair first: the probe imports /demo/a but is
+    // not granted it until a default_grants scope covers it.
     call_raw(
         &kernel,
         "vkernel.install",
@@ -1561,15 +1552,35 @@ fn scope_required_trust_rejects_ordinary_entries_and_default_grants_authorize_pl
     )
     .unwrap();
     let id = clevis_kernel_api::VKernelId::parse("live").unwrap();
-    let request = clevis_rpc::RpcRequest {
+    let ping_a = || clevis_rpc::RpcRequest {
         version: clevis_rpc::RPC_VERSION,
         id: 11,
         service: "/demo/a".into(),
         method: "ping".into(),
         payload: b"hi".to_vec(),
     };
+    let refused = kernel.invoke_vkernel_rpc(&id, "plugin-bridge-probe", ping_a());
+    assert!(
+        match refused {
+            Ok(response) => !response.ok,
+            Err(_) => true,
+        },
+        "probe must not reach /demo/a without a default grant"
+    );
+    // default_grants set on a running instance takes effect immediately and
+    // removing the attribute revokes the live grant again.
+    call_raw(
+        &kernel,
+        "kernel.scope_set",
+        &json!({
+            "vkernel": "live",
+            "scope": "/demo/probe",
+            "default_grants": ["/demo/a"]
+        }),
+    )
+    .unwrap();
     let response = kernel
-        .invoke_vkernel_rpc(&id, "plugin-bridge-probe", request)
+        .invoke_vkernel_rpc(&id, "plugin-bridge-probe", ping_a())
         .unwrap();
     assert!(
         response.ok,
@@ -1580,6 +1591,20 @@ fn scope_required_trust_rejects_ordinary_entries_and_default_grants_authorize_pl
         String::from_utf8_lossy(&response.payload).contains("pong A"),
         "unexpected payload: {}",
         String::from_utf8_lossy(&response.payload)
+    );
+    call_raw(
+        &kernel,
+        "kernel.scope_remove",
+        &json!({"vkernel": "live", "scope": "/demo/probe"}),
+    )
+    .unwrap();
+    let revoked = kernel.invoke_vkernel_rpc(&id, "plugin-bridge-probe", ping_a());
+    assert!(
+        match revoked {
+            Ok(response) => !response.ok,
+            Err(_) => true,
+        },
+        "removing the scope must revoke the live default grant"
     );
 }
 
@@ -1642,4 +1667,63 @@ spec:
         .map(|plugin| plugin["id"].as_str().unwrap())
         .collect();
     assert!(!ids.contains(&"vkernel-fixture"), "{tree}");
+}
+
+#[test]
+fn apply_plugin_preflight_rejects_trust_conflict_without_persisting_scope() {
+    let temp = temp_tree("apply-preflight");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let probe_pkg = write_manifest_package(
+        &temp.0,
+        "pkg-probe",
+        "plugins/example/plugin-bridge-probe/plugin.clevis",
+        &built_library("clevis-plugin-bridge-probe", "clevis_plugin_bridge_probe"),
+        "libclevis_plugin_bridge_probe.so",
+    );
+    call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": probe_pkg.to_string_lossy()}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    let manifest = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: probe-system
+  vkernel: live
+spec:
+  scope: /demo/probe
+  required_trust: system
+---
+apiVersion: clevis/v1
+kind: Plugin
+metadata:
+  name: probe-on
+  vkernel: live
+spec:
+  plugin_id: plugin-bridge-probe
+";
+    let error = call_raw(&kernel, "kernel.apply", &json!({"yaml": manifest})).unwrap_err();
+    assert_eq!(error_code(error), "SCOPE_TRUST_DENIED");
+    // The rejected plugin preflight must leave the scope attribute unwritten.
+    let list = call_raw(&kernel, "kernel.scope_list", &json!({"vkernel": "live"})).unwrap();
+    assert_eq!(
+        list["policies"],
+        json!([]),
+        "failed plugin preflight must not persist scope mutations: {list}"
+    );
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
+    let ids: Vec<&str> = tree["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"plugin-bridge-probe"), "{tree}");
 }

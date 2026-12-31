@@ -15,8 +15,10 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
+use clevis_manifest::Layer;
+
 use super::super::CoreError;
-use super::control_store::ControlMutation;
+use super::control_store::{ControlMutation, ControlStore};
 use super::scope::{AppliedRecord, ScopePolicy};
 use super::Kernel;
 
@@ -454,22 +456,6 @@ pub(crate) fn apply_manifest(
     )?;
     let control = &kernel.core.control;
 
-    // Plan phase: plugin declarations must name a cataloged plugin before any
-    // mutation happens (dryRun included).
-    for resource in &resources {
-        if let PlannedResource::Plugin {
-            plugin_id, action, ..
-        } = resource
-        {
-            if action == "install" && kernel.core.catalog_entry(plugin_id).is_none() {
-                return Err(CoreError::kernel(
-                    "PLUGIN_NOT_FOUND",
-                    format!("apply plugin {plugin_id}: not present in the kernel catalog"),
-                ));
-            }
-        }
-    }
-
     // Resolve every Delete target before any mutation happens too.
     for resource in &mut resources {
         if let PlannedResource::Delete {
@@ -493,6 +479,70 @@ pub(crate) fn apply_manifest(
                     })?;
                 *scope = Some(target);
             }
+        }
+    }
+
+    // Plan phase: every Plugin declaration must pass the same gates
+    // install_plugin / uninstall_plugin enforce (resolve, layer, bridge and
+    // virtual protection, requirements, and trust against the scopes this
+    // manifest leaves in effect) before any mutation is committed.
+    for resource in &resources {
+        let PlannedResource::Plugin {
+            vk_id,
+            plugin_id,
+            action,
+            ..
+        } = resource
+        else {
+            continue;
+        };
+        let id = clevis_kernel_api::VKernelId::parse(vk_id).map_err(|error| {
+            CoreError::kernel("DATA_VALIDATION", format!("invalid vkernel id: {error}"))
+        })?;
+        if plugin_id == clevis_bridge_protocol::BRIDGE_PLUGIN_ID {
+            return Err(CoreError::kernel(
+                "PLUGIN_BOOTSTRAPPED",
+                "plugin-bridge is kernel-bootstrapped for every v-kernel and cannot be installed or uninstalled",
+            ));
+        }
+        if crate::vkernel::virtual_plugins::is_virtual_plugin_id(&kernel.core, plugin_id) {
+            return Err(CoreError::kernel(
+                "PLUGIN_VIRTUAL_PROTECTED",
+                format!(
+                    "plugin {plugin_id} is provisioned automatically by the v-kernel and cannot be installed or uninstalled manually"
+                ),
+            ));
+        }
+        if action == "install" {
+            let controller = crate::instance::InstanceController::new(kernel);
+            let (entry, _revision) = controller.resolve_install_entry(plugin_id)?;
+            if entry.layer != Layer::VKernel {
+                return Err(CoreError::kernel(
+                    "LAYER_MISMATCH",
+                    format!(
+                        "plugin {plugin_id} declares layer {} and cannot be installed as a v-kernel plugin",
+                        entry.layer
+                    ),
+                ));
+            }
+            let record = kernel.core.vk_record(&id).ok_or_else(|| {
+                CoreError::kernel("VKERNEL_NOT_FOUND", format!("v-kernel {id} does not exist"))
+            })?;
+            let meta = kernel
+                .core
+                .meta
+                .lock()
+                .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel meta lock poisoned"))?
+                .clone();
+            let available = kernel.core.available_kernel_service_versions();
+            crate::instance::validate_requirements(
+                &entry,
+                &record.kernel_services,
+                &meta.kernel_services,
+                &available,
+            )?;
+            let pending = pending_scopes_for(&resources, vk_id, control)?;
+            check_pending_scope_trust(&entry, &pending)?;
         }
     }
 
@@ -700,6 +750,15 @@ pub(crate) fn apply_manifest(
             .vk_record(&id)
             .map(|record| record.plugins.iter().any(|item| item == plugin_id))
             .unwrap_or(false);
+        if action == "uninstall"
+            && !installed
+            && control
+                .load_applied(vk_id, "Plugin", namespace, name)?
+                .is_none()
+        {
+            unchanged += 1;
+            continue;
+        }
         let satisfied = if action == "install" {
             installed
         } else {
@@ -715,10 +774,8 @@ pub(crate) fn apply_manifest(
         }
         if !envelope.dry_run {
             if action == "install" {
-                if !installed {
-                    kernel.install_plugin(&id, plugin_id)?;
-                }
-            } else if installed {
+                kernel.install_plugin(&id, plugin_id)?;
+            } else {
                 kernel.uninstall_plugin(&id, plugin_id)?;
             }
             plugin_applied.push(ControlMutation::PutApplied {
@@ -755,6 +812,76 @@ pub(crate) fn apply_manifest(
         unchanged,
     };
     serde_json::to_vec(&outcome).map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+}
+
+fn pending_scopes_for(
+    resources: &[PlannedResource],
+    vk_id: &str,
+    control: &ControlStore,
+) -> Result<std::collections::BTreeMap<String, ScopePolicy>, CoreError> {
+    let mut scopes: std::collections::BTreeMap<String, ScopePolicy> = control
+        .load_scopes_for(vk_id)?
+        .into_iter()
+        .map(|policy| (policy.scope.clone(), policy))
+        .collect();
+    for resource in resources {
+        match resource {
+            PlannedResource::ScopePolicy {
+                vk_id: r_vk,
+                policy,
+                ..
+            } if r_vk == vk_id => {
+                scopes.insert(policy.scope.clone(), policy.clone());
+            }
+            PlannedResource::Delete {
+                vk_id: r_vk,
+                scope: Some(scope),
+                ..
+            } if r_vk == vk_id => {
+                scopes.remove(scope);
+            }
+            _ => {}
+        }
+    }
+    Ok(scopes)
+}
+
+fn check_pending_scope_trust(
+    entry: &super::catalog::CatalogEntry,
+    scopes: &std::collections::BTreeMap<String, ScopePolicy>,
+) -> Result<(), CoreError> {
+    let services: Vec<String> = entry
+        .manifest
+        .effective_services(None)
+        .into_iter()
+        .map(|service| service.effective_path)
+        .collect();
+    for policy in scopes.values() {
+        if !services
+            .iter()
+            .any(|service| clevis_manifest::is_path_within(&policy.scope, service))
+        {
+            continue;
+        }
+        let Some(required) = policy.required_trust.as_deref() else {
+            continue;
+        };
+        let allowed = match required {
+            "system" => entry.trust_class == "system",
+            "trusted" | "untrusted" => true,
+            _ => false,
+        };
+        if !allowed {
+            return Err(CoreError::kernel(
+                "SCOPE_TRUST_DENIED",
+                format!(
+                    "plugin {} is covered by scope {} requiring trust {} but its trust class is {}",
+                    entry.plugin_id, policy.scope, required, entry.trust_class
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn now_ms() -> u64 {
