@@ -215,8 +215,9 @@ fn wait_for_ui_ready(socket: &Path, token: &str, timeout: Duration) -> Result<()
                     return Err(format!("ui-renderer service is not available: {error}"));
                 }
                 if error.contains("PERMISSION_DENIED") {
-                    std::thread::sleep(Duration::from_millis(1000));
-                    return Ok(());
+                    // Permission failures do not become success: keep waiting
+                    // until the deadline reports the window as open or the
+                    // caller surfaces the timeout.
                 }
             }
         }
@@ -250,6 +251,13 @@ fn missing_open_window_capability(error: &str) -> bool {
     }
     (error.contains("NOT_FOUND") || error.contains("SERVICE_NOT_FOUND"))
         && !error.contains("service not found")
+}
+
+/// A renderer whose GPUI event-loop thread has already finished cannot reopen
+/// windows in process (a second `application().run()` is not allowed); the
+/// only way to recover is to restart the plugin instance via stop/start.
+fn exited_ui_thread(error: &str) -> bool {
+    error.contains("UI thread has exited")
 }
 
 /// Historical reopen: stop the default instance, switch the persisted window
@@ -311,7 +319,7 @@ fn reopen_window_on_running_host(socket: &Path, compact: bool) -> Result<(), Str
             let _ = update_ui_window_mode(socket, &token, compact);
             wait_for_ui_ready(socket, &token, Duration::from_secs(10))
         }
-        Err(error) if missing_open_window_capability(&error) => {
+        Err(error) if missing_open_window_capability(&error) || exited_ui_thread(&error) => {
             reopen_window_legacy(socket, &token, compact)
         }
         Err(error) => Err(format!("open window: {error}")),

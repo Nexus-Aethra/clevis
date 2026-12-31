@@ -257,6 +257,15 @@ impl UiRenderer {
                 std::thread::sleep(std::time::Duration::from_millis(40));
                 windows = handle.windows();
             }
+            if windows.is_empty() {
+                // The UI loop is alive but no window appeared within the
+                // deadline: keep the previous mode/state so `info` does not
+                // report a mode that has no window, and surface the failure.
+                return Err(RpcError::new(
+                    "UI_START_FAILED",
+                    "UI loop is running but no window opened within 2s",
+                ));
+            }
             let response = json!({
                 "ok": true,
                 "ui_running": true,
@@ -281,8 +290,13 @@ impl UiRenderer {
                 "embedded UI not started: no interactive desktop session available",
             ));
         }
-        let handle = spawn_ui_with_mode(socket, None, self.appearance, compact)
-            .map_err(|error| RpcError::new("UI_START_FAILED", error))?;
+        let handle = match spawn_ui_with_mode(socket, None, self.appearance, compact) {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.start_error = Some(error.clone());
+                return Err(RpcError::new("UI_START_FAILED", error));
+            }
+        };
         self.runtime = Some(handle);
         self.compact = compact;
         self.start_error = None;
@@ -523,3 +537,39 @@ impl Drop for UiRenderer {
 }
 
 export_plugin!(UiRenderer, "ui-renderer", "0.1.0");
+
+#[cfg(test)]
+mod open_window_request_tests {
+    use super::*;
+
+    #[test]
+    fn parse_window_mode_accepts_known_values_and_alias() {
+        assert_eq!(
+            UiRenderer::parse_window_mode(Some("compact"), false).unwrap(),
+            true
+        );
+        assert_eq!(
+            UiRenderer::parse_window_mode(Some("standard"), true).unwrap(),
+            false
+        );
+        assert_eq!(
+            UiRenderer::parse_window_mode(Some("normal"), false).unwrap(),
+            false
+        );
+    }
+
+    #[test]
+    fn parse_window_mode_rejects_unknown_values_and_keeps_current_when_absent() {
+        let error = UiRenderer::parse_window_mode(Some("fancy"), false).unwrap_err();
+        assert_eq!(error.code, "CONFIG");
+        assert_eq!(UiRenderer::parse_window_mode(None, true).unwrap(), true);
+    }
+
+    #[test]
+    fn open_window_payload_defaults_to_current_mode_when_empty() {
+        let request: OpenWindowRequest = serde_json::from_slice(b"{}").unwrap();
+        assert!(request.window_mode.is_none());
+        let default = OpenWindowRequest::default();
+        assert!(default.window_mode.is_none());
+    }
+}
