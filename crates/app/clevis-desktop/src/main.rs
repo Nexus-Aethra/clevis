@@ -241,7 +241,15 @@ fn request_open_window(socket: &Path, token: &str, compact: bool) -> Result<(), 
 }
 
 fn missing_open_window_capability(error: &str) -> bool {
-    error.contains("NOT_FOUND") || error.contains("SERVICE_NOT_FOUND")
+    // Only an older renderer that has no `open_window` method qualifies for
+    // the legacy stop/start reopen. A renderer that is not loaded at all
+    // (service not found) must not tear the instance down: report the
+    // error instead.
+    if error.contains("unknown ui-renderer method") {
+        return true;
+    }
+    (error.contains("NOT_FOUND") || error.contains("SERVICE_NOT_FOUND"))
+        && !error.contains("service not found")
 }
 
 /// Historical reopen: stop the default instance, switch the persisted window
