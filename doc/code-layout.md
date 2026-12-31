@@ -44,7 +44,7 @@ plugins/
     ui-bridge/            # /ui/bridge UI 组合中继：发布、订阅游标、动作回调（含 text_input 的 action/change_action 与字符串 value 校验）、所有权/角色校验
     ui-demo/              # /ui/ui-demo UI 贡献者示例与 ui_action 回调（含 ui-demo.query 文本输入提交/变更与结果展示）；设置 CLEVIS_UI_DEMO_FIXTURE=media（或 1）时额外发布三栏 home surface（demo.codex.left/center/right，chrome plain）与右下桌宠 overlay（demo.pet）测试 fixture，演示内嵌 PNG/SVG 与可滚动消息
     render/
-      r-gpui/             # /ui/render/r-gpui（/ui/render/* 命名空间）可选内嵌 GPUI 渲染插件（screenshot/info/elements/click/type_text 服务）
+      r-gpui/             # /ui/render/r-gpui（/ui/render/* 命名空间）可选内嵌 GPUI 渲染插件（screenshot/info/elements/click/type_text/open_window 服务；open_window 复用常驻 GPUI 事件循环按 window_mode 重新开窗，不重启线程）
 ```
 
 依赖方向只能从下往上：`foundation -> runtime -> app`。系统存储插件的 SQL 实现只链接在该插件 crate 内，宿主通过 `clevis_core::StateStore` 抽象与控制面 RPC 访问，不直接链接 NexusDB。

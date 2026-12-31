@@ -56,11 +56,18 @@ struct ScopeRequest {
     scope: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct OpenWindowRequest {
+    #[serde(default)]
+    window_mode: Option<String>,
+}
+
 struct UiRenderer {
     _host: HostContext,
     runtime: Option<UiHandle>,
     appearance: AppearanceSettings,
     control_socket: Option<PathBuf>,
+    compact: bool,
     start_error: Option<String>,
 }
 
@@ -149,13 +156,26 @@ impl UiRenderer {
             runtime,
             appearance,
             control_socket,
+            compact,
             start_error,
         })
     }
 
     fn require_runtime(&self) -> Result<&UiHandle, RpcError> {
         match &self.runtime {
-            Some(handle) if handle.is_running() => Ok(handle),
+            Some(handle) if handle.is_running() && !handle.windows().is_empty() => Ok(handle),
+            Some(_)
+                if self
+                    .runtime
+                    .as_ref()
+                    .map(UiHandle::is_running)
+                    .unwrap_or(false) =>
+            {
+                Err(RpcError::new(
+                    "UNAVAILABLE",
+                    "embedded UI window is not open".to_string(),
+                ))
+            }
             Some(_) => Err(RpcError::new(
                 "UNAVAILABLE",
                 "embedded UI window is no longer running".to_string(),
@@ -167,6 +187,132 @@ impl UiRenderer {
                     .unwrap_or_else(|| "embedded UI not started".to_string()),
             )),
         }
+    }
+
+    fn parse_window_mode(value: Option<&str>, default_compact: bool) -> Result<bool, RpcError> {
+        match value.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("compact") => Ok(true),
+            Some(value)
+                if value.eq_ignore_ascii_case("standard")
+                    || value.eq_ignore_ascii_case("normal") =>
+            {
+                Ok(false)
+            }
+            Some(other) => Err(RpcError::new(
+                "CONFIG",
+                format!("invalid ui-renderer window_mode: {other}"),
+            )),
+            None => Ok(default_compact),
+        }
+    }
+
+    /// Reopens the embedded window after the user closed it. The GPUI app
+    /// loop stays alive with zero windows (QuitMode::Explicit), so the
+    /// foreground loop creates fresh windows in the requested mode without
+    /// restarting the application. While windows are already open this is a
+    /// no-op that reports current state; a finished UI thread cannot be
+    /// revived in process and must restart the plugin instance.
+    fn open_window(&mut self, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
+        let request: OpenWindowRequest = if payload.is_empty() || payload == b"{}" {
+            OpenWindowRequest::default()
+        } else {
+            serde_json::from_slice(payload).map_err(|error| {
+                RpcError::new("BAD_REQUEST", format!("parse open_window request: {error}"))
+            })?
+        };
+        let compact = Self::parse_window_mode(request.window_mode.as_deref(), self.compact)?;
+        if let Some(handle) = &self.runtime {
+            if !handle.is_running() {
+                return Err(RpcError::new(
+                    "UNAVAILABLE",
+                    "UI thread has exited; restart the plugin instance to reopen the window",
+                ));
+            }
+            let existing = handle.windows();
+            if !existing.is_empty() && self.compact == compact {
+                return to_json(&json!({
+                    "ok": true,
+                    "ui_running": true,
+                    "already_running": true,
+                    "window_mode": if self.compact { "compact" } else { "standard" },
+                    "window_count": existing.len(),
+                    "windows": existing,
+                }));
+            }
+            let previous_ids: Vec<u64> = existing.iter().map(|item| item.window_id).collect();
+            handle
+                .open_window(compact)
+                .map_err(|error| RpcError::new("UI_START_FAILED", error))?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+            let mut windows = handle.windows();
+            loop {
+                let switched = !windows.is_empty()
+                    && (previous_ids.is_empty()
+                        || windows
+                            .iter()
+                            .any(|item| !previous_ids.contains(&item.window_id)));
+                if switched || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                windows = handle.windows();
+            }
+            if windows.is_empty() {
+                // The UI loop is alive but no window appeared within the
+                // deadline: keep the previous mode/state so `info` does not
+                // report a mode that has no window, and surface the failure.
+                return Err(RpcError::new(
+                    "UI_START_FAILED",
+                    "UI loop is running but no window opened within 2s",
+                ));
+            }
+            let response = json!({
+                "ok": true,
+                "ui_running": true,
+                "already_running": false,
+                "window_mode": if compact { "compact" } else { "standard" },
+                "window_count": windows.len(),
+                "windows": windows,
+            });
+            self.compact = compact;
+            self.start_error = None;
+            return to_json(&response);
+        }
+        let Some(socket) = self.control_socket.clone() else {
+            return Err(RpcError::new(
+                "UNAVAILABLE",
+                "embedded UI not started: host is not serving a control socket",
+            ));
+        };
+        if !clevis_platform::paths::desktop_session_available() {
+            return Err(RpcError::new(
+                "UNAVAILABLE",
+                "embedded UI not started: no interactive desktop session available",
+            ));
+        }
+        let handle = match spawn_ui_with_mode(socket, None, self.appearance, compact) {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.start_error = Some(error.clone());
+                return Err(RpcError::new("UI_START_FAILED", error));
+            }
+        };
+        self.runtime = Some(handle);
+        self.compact = compact;
+        self.start_error = None;
+        let windows = self
+            .runtime
+            .as_ref()
+            .map(|handle| handle.windows())
+            .unwrap_or_default();
+        to_json(&json!({
+            "ok": true,
+            "ui_running": true,
+            "already_running": false,
+            "window_mode": if compact { "compact" } else { "standard" },
+            "window_count": windows.len(),
+            "windows": windows,
+        }))
     }
 
     fn screenshot(&self, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
@@ -302,6 +448,8 @@ impl UiRenderer {
             "theme_mode": appearance.settings.mode.name(),
             "accent": appearance.settings.accent.name(),
             "ui_running": running,
+            "ui_stopped": self.runtime.is_some() && !running,
+            "window_mode": if self.compact { "compact" } else { "standard" },
             "control_socket": self
                 .control_socket
                 .as_ref()
@@ -364,6 +512,9 @@ impl Plugin for UiRenderer {
                 method if method == rpc::provides::ui_render_r_gpui::TYPE_TEXT => {
                     self.type_text(&request.payload)
                 }
+                method if method == rpc::provides::ui_render_r_gpui::OPEN_WINDOW => {
+                    self.open_window(&request.payload)
+                }
                 _ => Err(RpcError::new("NOT_FOUND", "unknown ui-renderer method")),
             };
         }
@@ -386,3 +537,39 @@ impl Drop for UiRenderer {
 }
 
 export_plugin!(UiRenderer, "ui-renderer", "0.1.0");
+
+#[cfg(test)]
+mod open_window_request_tests {
+    use super::*;
+
+    #[test]
+    fn parse_window_mode_accepts_known_values_and_alias() {
+        assert_eq!(
+            UiRenderer::parse_window_mode(Some("compact"), false).unwrap(),
+            true
+        );
+        assert_eq!(
+            UiRenderer::parse_window_mode(Some("standard"), true).unwrap(),
+            false
+        );
+        assert_eq!(
+            UiRenderer::parse_window_mode(Some("normal"), false).unwrap(),
+            false
+        );
+    }
+
+    #[test]
+    fn parse_window_mode_rejects_unknown_values_and_keeps_current_when_absent() {
+        let error = UiRenderer::parse_window_mode(Some("fancy"), false).unwrap_err();
+        assert_eq!(error.code, "CONFIG");
+        assert_eq!(UiRenderer::parse_window_mode(None, true).unwrap(), true);
+    }
+
+    #[test]
+    fn open_window_payload_defaults_to_current_mode_when_empty() {
+        let request: OpenWindowRequest = serde_json::from_slice(b"{}").unwrap();
+        assert!(request.window_mode.is_none());
+        let default = OpenWindowRequest::default();
+        assert!(default.window_mode.is_none());
+    }
+}

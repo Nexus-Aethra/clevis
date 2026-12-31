@@ -115,9 +115,11 @@ fn open_window_action(
     reopen_window_on_running_host(socket, compact)
 }
 
-/// Waits until the embedded GPUI renderer has actually created its window.
-/// Stopping a v-kernel immediately after plugin startup can unload the renderer
-/// DLL while GPUI is still initializing its Windows graphics state.
+/// Waits until the embedded GPUI renderer has created its window before the
+/// legacy stop/start reopen (kept as a fallback for renderers without the
+/// `open_window` capability). Stopping a v-kernel immediately after plugin
+/// startup can unload the renderer DLL while GPUI is still initializing its
+/// Windows graphics state.
 fn wait_for_ui_settled(socket: &Path, token: &str) {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -130,22 +132,31 @@ fn wait_for_ui_settled(socket: &Path, token: &str) {
             "{}",
         ) {
             Ok(raw) => {
-                let ready = serde_json::from_slice::<serde_json::Value>(&raw)
-                    .ok()
-                    .map(|value| {
-                        let running = value
-                            .get("ui_running")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false);
-                        let windows = value
+                let value = serde_json::from_slice::<serde_json::Value>(&raw).ok();
+                let running = value
+                    .as_ref()
+                    .and_then(|value| value.get("ui_running").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                let windows = value
+                    .as_ref()
+                    .and_then(|value| {
+                        value
                             .get("window_count")
                             .and_then(serde_json::Value::as_u64)
-                            .unwrap_or(0);
-                        running && windows > 0
                     })
-                    .unwrap_or(false);
-                if ready {
+                    .unwrap_or(0);
+                if running && windows > 0 {
                     std::thread::sleep(Duration::from_millis(500));
+                    return;
+                }
+                // A renderer that reports its UI thread has already finished
+                // (the user closed the window) is quiescent: no initialization
+                // is pending and the instance can be stopped right away.
+                let stopped = value
+                    .as_ref()
+                    .and_then(|value| value.get("ui_stopped").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                if stopped && windows == 0 {
                     return;
                 }
             }
@@ -166,28 +177,117 @@ fn wait_for_ui_settled(socket: &Path, token: &str) {
     }
 }
 
+fn ui_renderer_info(socket: &Path, token: &str) -> Result<serde_json::Value, String> {
+    let raw = send_service_payload(
+        socket,
+        token,
+        Some("default"),
+        "/ui/render/r-gpui",
+        "info",
+        "{}",
+    )?;
+    serde_json::from_slice::<serde_json::Value>(&raw)
+        .map_err(|error| format!("decode ui-renderer info: {error}"))
+}
+
+/// Polls the renderer until it reports a live window. Used after opening the
+/// window in process (or after starting the instance) instead of the old
+/// unconditional settle wait.
+fn wait_for_ui_ready(socket: &Path, token: &str, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match ui_renderer_info(socket, token) {
+            Ok(value) => {
+                let running = value
+                    .get("ui_running")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let windows = value
+                    .get("window_count")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                if running && windows > 0 {
+                    return Ok(());
+                }
+            }
+            Err(error) => {
+                if error.contains("NOT_FOUND") || error.contains("SERVICE_NOT_FOUND") {
+                    return Err(format!("ui-renderer service is not available: {error}"));
+                }
+                if error.contains("PERMISSION_DENIED") {
+                    // Permission failures do not become success: keep waiting
+                    // until the deadline reports the window as open or the
+                    // caller surfaces the timeout.
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("embedded UI window did not open in time".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+fn request_open_window(socket: &Path, token: &str, compact: bool) -> Result<(), String> {
+    let payload = serde_json::json!({ "window_mode": window_mode_name(compact) });
+    send_service_payload(
+        socket,
+        token,
+        Some("default"),
+        "/ui/render/r-gpui",
+        "open_window",
+        &payload.to_string(),
+    )
+    .map(|_| ())
+}
+
+fn missing_open_window_capability(error: &str) -> bool {
+    // Only an older renderer that has no `open_window` method qualifies for
+    // the legacy stop/start reopen. A renderer that is not loaded at all
+    // (service not found) must not tear the instance down: report the
+    // error instead.
+    if error.contains("unknown ui-renderer method") {
+        return true;
+    }
+    (error.contains("NOT_FOUND") || error.contains("SERVICE_NOT_FOUND"))
+        && !error.contains("service not found")
+}
+
+/// A renderer whose GPUI event-loop thread has already finished cannot reopen
+/// windows in process (a second `application().run()` is not allowed); the
+/// only way to recover is to restart the plugin instance via stop/start.
+fn exited_ui_thread(error: &str) -> bool {
+    error.contains("UI thread has exited")
+}
+
+/// Historical reopen: stop the default instance, switch the persisted window
+/// mode and start a fresh instance (reloads the renderer plugin). Retained
+/// only as a fallback for renderer versions without `open_window`.
+fn reopen_window_legacy(socket: &Path, token: &str, compact: bool) -> Result<(), String> {
+    wait_for_ui_settled(socket, token);
+    send_control(socket, token, Some("default"), "vkernel.stop", "{}")
+        .map_err(|error| format!("stop default v-kernel: {error}"))?;
+    std::thread::sleep(Duration::from_millis(120));
+    update_ui_window_mode(socket, token, compact)?;
+    send_control(socket, token, Some("default"), "vkernel.start", "{}")
+        .map_err(|error| format!("start default v-kernel: {error}"))?;
+    wait_for_ui_ready(socket, token, Duration::from_secs(20))
+}
+
 fn reopen_window_on_running_host(socket: &Path, compact: bool) -> Result<(), String> {
     let token = read_token(socket)?;
-    match send_control_payload(
+    let status = send_control_payload(
         socket,
         &token,
         None,
         "vkernel.status",
         "{\"id\":\"default\"}",
-    ) {
-        Ok(raw) => {
-            let running = serde_json::from_slice::<serde_json::Value>(&raw)
-                .ok()
-                .and_then(|value| value.get("running").and_then(serde_json::Value::as_bool))
-                .unwrap_or(true);
-            if running {
-                wait_for_ui_settled(socket, &token);
-                send_control(socket, &token, Some("default"), "vkernel.stop", "{}")
-                    .map_err(|error| format!("stop default v-kernel: {error}"))?;
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            update_ui_window_mode(socket, &token, compact)?;
-        }
+    );
+    let running = match status {
+        Ok(raw) => serde_json::from_slice::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|value| value.get("running").and_then(serde_json::Value::as_bool))
+            .unwrap_or(true),
         Err(_) => {
             let create_payload = serde_json::json!({
                 "id": "default",
@@ -202,13 +302,29 @@ fn reopen_window_on_running_host(socket: &Path, compact: bool) -> Result<(), Str
                 &create_payload.to_string(),
             )
             .map_err(|error| format!("create missing default v-kernel: {error}"))?;
-            update_ui_window_mode(socket, &token, compact)?;
+            false
         }
+    };
+    if !running {
+        update_ui_window_mode(socket, &token, compact)?;
+        send_control(socket, &token, Some("default"), "vkernel.start", "{}")
+            .map_err(|error| format!("start default v-kernel: {error}"))?;
+        wait_for_ui_ready(socket, &token, Duration::from_secs(20))?;
+        return Ok(());
     }
-    send_control(socket, &token, Some("default"), "vkernel.start", "{}")
-        .map_err(|error| format!("start default v-kernel: {error}"))
+    // Fast path: ask the renderer plugin to recreate its window in process.
+    match request_open_window(socket, &token, compact) {
+        Ok(()) => {
+            // Persist the preferred mode for future cold starts.
+            let _ = update_ui_window_mode(socket, &token, compact);
+            wait_for_ui_ready(socket, &token, Duration::from_secs(10))
+        }
+        Err(error) if missing_open_window_capability(&error) || exited_ui_thread(&error) => {
+            reopen_window_legacy(socket, &token, compact)
+        }
+        Err(error) => Err(format!("open window: {error}")),
+    }
 }
-
 fn window_mode_name(compact: bool) -> &'static str {
     if compact {
         "compact"
