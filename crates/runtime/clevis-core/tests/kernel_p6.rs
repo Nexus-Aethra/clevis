@@ -1480,3 +1480,250 @@ spec:
     .unwrap();
     assert_eq!(policy["policy"]["scope"], "/demo/patch", "{policy}");
 }
+
+#[test]
+fn scope_required_trust_rejects_ordinary_entries_and_default_grants_authorize_plugin() {
+    let temp = temp_tree("scope-attr");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let fixture_pkg = write_package(&temp.0, "pkg-fixture", "vkernel-fixture", "0.1.0");
+    let probe_pkg = write_manifest_package(
+        &temp.0,
+        "pkg-probe",
+        "plugins/example/plugin-bridge-probe/plugin.clevis",
+        &built_library("clevis-plugin-bridge-probe", "clevis_plugin_bridge_probe"),
+        "libclevis_plugin_bridge_probe.so",
+    );
+    let plugin_a_pkg = write_manifest_package(
+        &temp.0,
+        "pkg-a",
+        "plugins/example/plugin-a/plugin.clevis",
+        &built_library("clevis-plugin-a", "clevis_plugin_a"),
+        "libclevis_plugin_a.so",
+    );
+    for pkg in [&fixture_pkg, &probe_pkg, &plugin_a_pkg] {
+        call_raw(
+            &kernel,
+            "kernel.plugin_load",
+            &json!({"source": pkg.to_string_lossy()}),
+        )
+        .unwrap();
+    }
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    call_raw(&kernel, "vkernel.start", &json!({"id": "live"})).unwrap();
+
+    // required_trust=system rejects an ordinary entry before anything loads.
+    call_raw(
+        &kernel,
+        "kernel.scope_set",
+        &json!({"vkernel": "live", "scope": "/demo/vkernel", "required_trust": "system"}),
+    )
+    .unwrap();
+    let denied = call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "live", "plugin_id": "vkernel-fixture"}),
+    )
+    .unwrap_err();
+    assert_eq!(error_code(denied), "SCOPE_TRUST_DENIED");
+    call_raw(
+        &kernel,
+        "kernel.scope_remove",
+        &json!({"vkernel": "live", "scope": "/demo/vkernel"}),
+    )
+    .unwrap();
+
+    // Install the caller/callee pair first: the probe imports /demo/a but is
+    // not granted it until a default_grants scope covers it.
+    call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "live", "plugin_id": "plugin-a"}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.install",
+        &json!({"vkernel": "live", "plugin_id": "plugin-bridge-probe"}),
+    )
+    .unwrap();
+    let id = clevis_kernel_api::VKernelId::parse("live").unwrap();
+    let ping_a = || clevis_rpc::RpcRequest {
+        version: clevis_rpc::RPC_VERSION,
+        id: 11,
+        service: "/demo/a".into(),
+        method: "ping".into(),
+        payload: b"hi".to_vec(),
+    };
+    let refused = kernel.invoke_vkernel_rpc(&id, "plugin-bridge-probe", ping_a());
+    assert!(
+        match refused {
+            Ok(response) => !response.ok,
+            Err(_) => true,
+        },
+        "probe must not reach /demo/a without a default grant"
+    );
+    // default_grants set on a running instance takes effect immediately and
+    // removing the attribute revokes the live grant again.
+    call_raw(
+        &kernel,
+        "kernel.scope_set",
+        &json!({
+            "vkernel": "live",
+            "scope": "/demo/probe",
+            "default_grants": ["/demo/a"]
+        }),
+    )
+    .unwrap();
+    let response = kernel
+        .invoke_vkernel_rpc(&id, "plugin-bridge-probe", ping_a())
+        .unwrap();
+    assert!(
+        response.ok,
+        "default_grants should authorize plugin-bridge-probe to call /demo/a: {}",
+        String::from_utf8_lossy(&response.payload)
+    );
+    assert!(
+        String::from_utf8_lossy(&response.payload).contains("pong A"),
+        "unexpected payload: {}",
+        String::from_utf8_lossy(&response.payload)
+    );
+    call_raw(
+        &kernel,
+        "kernel.scope_remove",
+        &json!({"vkernel": "live", "scope": "/demo/probe"}),
+    )
+    .unwrap();
+    let revoked = kernel.invoke_vkernel_rpc(&id, "plugin-bridge-probe", ping_a());
+    assert!(
+        match revoked {
+            Ok(response) => !response.ok,
+            Err(_) => true,
+        },
+        "removing the scope must revoke the live default grant"
+    );
+}
+
+#[test]
+fn apply_plugin_kind_installs_and_uninstalls_declaratively() {
+    let temp = temp_tree("apply-plugin");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let pkg = write_package(&temp.0, "pkg-decl", "vkernel-fixture", "0.1.0");
+    call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": pkg.to_string_lossy()}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    call_raw(&kernel, "vkernel.start", &json!({"id": "live"})).unwrap();
+    let install = "apiVersion: clevis/v1
+kind: Plugin
+metadata:
+  name: fixture-on
+  vkernel: live
+spec:
+  plugin_id: vkernel-fixture
+";
+    let applied = call_raw(&kernel, "kernel.apply", &json!({"yaml": install})).unwrap();
+    assert_eq!(applied["applied"][0]["kind"], "Plugin", "{applied}");
+    assert_eq!(applied["applied"][0]["action"], "installed", "{applied}");
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
+    let ids: Vec<&str> = tree["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"vkernel-fixture"), "{tree}");
+    let again = call_raw(&kernel, "kernel.apply", &json!({"yaml": install})).unwrap();
+    assert_eq!(again["unchanged"], 1, "{again}");
+    assert_eq!(again["applied"], json!([]), "{again}");
+    let uninstall = "apiVersion: clevis/v1
+kind: Plugin
+metadata:
+  name: fixture-off
+  vkernel: live
+spec:
+  plugin_id: vkernel-fixture
+  action: uninstall
+";
+    let removed = call_raw(&kernel, "kernel.apply", &json!({"yaml": uninstall})).unwrap();
+    assert_eq!(removed["applied"][0]["action"], "uninstalled", "{removed}");
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
+    let ids: Vec<&str> = tree["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"vkernel-fixture"), "{tree}");
+}
+
+#[test]
+fn apply_plugin_preflight_rejects_trust_conflict_without_persisting_scope() {
+    let temp = temp_tree("apply-preflight");
+    let (kernel, _plugin_dir) = open_kernel(&temp);
+    let probe_pkg = write_manifest_package(
+        &temp.0,
+        "pkg-probe",
+        "plugins/example/plugin-bridge-probe/plugin.clevis",
+        &built_library("clevis-plugin-bridge-probe", "clevis_plugin_bridge_probe"),
+        "libclevis_plugin_bridge_probe.so",
+    );
+    call_raw(
+        &kernel,
+        "kernel.plugin_load",
+        &json!({"source": probe_pkg.to_string_lossy()}),
+    )
+    .unwrap();
+    call_raw(
+        &kernel,
+        "vkernel.create",
+        &json!({"id": "live", "kernel_services": []}),
+    )
+    .unwrap();
+    let manifest = "apiVersion: clevis/v1
+kind: ScopePolicy
+metadata:
+  name: probe-system
+  vkernel: live
+spec:
+  scope: /demo/probe
+  required_trust: system
+---
+apiVersion: clevis/v1
+kind: Plugin
+metadata:
+  name: probe-on
+  vkernel: live
+spec:
+  plugin_id: plugin-bridge-probe
+";
+    let error = call_raw(&kernel, "kernel.apply", &json!({"yaml": manifest})).unwrap_err();
+    assert_eq!(error_code(error), "SCOPE_TRUST_DENIED");
+    // The rejected plugin preflight must leave the scope attribute unwritten.
+    let list = call_raw(&kernel, "kernel.scope_list", &json!({"vkernel": "live"})).unwrap();
+    assert_eq!(
+        list["policies"],
+        json!([]),
+        "failed plugin preflight must not persist scope mutations: {list}"
+    );
+    let tree = call_raw(&kernel, "vkernel.plugins", &json!({"id": "live"})).unwrap();
+    let ids: Vec<&str> = tree["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"plugin-bridge-probe"), "{tree}");
+}

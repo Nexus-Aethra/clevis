@@ -15,8 +15,10 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
+use clevis_manifest::Layer;
+
 use super::super::CoreError;
-use super::control_store::ControlMutation;
+use super::control_store::{ControlMutation, ControlStore};
 use super::scope::{AppliedRecord, ScopePolicy};
 use super::Kernel;
 
@@ -83,6 +85,14 @@ struct DeleteSpec {
     scope: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginSpecDoc {
+    plugin_id: String,
+    #[serde(default)]
+    action: Option<String>,
+}
+
 enum PlannedResource {
     ScopePolicy {
         vk_id: String,
@@ -105,6 +115,14 @@ enum PlannedResource {
         namespace: String,
         target_kind: String,
         scope: Option<String>,
+    },
+    Plugin {
+        vk_id: String,
+        name: String,
+        namespace: String,
+        plugin_id: String,
+        action: String,
+        spec_hash: String,
     },
 }
 
@@ -130,6 +148,12 @@ impl PlannedResource {
                 target_kind,
                 ..
             } => (vk_id, target_kind.as_str(), namespace, name),
+            PlannedResource::Plugin {
+                vk_id,
+                name,
+                namespace,
+                ..
+            } => (vk_id, "Plugin", namespace, name),
         }
     }
 
@@ -137,6 +161,7 @@ impl PlannedResource {
         match self {
             PlannedResource::ScopePolicy { spec_hash, .. } => Some(spec_hash),
             PlannedResource::Grant { spec_hash, .. } => Some(spec_hash),
+            PlannedResource::Plugin { spec_hash, .. } => Some(spec_hash),
             PlannedResource::Delete { .. } => None,
         }
     }
@@ -354,6 +379,47 @@ fn parse_documents(
                     scope,
                 });
             }
+            "Plugin" => {
+                let spec: PluginSpecDoc =
+                    serde_yaml::from_value(doc.spec.clone()).map_err(|error| {
+                        CoreError::kernel(
+                            "BAD_REQUEST",
+                            format!("plugin {name}: invalid spec: {error}"),
+                        )
+                    })?;
+                let plugin_id = spec.plugin_id.trim().to_string();
+                if plugin_id.is_empty() {
+                    return Err(CoreError::kernel(
+                        "BAD_REQUEST",
+                        format!("plugin {name}: plugin_id is empty"),
+                    ));
+                }
+                let action = spec
+                    .action
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("install")
+                    .to_ascii_lowercase();
+                if action != "install" && action != "uninstall" {
+                    return Err(CoreError::kernel(
+                        "BAD_REQUEST",
+                        format!("plugin {name}: unsupported action {action} (install|uninstall)"),
+                    ));
+                }
+                let plugin_json = serde_json::json!({
+                    "plugin_id": plugin_id,
+                    "action": action,
+                });
+                resources.push(PlannedResource::Plugin {
+                    vk_id,
+                    name: name.clone(),
+                    namespace,
+                    plugin_id,
+                    action,
+                    spec_hash: hash_spec("Plugin", &name, &plugin_json),
+                });
+            }
             other => {
                 return Err(CoreError::kernel(
                     "BAD_REQUEST",
@@ -390,8 +456,7 @@ pub(crate) fn apply_manifest(
     )?;
     let control = &kernel.core.control;
 
-    // Plan phase: resolve every Delete target and validate it before any
-    // mutation happens (dryRun included).
+    // Resolve every Delete target before any mutation happens too.
     for resource in &mut resources {
         if let PlannedResource::Delete {
             vk_id,
@@ -417,6 +482,70 @@ pub(crate) fn apply_manifest(
         }
     }
 
+    // Plan phase: every Plugin declaration must pass the same gates
+    // install_plugin / uninstall_plugin enforce (resolve, layer, bridge and
+    // virtual protection, requirements, and trust against the scopes this
+    // manifest leaves in effect) before any mutation is committed.
+    for resource in &resources {
+        let PlannedResource::Plugin {
+            vk_id,
+            plugin_id,
+            action,
+            ..
+        } = resource
+        else {
+            continue;
+        };
+        let id = clevis_kernel_api::VKernelId::parse(vk_id).map_err(|error| {
+            CoreError::kernel("DATA_VALIDATION", format!("invalid vkernel id: {error}"))
+        })?;
+        if plugin_id == clevis_bridge_protocol::BRIDGE_PLUGIN_ID {
+            return Err(CoreError::kernel(
+                "PLUGIN_BOOTSTRAPPED",
+                "plugin-bridge is kernel-bootstrapped for every v-kernel and cannot be installed or uninstalled",
+            ));
+        }
+        if crate::vkernel::virtual_plugins::is_virtual_plugin_id(&kernel.core, plugin_id) {
+            return Err(CoreError::kernel(
+                "PLUGIN_VIRTUAL_PROTECTED",
+                format!(
+                    "plugin {plugin_id} is provisioned automatically by the v-kernel and cannot be installed or uninstalled manually"
+                ),
+            ));
+        }
+        if action == "install" {
+            let controller = crate::instance::InstanceController::new(kernel);
+            let (entry, _revision) = controller.resolve_install_entry(plugin_id)?;
+            if entry.layer != Layer::VKernel {
+                return Err(CoreError::kernel(
+                    "LAYER_MISMATCH",
+                    format!(
+                        "plugin {plugin_id} declares layer {} and cannot be installed as a v-kernel plugin",
+                        entry.layer
+                    ),
+                ));
+            }
+            let record = kernel.core.vk_record(&id).ok_or_else(|| {
+                CoreError::kernel("VKERNEL_NOT_FOUND", format!("v-kernel {id} does not exist"))
+            })?;
+            let meta = kernel
+                .core
+                .meta
+                .lock()
+                .map_err(|_| CoreError::kernel("KERNEL_BUSY", "kernel meta lock poisoned"))?
+                .clone();
+            let available = kernel.core.available_kernel_service_versions();
+            crate::instance::validate_requirements(
+                &entry,
+                &record.kernel_services,
+                &meta.kernel_services,
+                &available,
+            )?;
+            let pending = pending_scopes_for(&resources, vk_id, control)?;
+            check_pending_scope_trust(&entry, &pending)?;
+        }
+    }
+
     let manifest_namespaces: BTreeSet<String> = resources
         .iter()
         .map(|resource| resource.identity().2.to_string())
@@ -427,6 +556,9 @@ pub(crate) fn apply_manifest(
     let mut touched: BTreeSet<String> = BTreeSet::new();
     for resource in &resources {
         let (vk_id, kind, ns, name) = resource.identity();
+        if matches!(resource, PlannedResource::Plugin { .. }) {
+            continue;
+        }
         // Idempotence: same spec hash AND the live row still matches.
         if let Some(hash) = resource.spec_hash() {
             if let Some(record) = control.load_applied(vk_id, kind, ns, name)? {
@@ -535,6 +667,7 @@ pub(crate) fn apply_manifest(
                 });
                 touched.insert(vk_id.clone());
             }
+            PlannedResource::Plugin { .. } => {}
         }
     }
     // Prune: only applied ScopePolicy records of the namespaces that the
@@ -591,6 +724,87 @@ pub(crate) fn apply_manifest(
             }
         }
     }
+    // Plugin kind: declarative install/uninstall through the same
+    // InstanceController pipeline as vkernel.install / vkernel.uninstall.
+    // Attribute mutations above are already committed and reconciled, so a
+    // worker-group scope declared in the same manifest is in effect before
+    // the plugin loads.
+    let mut plugin_applied: Vec<ControlMutation> = Vec::new();
+    for resource in &resources {
+        let PlannedResource::Plugin {
+            vk_id,
+            name,
+            namespace,
+            plugin_id,
+            action,
+            spec_hash,
+        } = resource
+        else {
+            continue;
+        };
+        let id = clevis_kernel_api::VKernelId::parse(vk_id).map_err(|error| {
+            CoreError::kernel("DATA_VALIDATION", format!("invalid vkernel id: {error}"))
+        })?;
+        let installed = kernel
+            .core
+            .vk_record(&id)
+            .map(|record| record.plugins.iter().any(|item| item == plugin_id))
+            .unwrap_or(false);
+        if action == "uninstall"
+            && !installed
+            && control
+                .load_applied(vk_id, "Plugin", namespace, name)?
+                .is_none()
+        {
+            unchanged += 1;
+            continue;
+        }
+        let satisfied = if action == "install" {
+            installed
+        } else {
+            !installed
+        };
+        if satisfied {
+            if let Some(record) = control.load_applied(vk_id, "Plugin", namespace, name)? {
+                if record.spec_hash == *spec_hash {
+                    unchanged += 1;
+                    continue;
+                }
+            }
+        }
+        if !envelope.dry_run {
+            if action == "install" {
+                kernel.install_plugin(&id, plugin_id)?;
+            } else {
+                kernel.uninstall_plugin(&id, plugin_id)?;
+            }
+            plugin_applied.push(ControlMutation::PutApplied {
+                vk_id: vk_id.clone(),
+                kind: "Plugin".into(),
+                namespace: namespace.clone(),
+                name: name.clone(),
+                record: AppliedRecord {
+                    spec_hash: spec_hash.clone(),
+                    applied_at_ms: now_ms(),
+                    target: plugin_id.clone(),
+                },
+            });
+        }
+        applied.push(AppliedItem {
+            kind: "Plugin".into(),
+            name: name.clone(),
+            namespace: namespace.clone(),
+            vkernel: vk_id.clone(),
+            action: if action == "install" {
+                "installed".into()
+            } else {
+                "uninstalled".into()
+            },
+        });
+    }
+    if !envelope.dry_run && !plugin_applied.is_empty() {
+        control.commit_mutations(plugin_applied)?;
+    }
     let outcome = ApplyOutcome {
         dry_run: envelope.dry_run,
         applied,
@@ -598,6 +812,76 @@ pub(crate) fn apply_manifest(
         unchanged,
     };
     serde_json::to_vec(&outcome).map_err(|error| CoreError::kernel("ENCODE", error.to_string()))
+}
+
+fn pending_scopes_for(
+    resources: &[PlannedResource],
+    vk_id: &str,
+    control: &ControlStore,
+) -> Result<std::collections::BTreeMap<String, ScopePolicy>, CoreError> {
+    let mut scopes: std::collections::BTreeMap<String, ScopePolicy> = control
+        .load_scopes_for(vk_id)?
+        .into_iter()
+        .map(|policy| (policy.scope.clone(), policy))
+        .collect();
+    for resource in resources {
+        match resource {
+            PlannedResource::ScopePolicy {
+                vk_id: r_vk,
+                policy,
+                ..
+            } if r_vk == vk_id => {
+                scopes.insert(policy.scope.clone(), policy.clone());
+            }
+            PlannedResource::Delete {
+                vk_id: r_vk,
+                scope: Some(scope),
+                ..
+            } if r_vk == vk_id => {
+                scopes.remove(scope);
+            }
+            _ => {}
+        }
+    }
+    Ok(scopes)
+}
+
+fn check_pending_scope_trust(
+    entry: &super::catalog::CatalogEntry,
+    scopes: &std::collections::BTreeMap<String, ScopePolicy>,
+) -> Result<(), CoreError> {
+    let services: Vec<String> = entry
+        .manifest
+        .effective_services(None)
+        .into_iter()
+        .map(|service| service.effective_path)
+        .collect();
+    for policy in scopes.values() {
+        if !services
+            .iter()
+            .any(|service| clevis_manifest::is_path_within(&policy.scope, service))
+        {
+            continue;
+        }
+        let Some(required) = policy.required_trust.as_deref() else {
+            continue;
+        };
+        let allowed = match required {
+            "system" => entry.trust_class == "system",
+            "trusted" | "untrusted" => true,
+            _ => false,
+        };
+        if !allowed {
+            return Err(CoreError::kernel(
+                "SCOPE_TRUST_DENIED",
+                format!(
+                    "plugin {} is covered by scope {} requiring trust {} but its trust class is {}",
+                    entry.plugin_id, policy.scope, required, entry.trust_class
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn now_ms() -> u64 {

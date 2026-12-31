@@ -826,6 +826,13 @@ impl Kernel {
                 return warnings;
             }
         };
+        // default_grants / required_trust changes must reach the live runtime
+        // even when no execution target changed: recompute the permission
+        // store from the persisted record (grants take effect and revoked
+        // default grants drop).
+        if let Err(error) = controller.reconcile_runtime_permissions(&id, &runtime_view) {
+            warnings.push(format!("scope reconcile {vk_id}: permissions: {error}"));
+        }
         for plugin_id in &reload {
             if !runtime_view
                 .plugins

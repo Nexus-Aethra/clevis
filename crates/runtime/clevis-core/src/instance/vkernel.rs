@@ -228,9 +228,11 @@ impl<'a> InstanceController<'a> {
         &self,
         record: &VKernelRecord,
     ) -> Result<(), CoreError> {
+        let vk_id = record.vk_id()?;
         let plan = self.prepare_vkernel_plan(record)?;
         let mut checked: HashSet<String> = HashSet::new();
         for (plugin_id, entry) in &plan.entries {
+            self.enforce_scope_trust(&vk_id, entry)?;
             let library = self.verify_entry_library(entry, plugin_id)?;
             let spec = build_plugin_spec(entry, entry.trust_class == "system");
             crate::inspect_library(&library, Some(&spec))?;
@@ -240,6 +242,7 @@ impl<'a> InstanceController<'a> {
             if !checked.insert(artifact.plugin_id.clone()) {
                 continue;
             }
+            self.enforce_scope_trust(&vk_id, &artifact.entry)?;
             let library = self.verify_entry_library(&artifact.entry, &artifact.plugin_id)?;
             let spec = build_virtual_artifact_spec(&artifact.entry);
             crate::inspect_library(&library, Some(&spec))?;
@@ -354,6 +357,10 @@ impl<'a> InstanceController<'a> {
                 .cloned()
                 .unwrap_or_else(|| artifact.entry.clone());
             let spec = build_virtual_artifact_spec(&entry);
+            if let Err(error) = self.enforce_scope_trust(&vk_id, &entry) {
+                cleanup_loaded(&runtime, &loaded);
+                return Err(error);
+            }
             if let Err(error) =
                 self.load_entry_into_runtime(&runtime, &entry, spec, &[], &plugin_id)
             {
@@ -378,6 +385,10 @@ impl<'a> InstanceController<'a> {
                 continue;
             }
             let entry = entries.get(&plugin_id).expect("ordered plugin exists");
+            if let Err(error) = self.enforce_scope_trust(&vk_id, entry) {
+                cleanup_loaded(&runtime, &loaded);
+                return Err(error);
+            }
             let system = entry.trust_class == "system";
             let spec = build_plugin_spec(entry, system);
             if let Err(error) = self.load_entry_into_runtime(&runtime, entry, spec, &[], &plugin_id)
@@ -422,6 +433,7 @@ impl<'a> InstanceController<'a> {
                         permissions.grant(role, service.logical_path.clone());
                     }
                 }
+                self.apply_scope_default_grants(&vk_id, entry, &mut permissions)?;
             } else if let Some(handler) = virtual_plan
                 .handlers
                 .iter()
@@ -617,6 +629,102 @@ impl<'a> InstanceController<'a> {
         Ok(reload)
     }
 
+    /// Recomputes and installs the runtime permission store for a running
+    /// instance from the persisted record (persistent grants, cli/host
+    /// grants and scope default_grants). The scope-attribute trigger calls
+    /// this so default_grants changes and revocations on a running instance
+    /// take effect without a restart.
+    pub(crate) fn reconcile_runtime_permissions(
+        &self,
+        vk_id: &VKernelId,
+        runtime_view: &Arc<VKernelRuntime>,
+    ) -> Result<(), CoreError> {
+        let record = self.core().vk_record(vk_id).ok_or_else(|| {
+            CoreError::kernel(
+                "VKERNEL_NOT_FOUND",
+                format!("v-kernel {vk_id} does not exist"),
+            )
+        })?;
+        let plan = self.prepare_vkernel_plan(&record)?;
+        let permissions = self.compute_permissions(vk_id, &plan, &runtime_view.plugins)?;
+        runtime_view.runtime.replace_permissions(permissions);
+        Ok(())
+    }
+    /// Scope policies whose path prefix covers one of the entry's effective
+    /// services (matching the same prefix rule the bridge uses for execution
+    /// targets).
+    pub(crate) fn scope_policies_for(
+        &self,
+        vk_id: &VKernelId,
+        entry: &CatalogEntry,
+    ) -> Result<Vec<super::super::kernel::scope::ScopePolicy>, CoreError> {
+        let policies = self.core().control.load_scopes_for(vk_id.as_str())?;
+        if policies.is_empty() {
+            return Ok(policies);
+        }
+        let services: Vec<String> = entry
+            .manifest
+            .effective_services(None)
+            .into_iter()
+            .map(|service| service.effective_path)
+            .collect();
+        Ok(policies
+            .into_iter()
+            .filter(|policy| {
+                services
+                    .iter()
+                    .any(|service| clevis_manifest::is_path_within(&policy.scope, service))
+            })
+            .collect())
+    }
+
+    /// Enforces the `required_trust` node attribute: a scope that requires
+    /// system trust rejects ordinary entries. Other trust levels are accepted
+    /// because every cataloged entry already passed the trust store check.
+    pub(crate) fn enforce_scope_trust(
+        &self,
+        vk_id: &VKernelId,
+        entry: &CatalogEntry,
+    ) -> Result<(), CoreError> {
+        for policy in self.scope_policies_for(vk_id, entry)? {
+            let Some(required) = policy.required_trust.as_deref() else {
+                continue;
+            };
+            let allowed = match required {
+                "system" => entry.trust_class == "system",
+                "trusted" | "untrusted" => true,
+                _ => false,
+            };
+            if !allowed {
+                return Err(CoreError::kernel(
+                    "SCOPE_TRUST_DENIED",
+                    format!(
+                        "plugin {} is covered by scope {} requiring trust {} but its trust class is {}",
+                        entry.plugin_id, policy.scope, required, entry.trust_class
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the `default_grants` node attribute: every scope covering the
+    /// entry's services grants those paths to the plugin acting as caller.
+    pub(crate) fn apply_scope_default_grants(
+        &self,
+        vk_id: &VKernelId,
+        entry: &CatalogEntry,
+        permissions: &mut PermissionStore,
+    ) -> Result<(), CoreError> {
+        for policy in self.scope_policies_for(vk_id, entry)? {
+            for grant in &policy.default_grants {
+                if let Some(canonical) = clevis_rpc::canonical_grant_path(grant) {
+                    permissions.grant(entry.plugin_id.clone(), canonical);
+                }
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn start_vkernel_locked(&self, vk_id: &VKernelId) -> Result<(), CoreError> {
         let kernel = self.kernel;
         let core = self.core();
@@ -1057,6 +1165,19 @@ impl<'a> InstanceController<'a> {
                 format!("plugin {plugin_id} has no resolved entry in updated v-kernel record"),
             )
         })?;
+        if let Err(error) = self.enforce_scope_trust(vk_id, entry) {
+            let _ = core.audit_event(
+                vk_id.as_str(),
+                "kernel",
+                operation,
+                plugin_id,
+                None,
+                None,
+                error.kernel_code().unwrap_or("error"),
+                &error.to_string(),
+            );
+            return Err(error);
+        }
         let mut loaded_after = runtime_view.plugins.clone();
         if !loaded_after.iter().any(|id| id == plugin_id) {
             loaded_after.push(plugin_id.to_string());
@@ -1287,6 +1408,19 @@ impl<'a> InstanceController<'a> {
                 format!("plugin {changed_id} has no resolved entry in updated v-kernel record"),
             )
         })?;
+        if let Err(error) = self.enforce_scope_trust(vk_id, entry) {
+            let _ = core.audit_event(
+                vk_id.as_str(),
+                "kernel",
+                operation,
+                plugin_id,
+                None,
+                None,
+                error.kernel_code().unwrap_or("error"),
+                &error.to_string(),
+            );
+            return Err(error);
+        }
         if let Err(error) = self.verify_entry_library(entry, changed_id) {
             let _ = core.audit_event(
                 vk_id.as_str(),
@@ -1481,6 +1615,7 @@ impl<'a> InstanceController<'a> {
                         permissions.grant(role, service.logical_path.clone());
                     }
                 }
+                self.apply_scope_default_grants(vk_id, entry, &mut permissions)?;
             } else if let Some(handler) = plan
                 .virtual_plan
                 .handlers
