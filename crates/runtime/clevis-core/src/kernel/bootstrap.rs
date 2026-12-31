@@ -174,9 +174,28 @@ impl Kernel {
         let mut pins = BTreeMap::new();
         let mut repo_revision = record.repo_revision;
         for plugin_id in &record.plugins {
-            let Ok((entry, rev)) = InstanceController::new(self).resolve_install_entry(plugin_id)
-            else {
-                continue;
+            let (entry, rev) = match InstanceController::new(self).resolve_install_entry(plugin_id)
+            {
+                Ok(resolved) => resolved,
+                Err(_) => match self.core.catalog_entry(plugin_id) {
+                    // Installed artifacts provided by the installation's
+                    // plugin directory (for example the bundled UI plugins)
+                    // are not necessarily present in an initialized global
+                    // repository. Upgrade rebinding must refresh their pins
+                    // from the catalog instead of dropping the plugin.
+                    Some(entry) => (entry, None),
+                    None => {
+                        // Never silently drop a selected plugin when its
+                        // entry cannot be resolved here: keep the selection
+                        // and its existing pin so the next start can
+                        // validate it and report the real problem.
+                        if let Some(pin) = record.pins.get(plugin_id) {
+                            plugins.push(plugin_id.clone());
+                            pins.insert(plugin_id.clone(), pin.clone());
+                        }
+                        continue;
+                    }
+                },
             };
             if entry.layer != Layer::VKernel {
                 continue;
