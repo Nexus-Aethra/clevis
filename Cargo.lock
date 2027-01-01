@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "clevis-ui-bridge"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clevis-plugin-sdk",
  "clevis-rpc",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "clevis-ui-renderer"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "clevis-platform",
  "clevis-plugin-sdk",

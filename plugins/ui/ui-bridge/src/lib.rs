@@ -240,7 +240,7 @@ fn generate_bridge_id() -> String {
     )
 }
 
-export_plugin!(UiBridge, "ui-bridge", "0.1.0");
+export_plugin!(UiBridge, "ui-bridge", "0.1.1");
 
 #[cfg(test)]
 mod tests {

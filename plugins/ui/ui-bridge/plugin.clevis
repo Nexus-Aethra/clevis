@@ -1,4 +1,4 @@
-plugin ui-bridge 0.1.0
+plugin ui-bridge 0.1.1
 description UI composition bridge relaying declarative surfaces from contributing plugins to renderers and actions back to owners
 mount /ui/bridge
 concurrency 1
