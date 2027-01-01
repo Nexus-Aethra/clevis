@@ -47,6 +47,7 @@ struct OverlayDrag {
     node_id: String,
     action: Option<String>,
     payload: Option<Value>,
+    modal_backdrop: bool,
 }
 
 #[derive(Clone)]
@@ -512,6 +513,7 @@ impl ClevisUi {
         node_id: String,
         action: Option<String>,
         payload: Option<Value>,
+        modal_backdrop: bool,
     ) {
         self.suppress_actions_until = None;
         self.overlay_drag = Some(OverlayDrag {
@@ -526,6 +528,7 @@ impl ClevisUi {
             node_id,
             action,
             payload,
+            modal_backdrop,
         });
     }
 
@@ -548,6 +551,7 @@ impl ClevisUi {
             drag.height,
             self.last_viewport.0,
             self.last_viewport.1,
+            drag.modal_backdrop,
         );
         let key = drag.key.clone();
         let width = drag.width;
@@ -2807,9 +2811,22 @@ impl Render for ClevisUi {
                 };
                 entries.push((surface, origin));
             }
-            overlay_entries = Vec::new();
-            self.dismiss_targets.clear();
-            self.overlay_drag = None;
+            // Settings surfaces may contribute modal overlays too (for
+            // example confirmation dialogs): collect them from the visible
+            // category exactly like the home branch does, so `UiNode::Overlay`
+            // nodes are not silently dropped.
+            overlay_entries = overlay::collect_overlays(&entries);
+            self.sync_overlay_states(&overlay_entries, viewport_width, viewport_height);
+            self.dismiss_targets = overlay_entries
+                .iter()
+                .filter_map(|spec| {
+                    spec.dismiss_action.as_ref().map(|action| DismissTarget {
+                        origin: spec.origin.clone(),
+                        node_id: spec.node_id.clone(),
+                        action: action.clone(),
+                    })
+                })
+                .collect();
             self.auto_focus_visible_input(&entries, window, cx);
             let category_content = if entries.is_empty() {
                 render_settings_empty(theme)

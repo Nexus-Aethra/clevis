@@ -1176,6 +1176,7 @@ mod tests {
                     motion: None,
                     follow: None,
                     dismiss_action: None,
+                    backdrop: None,
                     children: vec![UiNode::Button {
                         id: "inside".into(),
                         label: "Inside".into(),

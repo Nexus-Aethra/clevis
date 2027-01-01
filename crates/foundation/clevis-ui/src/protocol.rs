@@ -3,6 +3,33 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub const UI_PROTOCOL_VERSION: u32 = 1;
+
+/// Opacity of an [`UiNode::Overlay`] backdrop scrim drawn behind the overlay
+/// and covering the whole window. `1.0` means fully opaque; the default
+/// (`None`) renders no backdrop.
+pub const MAX_OVERLAY_BACKDROP_OPACITY: f32 = 1.0;
+
+/// Optional modal backdrop for [`UiNode::Overlay`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiOverlayBackdrop {
+    /// Scrim opacity in `0.0..=1.0`; the scrim color follows the theme
+    /// (primary text color at the given opacity, inverted against surface).
+    #[serde(default = "default_overlay_backdrop_opacity")]
+    pub opacity: f32,
+    /// Whether clicks on the scrim outside the overlay trigger the overlay's
+    /// `dismiss_action` (default: true).
+    #[serde(default = "default_overlay_backdrop_dismiss")]
+    pub dismiss_on_click: bool,
+}
+
+fn default_overlay_backdrop_opacity() -> f32 {
+    0.35
+}
+
+fn default_overlay_backdrop_dismiss() -> bool {
+    true
+}
 pub const DEFAULT_WINDOW: &str = "main";
 /// Settings surfaces without an explicit category belong to `core`.
 pub const DEFAULT_SETTINGS_CATEGORY: &str = "core";
@@ -541,6 +568,9 @@ pub enum UiNode {
         /// while this overlay is visible (renderer dispatches with no value).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dismiss_action: Option<String>,
+        /// Optional full-window modal scrim drawn behind this overlay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrop: Option<UiOverlayBackdrop>,
         #[serde(default)]
         children: Vec<UiNode>,
     },
