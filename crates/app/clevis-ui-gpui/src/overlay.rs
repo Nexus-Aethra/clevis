@@ -320,6 +320,7 @@ pub(crate) fn clamp_manual_position(
     height: f32,
     window_width: f32,
     window_height: f32,
+    modal_backdrop: bool,
 ) -> (f32, f32) {
     let pose = clamp_to_window(
         OverlayPose {
@@ -331,7 +332,7 @@ pub(crate) fn clamp_manual_position(
         },
         window_width,
         window_height,
-        false,
+        modal_backdrop,
     );
     (pose.x, pose.y)
 }

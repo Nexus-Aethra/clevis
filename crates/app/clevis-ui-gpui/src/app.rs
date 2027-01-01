@@ -47,6 +47,7 @@ struct OverlayDrag {
     node_id: String,
     action: Option<String>,
     payload: Option<Value>,
+    modal_backdrop: bool,
 }
 
 #[derive(Clone)]
@@ -512,6 +513,7 @@ impl ClevisUi {
         node_id: String,
         action: Option<String>,
         payload: Option<Value>,
+        modal_backdrop: bool,
     ) {
         self.suppress_actions_until = None;
         self.overlay_drag = Some(OverlayDrag {
@@ -526,6 +528,7 @@ impl ClevisUi {
             node_id,
             action,
             payload,
+            modal_backdrop,
         });
     }
 
@@ -548,6 +551,7 @@ impl ClevisUi {
             drag.height,
             self.last_viewport.0,
             self.last_viewport.1,
+            drag.modal_backdrop,
         );
         let key = drag.key.clone();
         let width = drag.width;

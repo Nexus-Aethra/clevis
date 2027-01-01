@@ -1290,17 +1290,37 @@ fn overlay_backdrop_is_optional_and_validated() {
     }
     validate_contribution(&contribution(UiSlot::Center, vec![custom])).unwrap();
 
-    let invalid: UiNode = serde_json::from_value(json!({
+    // JSON cannot encode NaN/Infinity (serde_json turns them into null and
+    // f32 deserialization rejects null outright), so out-of-range coverage
+    // uses finite values; the is_finite guard remains defensive for callers
+    // that construct nodes in Rust.
+    for bad in [1.5f32, -0.1] {
+        let node: UiNode = serde_json::from_value(json!({
+            "type": "overlay",
+            "id": "modal3",
+            "width": 200,
+            "height": 100,
+            "backdrop": {"opacity": bad}
+        }))
+        .unwrap();
+        let error = validate_contribution(&contribution(UiSlot::Center, vec![node]))
+            .expect_err(&format!("backdrop opacity {bad} must be rejected"));
+        assert!(error.contains("backdrop opacity"), "{error}");
+    }
+
+    // follow and backdrop are mutually exclusive.
+    let both: UiNode = serde_json::from_value(json!({
         "type": "overlay",
-        "id": "modal3",
+        "id": "modal4",
         "width": 200,
         "height": 100,
-        "backdrop": {"opacity": 1.5}
+        "follow": "other",
+        "backdrop": {}
     }))
     .unwrap();
-    let error = validate_contribution(&contribution(UiSlot::Center, vec![invalid]))
-        .expect_err("backdrop opacity over 1.0 must be rejected");
-    assert!(format!("{error}").contains("backdrop opacity"), "{error}");
+    let error = validate_contribution(&contribution(UiSlot::Center, vec![both]))
+        .expect_err("follow + backdrop must be rejected");
+    assert!(format!("{error}").contains("mutually exclusive"), "{error}");
 }
 #[test]
 fn overlay_nodes_validate_round_trip_and_reject_bad_values() {

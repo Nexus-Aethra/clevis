@@ -1489,6 +1489,7 @@ pub(crate) fn render_overlay(
     let draggable = spec.follow.is_none();
     let key_for_down = spec.key.clone();
     let pose_for_down = tween.pose_at(Instant::now());
+    let modal_for_drag = spec.backdrop.is_some();
     let origin_for_down = spec.origin.clone();
     let node_for_down = spec.node_id.clone();
     let action_for_down = spec.action.clone();
@@ -1508,6 +1509,7 @@ pub(crate) fn render_overlay(
                     node_for_down.clone(),
                     action_for_down.clone(),
                     payload_for_down.clone(),
+                    modal_for_drag,
                 );
             }
             cx.stop_propagation();
@@ -1659,6 +1661,10 @@ pub(crate) fn render_overlay(
         .top(px(0.))
         .w_full()
         .h_full()
+        // Fully modal: block hover, cursor, wheel, mouse-move and the
+        // Windows native titlebar controls underneath the scrim, not just
+        // click dispatch.
+        .occlude()
         .bg(scrim_color)
         .on_mouse_down(
             MouseButton::Left,
@@ -1682,6 +1688,8 @@ pub(crate) fn render_overlay(
     }
     div()
         .absolute()
+        .left(px(0.))
+        .top(px(0.))
         .size_full()
         .child(scrim)
         .child(overlay_element)

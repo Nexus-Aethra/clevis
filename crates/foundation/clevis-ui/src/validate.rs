@@ -572,6 +572,16 @@ fn validate_node(
                         "overlay node {id}: follow must not reference itself"
                     ));
                 }
+                if backdrop.is_some() {
+                    // A follow overlay is positioned beside another overlay
+                    // and is not draggable, so its own box never swallows
+                    // mouse-down; with a backdrop every click on the box
+                    // would hit the scrim and dismiss the modal. The two
+                    // features are mutually exclusive.
+                    return Err(format!(
+                        "overlay node {id}: follow and backdrop are mutually exclusive"
+                    ));
+                }
             }
             if let Some(dismiss_action) = dismiss_action {
                 validate_identifier(dismiss_action, "overlay dismiss action", 64)?;
