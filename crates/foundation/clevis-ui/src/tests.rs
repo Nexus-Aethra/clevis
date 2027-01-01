@@ -973,6 +973,7 @@ fn overlay_node(id: &str, children: Vec<UiNode>) -> UiNode {
         }),
         follow: None,
         dismiss_action: None,
+        backdrop: None,
         motion: Some(UiMotion {
             dx: 4,
             dy: -6,
@@ -1248,6 +1249,60 @@ fn media_nodes_reject_invalid_sources_and_fields() {
 }
 
 #[test]
+fn overlay_backdrop_is_optional_and_validated() {
+    let node: UiNode = serde_json::from_value(json!({
+        "type": "overlay",
+        "id": "modal",
+        "width": 200,
+        "height": 100,
+        "backdrop": {}
+    }))
+    .unwrap();
+    match &node {
+        UiNode::Overlay {
+            backdrop: Some(backdrop),
+            ..
+        } => {
+            assert!((backdrop.opacity - 0.35).abs() < 1e-6);
+            assert!(backdrop.dismiss_on_click);
+        }
+        other => panic!("expected overlay with backdrop, got {other:?}"),
+    }
+    validate_contribution(&contribution(UiSlot::Center, vec![node])).unwrap();
+
+    let custom: UiNode = serde_json::from_value(json!({
+        "type": "overlay",
+        "id": "modal2",
+        "width": 200,
+        "height": 100,
+        "backdrop": {"opacity": 0.5, "dismiss_on_click": false}
+    }))
+    .unwrap();
+    match &custom {
+        UiNode::Overlay {
+            backdrop: Some(backdrop),
+            ..
+        } => {
+            assert_eq!(backdrop.opacity, 0.5);
+            assert!(!backdrop.dismiss_on_click);
+        }
+        other => panic!("expected overlay with custom backdrop, got {other:?}"),
+    }
+    validate_contribution(&contribution(UiSlot::Center, vec![custom])).unwrap();
+
+    let invalid: UiNode = serde_json::from_value(json!({
+        "type": "overlay",
+        "id": "modal3",
+        "width": 200,
+        "height": 100,
+        "backdrop": {"opacity": 1.5}
+    }))
+    .unwrap();
+    let error = validate_contribution(&contribution(UiSlot::Center, vec![invalid]))
+        .expect_err("backdrop opacity over 1.0 must be rejected");
+    assert!(format!("{error}").contains("backdrop opacity"), "{error}");
+}
+#[test]
 fn overlay_nodes_validate_round_trip_and_reject_bad_values() {
     let doc = contribution(
         UiSlot::Center,
@@ -1297,6 +1352,7 @@ fn overlay_nodes_validate_round_trip_and_reject_bad_values() {
             motion: None,
             follow: None,
             dismiss_action: None,
+            backdrop: None,
             children: Vec::new(),
         }
     );

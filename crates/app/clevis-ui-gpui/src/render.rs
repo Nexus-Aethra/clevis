@@ -5,7 +5,7 @@ use crate::model::ActionOrigin;
 use crate::overlay::{apply_easing, lerp_pose, OverlayPose, OverlaySpec, OverlayTween};
 use clevis_ui::{
     UiAlign, UiGraphNode, UiIcon, UiImageFit, UiMediaKind, UiNode, UiScrollAxis, UiTextStyle,
-    UiTone,
+    UiTone, MAX_OVERLAY_BACKDROP_OPACITY,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -1562,7 +1562,7 @@ pub(crate) fn render_overlay(
     };
     let base = div().absolute().child(inner);
     let now = Instant::now();
-    match &spec.motion {
+    let overlay_element: AnyElement = match &spec.motion {
         None => {
             if tween.is_animating(now) && tween.duration_ms > 0 {
                 let from = tween.from;
@@ -1638,7 +1638,54 @@ pub(crate) fn render_overlay(
             })
             .into_any_element()
         }
+    };
+    let Some(backdrop) = &spec.backdrop else {
+        return overlay_element;
+    };
+    // Modal overlays with a backdrop draw a full-window scrim underneath the
+    // overlay box. Clicking the scrim outside the overlay triggers the
+    // overlay's dismiss action when `dismiss_on_click` is enabled; clicks on
+    // the overlay box itself stop propagation in its own handler.
+    let dismiss_on_click = backdrop.dismiss_on_click;
+    let scrim_alpha = backdrop.opacity.clamp(0.0, MAX_OVERLAY_BACKDROP_OPACITY);
+    let dismiss_for_click = spec.dismiss_action.clone();
+    let dismiss_for_cursor = spec.dismiss_action.clone();
+    let origin = spec.origin.clone();
+    let node_id = spec.node_id.clone();
+    let scrim_color = theme.text_primary().opacity(scrim_alpha);
+    let mut scrim = div()
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .w_full()
+        .h_full()
+        .bg(scrim_color)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event, _window, cx| {
+                if dismiss_on_click {
+                    if let Some(action) = &dismiss_for_click {
+                        this.on_node_action(
+                            origin.clone(),
+                            node_id.clone(),
+                            action.clone(),
+                            None,
+                            cx,
+                        );
+                    }
+                }
+                cx.stop_propagation();
+            }),
+        );
+    if dismiss_on_click && dismiss_for_cursor.is_some() {
+        scrim = scrim.cursor_pointer();
     }
+    div()
+        .absolute()
+        .size_full()
+        .child(scrim)
+        .child(overlay_element)
+        .into_any_element()
 }
 
 fn render_graph(

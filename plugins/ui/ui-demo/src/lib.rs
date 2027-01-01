@@ -304,6 +304,7 @@ fn build_pet(pet_clicks: u64) -> UiContribution {
             }),
             follow: None,
             dismiss_action: None,
+            backdrop: None,
             children: vec![
                 UiNode::Svg {
                     id: "demo.pet.image".into(),

@@ -519,6 +519,7 @@ fn validate_node(
             motion,
             follow,
             dismiss_action,
+            backdrop,
             children,
             ..
         } => {
@@ -574,6 +575,15 @@ fn validate_node(
             }
             if let Some(dismiss_action) = dismiss_action {
                 validate_identifier(dismiss_action, "overlay dismiss action", 64)?;
+            }
+            if let Some(backdrop) = backdrop {
+                if !backdrop.opacity.is_finite()
+                    || !(0.0..=MAX_OVERLAY_BACKDROP_OPACITY).contains(&backdrop.opacity)
+                {
+                    return Err(format!(
+                        "overlay node {id}: backdrop opacity must be 0.0..={MAX_OVERLAY_BACKDROP_OPACITY}"
+                    ));
+                }
             }
             if let Some(animation) = animation {
                 if !(1..=10_000).contains(&animation.duration_ms) {

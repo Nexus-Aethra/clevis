@@ -6,7 +6,7 @@
 
 use crate::interaction::element_key_for;
 use crate::model::ActionOrigin;
-use clevis_ui::{UiAnchor, UiAnimation, UiEasing, UiMotion, UiNode, UiSurface};
+use clevis_ui::{UiAnchor, UiAnimation, UiEasing, UiMotion, UiNode, UiOverlayBackdrop, UiSurface};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -33,6 +33,7 @@ pub(crate) struct OverlaySpec {
     pub(crate) motion: Option<UiMotion>,
     pub(crate) follow: Option<String>,
     pub(crate) dismiss_action: Option<String>,
+    pub(crate) backdrop: Option<UiOverlayBackdrop>,
     pub(crate) children: Vec<UiNode>,
     pub(crate) order: i32,
     pub(crate) slot_rank: u8,
@@ -231,6 +232,7 @@ fn walk_overlays(
         motion,
         follow,
         dismiss_action,
+        backdrop,
         children,
     } = node
     {
@@ -255,6 +257,7 @@ fn walk_overlays(
             motion: motion.clone(),
             follow: follow.clone(),
             dismiss_action: dismiss_action.clone(),
+            backdrop: backdrop.clone(),
             children: children.clone(),
             order,
             slot_rank,
@@ -273,11 +276,22 @@ fn walk_overlays(
 /// Window-resident overlays never cover the bottom-left settings gear.
 pub(crate) const SETTINGS_KEEP_OUT: f32 = 84.0;
 
-fn clamp_to_window(mut pose: OverlayPose, window_width: f32, window_height: f32) -> OverlayPose {
+fn clamp_to_window(
+    mut pose: OverlayPose,
+    window_width: f32,
+    window_height: f32,
+    modal_backdrop: bool,
+) -> OverlayPose {
     pose.width = pose.width.min(window_width.max(1.0));
     pose.height = pose.height.min(window_height.max(1.0));
     pose.x = pose.x.clamp(0.0, (window_width - pose.width).max(0.0));
     pose.y = pose.y.clamp(0.0, (window_height - pose.height).max(0.0));
+    if modal_backdrop {
+        // A full-window modal scrim is exempt from the settings-gear
+        // keep-out: the gear renders above the overlay layer and stays
+        // clickable on top of the backdrop.
+        return pose;
+    }
     let keep_x = SETTINGS_KEEP_OUT.min(window_width);
     let keep_top = (window_height - SETTINGS_KEEP_OUT).max(0.0);
     let overlaps_keep_out =
@@ -317,6 +331,7 @@ pub(crate) fn clamp_manual_position(
         },
         window_width,
         window_height,
+        false,
     );
     (pose.x, pose.y)
 }
@@ -366,7 +381,12 @@ pub(crate) fn compute_poses(
             if let Some(target_index) = target_index {
                 if visiting.contains(&target_index) || visiting.contains(&index) {
                     let fallback = compute_pose(spec, window_width, window_height);
-                    let clamped = clamp_to_window(fallback, window_width, window_height);
+                    let clamped = clamp_to_window(
+                        fallback,
+                        window_width,
+                        window_height,
+                        spec.backdrop.is_some(),
+                    );
                     memo.insert(index, clamped);
                     return clamped;
                 }
@@ -420,6 +440,7 @@ pub(crate) fn compute_poses(
             },
             window_width,
             window_height,
+            spec.backdrop.is_some(),
         );
         memo.insert(index, pose);
         pose
@@ -472,6 +493,7 @@ mod tests {
             motion: None,
             follow: None,
             dismiss_action: None,
+            backdrop: None,
             children: Vec::new(),
             order: 0,
             slot_rank: 2,
@@ -674,6 +696,7 @@ mod tests {
             motion: None,
             follow: None,
             dismiss_action: None,
+            backdrop: None,
             children,
         }
     }
@@ -697,6 +720,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn modal_backdrop_is_exempt_from_settings_gear_keep_out() {
+        let mut modal = spec(300, 200, UiAnchor::BottomLeft, 0, 0, 1.0);
+        modal.backdrop = Some(UiOverlayBackdrop {
+            opacity: 0.4,
+            dismiss_on_click: true,
+        });
+        let poses = compute_poses(&[modal.clone()], 800.0, 600.0, &BTreeMap::new());
+        let pose = poses.get("local:overlay").unwrap();
+        assert_eq!((pose.x, pose.y), (0.0, 400.0));
+
+        // A plain (non-modal) overlay anchored in the same corner is nudged
+        // clear of the bottom-left settings gear.
+        modal.backdrop = None;
+        let poses = compute_poses(&[modal], 800.0, 600.0, &BTreeMap::new());
+        let pose = poses.get("local:overlay").unwrap();
+        assert_eq!(pose.x, SETTINGS_KEEP_OUT);
+    }
     #[test]
     fn collect_overlays_extracts_nested_specs_and_sorts_them() {
         let button = UiNode::Button {
@@ -734,6 +775,7 @@ mod tests {
             }),
             follow: None,
             dismiss_action: None,
+            backdrop: None,
             // A nested overlay inside an overlay must not be hoisted.
             children: vec![button.clone(), overlay_node("hidden-nested", 9, Vec::new())],
         };
