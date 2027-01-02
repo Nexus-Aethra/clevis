@@ -394,9 +394,11 @@ inline int write_bytes(const std::vector<std::uint8_t>& bytes,
 
 class HostContext {
  public:
-  HostContext(const HostApi* api, void* host_ctx) : api_(api), ctx_(host_ctx) {}
+  // Copies the HostApi table by value: the host's table pointer passed to
+  // create() does not have to outlive the create call.
+  HostContext(const HostApi& api, void* host_ctx) : api_(api), ctx_(host_ctx) {}
 
-  const HostApi* api() const { return api_; }
+  const HostApi* api() const { return &api_; }
   void* raw_ctx() const { return ctx_; }
 
   // Simple `(ctx, out, cap, len)` callbacks: caller_id, caller_mount,
@@ -452,17 +454,17 @@ class HostContext {
   }
 
   std::string caller_id() const {
-    auto bytes = read_simple(api_->caller_id);
+    auto bytes = read_simple(api_.caller_id);
     return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   }
 
   std::string caller_mount() const {
-    auto bytes = read_simple(api_->caller_mount);
+    auto bytes = read_simple(api_.caller_mount);
     return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   }
 
   std::string vkernel_id() const {
-    auto bytes = read_simple(api_->vkernel_id);
+    auto bytes = read_simple(api_.vkernel_id);
     return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   }
 
@@ -472,7 +474,7 @@ class HostContext {
     std::vector<std::uint8_t> buffer(cap);
     for (int attempt = 0; attempt < 8; ++attempt) {
       std::size_t len = 0;
-      int rc = api_->state_get(
+      int rc = api_.state_get(
           ctx_, reinterpret_cast<const std::uint8_t*>(key.data()), key.size(),
           buffer.data(), buffer.size(), &len);
       if (rc == STATUS_OK) {
@@ -492,31 +494,31 @@ class HostContext {
   }
 
   int state_set(const std::string& key, const std::vector<std::uint8_t>& value) const {
-    return api_->state_set(
+    return api_.state_set(
         ctx_, reinterpret_cast<const std::uint8_t*>(key.data()), key.size(),
         value.empty() ? nullptr : value.data(), value.size());
   }
 
   int state_delete(const std::string& key) const {
-    return api_->state_delete(
+    return api_.state_delete(
         ctx_, reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
   }
 
   std::vector<std::uint8_t> kernel_data_call(
       const std::vector<std::uint8_t>& request, int* status_out = nullptr) const {
-    return read_request_buffer(api_->kernel_data_call, request, status_out);
+    return read_request_buffer(api_.kernel_data_call, request, status_out);
   }
 
   std::vector<std::uint8_t> bridge_call(
       const std::vector<std::uint8_t>& request, int* status_out = nullptr) const {
-    return read_request_buffer(api_->bridge_call, request, status_out);
+    return read_request_buffer(api_.bridge_call, request, status_out);
   }
 
   // Invoke another interface through the host gateway. `request` is an encoded
   // RpcRequest; the returned bytes are the encoded RpcResponse.
   std::vector<std::uint8_t> invoke_raw(
       const std::vector<std::uint8_t>& request, int* status_out = nullptr) const {
-    return read_request_buffer(api_->invoke, request, status_out);
+    return read_request_buffer(api_.invoke, request, status_out);
   }
 
   std::vector<std::uint8_t> kernel_service_call(
@@ -529,7 +531,7 @@ class HostContext {
     const std::uint8_t* in = payload.empty() ? nullptr : payload.data();
     for (int attempt = 0; attempt < 8; ++attempt) {
       std::size_t len = 0;
-      int rc = api_->kernel_service_call(
+      int rc = api_.kernel_service_call(
           ctx_, svc, service.size(), meth, method.size(), in, payload.size(),
           buffer.data(), buffer.size(), &len);
       if (rc == STATUS_OK) {
@@ -549,7 +551,7 @@ class HostContext {
   }
 
  private:
-  const HostApi* api_;
+  HostApi api_;
   void* ctx_;
 };
 
@@ -671,7 +673,7 @@ inline PluginDescriptor make_descriptor(const char* plugin_id,
       return nullptr;                                                             \
     }                                                                             \
     try {                                                                         \
-      ::clevis::plugin::HostContext host(host_api, host_ctx);                      \
+      ::clevis::plugin::HostContext host(*host_api, host_ctx);                      \
       std::vector<std::uint8_t> config;                                            \
       if (config_len > 0) {                                                       \
         config.assign(config_ptr, config_ptr + config_len);                       \

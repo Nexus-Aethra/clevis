@@ -170,6 +170,9 @@ struct WorkerInstance {
     instance: *mut c_void,
     _ctx: Box<WorkerHostCtx>,
     _library: Arc<WorkerLibrary>,
+    /// Boxed so plugins that keep a `HostApi` pointer (rather than copying
+    /// the table) still see a valid table after `create` returns.
+    _host_api: Box<HostApi>,
 }
 
 unsafe impl Send for WorkerInstance {}
@@ -445,10 +448,10 @@ fn load_plugin(
         pending_stream_chunk: Mutex::new(None),
         pending_event: Mutex::new(None),
     });
-    let host = worker_host_api();
+    let host = Box::new(worker_host_api());
     let instance = unsafe {
         (api.create)(
-            &host,
+            host.as_ref(),
             host_ctx.as_ref() as *const WorkerHostCtx as *mut c_void,
             spec.config.as_ptr(),
             spec.config.len(),
@@ -465,6 +468,7 @@ fn load_plugin(
         instance,
         _ctx: host_ctx,
         _library: shared_library,
+        _host_api: host,
     };
     Ok(PluginSlot {
         instance: Mutex::new(wrapped),

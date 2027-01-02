@@ -579,7 +579,7 @@ descriptor 为静态、进程生命周期数据，由导出的 `clevis_plugin_de
     unmap_shared(...)
     deactivate(instance_handle)
 
-可选方法使用 Option 函数指针，通过 capability bits 协商。
+可选方法使用 Option 函数指针，通过 capability bits 协商。宿主保证 `host_api` 表在插件实例从 `create` 到 `destroy` 的整个生命周期内地址有效（loader 与 worker 都把表 Box 在实例结构里）；插件侧同样应复制该表而不是保存宿主栈上的指针，C++ SDK 的 `HostContext` 按值持有 `HostApi`。
 
 ### 8.4 Buffer 规则
 

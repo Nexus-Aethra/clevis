@@ -1,5 +1,5 @@
 use clevis_abi::{
-    negotiate_host_api, PluginApi, PluginDescriptor, PluginDescriptorFn, PluginEntryFn,
+    negotiate_host_api, HostApi, PluginApi, PluginDescriptor, PluginDescriptorFn, PluginEntryFn,
     ABI_VERSION, CAP_KERNEL_SERVICE, CAP_SYNC, HOST_API_VERSION, PLUGIN_DESCRIPTOR_SYMBOL,
     PLUGIN_ENTRY_SYMBOL, STATUS_BUFFER_TOO_SMALL, STATUS_CANCELLED, STATUS_NOT_FOUND,
     STATUS_NOT_SUPPORTED, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_TIMEOUT,
@@ -41,6 +41,9 @@ pub(crate) struct PluginInstance {
     api: PluginApi,
     instance: *mut c_void,
     _host_ctx: Box<HostCallContext>,
+    /// Boxed so plugins that keep a `HostApi` pointer (rather than copying
+    /// the table) still see a valid table after `create` returns.
+    _host_api: Box<HostApi>,
 }
 
 unsafe impl Send for PluginInstance {}
@@ -262,10 +265,10 @@ impl NativeLoader {
                 generation_id,
                 home_vkernel: runtime.vkernel_id().cloned(),
             });
-            let host = host_api();
+            let host = Box::new(host_api());
             let instance = unsafe {
                 (api.create)(
-                    &host,
+                    host.as_ref(),
                     host_ctx.as_ref() as *const HostCallContext as *mut c_void,
                     config.as_ptr(),
                     config.len(),
@@ -282,6 +285,7 @@ impl NativeLoader {
                 api,
                 instance,
                 _host_ctx: host_ctx,
+                _host_api: host,
             });
         }
         Ok(LoadedPlugin {
