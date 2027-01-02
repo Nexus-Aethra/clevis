@@ -199,6 +199,13 @@ mod tests {
             3
         );
 
+        // Appending after the startup checkpoint keeps the WAL usable and
+        // continues the sequence.
+        let mut post = AuditLog::open_with_retention(control.clone(), 3, 2).unwrap();
+        assert_eq!(append_one(&mut post).seq, 13);
+        assert_eq!(control.latest_audit_seq().unwrap(), Some(13));
+
+        drop(post);
         drop(pruned);
         drop(reopened);
         drop(log);

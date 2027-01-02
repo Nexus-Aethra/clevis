@@ -127,11 +127,24 @@ impl AdminPollControl {
     }
 
     fn snapshot(&self) -> (u64, u64, u64, Option<String>) {
-        let view = self.view.lock().ok().and_then(|view| view.clone());
-        let admin = self.admin_generation.load(Ordering::Relaxed);
-        let kernel = self.kernel_generation.load(Ordering::Relaxed);
-        let view_generation = self.view_generation.load(Ordering::Relaxed);
-        (admin, kernel, view_generation, view)
+        // Keep the view guard alive while reading the generations: set_view
+        // updates the view and bumps the generations under the same lock,
+        // so the snapshot can never pair a stale view with a consumed
+        // generation.
+        match self.view.lock() {
+            Ok(view) => (
+                self.admin_generation.load(Ordering::Relaxed),
+                self.kernel_generation.load(Ordering::Relaxed),
+                self.view_generation.load(Ordering::Relaxed),
+                view.clone(),
+            ),
+            Err(_) => (
+                self.admin_generation.load(Ordering::Relaxed),
+                self.kernel_generation.load(Ordering::Relaxed),
+                self.view_generation.load(Ordering::Relaxed),
+                None,
+            ),
+        }
     }
 }
 
