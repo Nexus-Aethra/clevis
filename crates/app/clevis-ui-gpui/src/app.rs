@@ -130,6 +130,12 @@ pub struct ClevisUi {
     markdown_reasoning_closed: BTreeSet<String>,
     media_cache: RefCell<BTreeMap<u64, Arc<gpui::Image>>>,
     overlay_states: BTreeMap<String, OverlayTween>,
+    /// Overlays that left the surface tree and are still fading out.
+    exiting_overlays: BTreeMap<String, overlay::ExitingOverlay>,
+    /// Last synced spec per active overlay key (source for exit ghosts).
+    overlay_specs: BTreeMap<String, OverlaySpec>,
+    /// Whether the previous rendered frame showed the settings window.
+    last_overlay_window: Option<bool>,
     overlay_manual_positions: BTreeMap<String, (f32, f32)>,
     overlay_drag: Option<OverlayDrag>,
     suppress_actions_until: Option<Instant>,
@@ -354,6 +360,9 @@ impl ClevisUi {
             markdown_reasoning_closed: BTreeSet::new(),
             media_cache: RefCell::new(BTreeMap::new()),
             overlay_states: BTreeMap::new(),
+            exiting_overlays: BTreeMap::new(),
+            overlay_specs: BTreeMap::new(),
+            last_overlay_window: None,
             overlay_manual_positions: BTreeMap::new(),
             overlay_drag: None,
             suppress_actions_until: None,
@@ -465,39 +474,44 @@ impl ClevisUi {
         overlays: &[OverlaySpec],
         width: f32,
         height: f32,
+        animate: bool,
+        allow_exit: bool,
+        cx: &mut Context<Self>,
     ) {
         let now = Instant::now();
         let poses = overlay::compute_poses(overlays, width, height, &self.overlay_manual_positions);
-        for spec in overlays {
-            let Some(target) = poses.get(&spec.key).copied() else {
-                continue;
-            };
-            match self.overlay_states.get_mut(&spec.key) {
-                Some(tween) => {
-                    if spec.follow.is_some()
-                        || self
-                            .overlay_drag
-                            .as_ref()
-                            .map(|drag| drag.key == spec.key)
-                            .unwrap_or(false)
-                    {
-                        tween.from = target;
-                        tween.to = target;
-                        tween.duration_ms = 0;
-                        tween.generation = tween.generation.wrapping_add(1);
-                        tween.started_at = now;
-                    } else {
-                        tween.retarget(target, &spec.animation, now);
+        let dragging_key = self.overlay_drag.as_ref().map(|drag| drag.key.clone());
+        if let Some(delay) = overlay::update_overlay_states(
+            &mut self.overlay_states,
+            &mut self.exiting_overlays,
+            &mut self.overlay_specs,
+            overlays,
+            &poses,
+            animate,
+            allow_exit,
+            dragging_key.as_deref(),
+            now,
+        ) {
+            let wait = delay + Duration::from_millis(80);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |ui, cx| {
+                    if ui.prune_exiting_overlays() {
+                        cx.notify();
                     }
-                }
-                None => {
-                    self.overlay_states
-                        .insert(spec.key.clone(), OverlayTween::new(target));
-                }
-            }
+                });
+            })
+            .detach();
         }
-        let active: BTreeSet<String> = overlays.iter().map(|spec| spec.key.clone()).collect();
-        self.overlay_states.retain(|key, _| active.contains(key));
+    }
+
+    /// Removes finished exit ghosts; returns whether anything was removed.
+    fn prune_exiting_overlays(&mut self) -> bool {
+        let now = Instant::now();
+        let before = self.exiting_overlays.len();
+        self.exiting_overlays
+            .retain(|_, ghost| ghost.tween.is_animating(now));
+        self.exiting_overlays.len() != before
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2692,6 +2706,8 @@ impl Render for ClevisUi {
         };
         let theme = self.theme;
         let settings_visible = self.settings.is_visible();
+        let settings_window_switched = self.last_overlay_window != Some(settings_visible);
+        self.last_overlay_window = Some(settings_visible);
         let local: Vec<UiSurface> = if settings_visible {
             let view = self.admin_view();
             admin::local_surfaces(&view)
@@ -2816,7 +2832,15 @@ impl Render for ClevisUi {
             // category exactly like the home branch does, so `UiNode::Overlay`
             // nodes are not silently dropped.
             overlay_entries = overlay::collect_overlays(&entries);
-            self.sync_overlay_states(&overlay_entries, viewport_width, viewport_height);
+            let animate = !cx.reduce_motion();
+            self.sync_overlay_states(
+                &overlay_entries,
+                viewport_width,
+                viewport_height,
+                animate,
+                !settings_window_switched,
+                cx,
+            );
             self.dismiss_targets = overlay_entries
                 .iter()
                 .filter_map(|spec| {
@@ -2871,7 +2895,15 @@ impl Render for ClevisUi {
                 entries.push((surface, origin));
             }
             overlay_entries = overlay::collect_overlays(&entries);
-            self.sync_overlay_states(&overlay_entries, viewport_width, viewport_height);
+            let animate = !cx.reduce_motion();
+            self.sync_overlay_states(
+                &overlay_entries,
+                viewport_width,
+                viewport_height,
+                animate,
+                !settings_window_switched,
+                cx,
+            );
             self.dismiss_targets = overlay_entries
                 .iter()
                 .filter_map(|spec| {
@@ -2907,9 +2939,31 @@ impl Render for ClevisUi {
         for spec in &overlay_entries {
             if let Some(tween) = self.overlay_states.get(&spec.key) {
                 root = root.child(render::render_overlay(
-                    spec, tween, &*self, theme, graph_view, cx,
+                    spec, tween, &*self, theme, graph_view, cx, false,
                 ));
             }
+        }
+        let mut ghosts: Vec<&overlay::ExitingOverlay> = self.exiting_overlays.values().collect();
+        ghosts.sort_by(|a, b| {
+            a.spec
+                .z
+                .cmp(&b.spec.z)
+                .then_with(|| a.spec.slot_rank.cmp(&b.spec.slot_rank))
+                .then_with(|| a.spec.order.cmp(&b.spec.order))
+                .then_with(|| a.spec.owner_key.cmp(&b.spec.owner_key))
+                .then_with(|| a.spec.surface_key.cmp(&b.spec.surface_key))
+                .then_with(|| a.spec.node_id.cmp(&b.spec.node_id))
+        });
+        for ghost in ghosts {
+            root = root.child(render::render_overlay(
+                &ghost.spec,
+                &ghost.tween,
+                &*self,
+                theme,
+                graph_view,
+                cx,
+                true,
+            ));
         }
         root.child(self.render_settings_orb(cx))
     }
