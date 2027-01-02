@@ -96,26 +96,42 @@ pub enum WorkerEvent {
 /// never delay RemoteAction dispatch or surface sync.
 #[derive(Default)]
 struct AdminPollControl {
-    generation: AtomicU64,
+    admin_generation: AtomicU64,
+    kernel_generation: AtomicU64,
+    view_generation: AtomicU64,
     view: std::sync::Mutex<Option<String>>,
 }
 
 impl AdminPollControl {
+    /// Refreshes both admin and kernel views.
     fn bump(&self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.admin_generation.fetch_add(1, Ordering::Relaxed);
+        self.kernel_generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Refreshes only the admin view (used after package builds, matching
+    /// the previous single-thread loop).
+    fn bump_admin(&self) {
+        self.admin_generation.fetch_add(1, Ordering::Relaxed);
     }
 
     fn set_view(&self, id: Option<String>) {
         if let Ok(mut view) = self.view.lock() {
             *view = id;
+            // Every explicit view selection refreshes both views and resets
+            // the cached plugin tree, even when the id is unchanged.
+            self.view_generation.fetch_add(1, Ordering::Relaxed);
+            self.admin_generation.fetch_add(1, Ordering::Relaxed);
+            self.kernel_generation.fetch_add(1, Ordering::Relaxed);
         }
-        self.bump();
     }
 
-    fn snapshot(&self) -> (u64, Option<String>) {
-        let generation = self.generation.load(Ordering::Relaxed);
+    fn snapshot(&self) -> (u64, u64, u64, Option<String>) {
         let view = self.view.lock().ok().and_then(|view| view.clone());
-        (generation, view)
+        let admin = self.admin_generation.load(Ordering::Relaxed);
+        let kernel = self.kernel_generation.load(Ordering::Relaxed);
+        let view_generation = self.view_generation.load(Ordering::Relaxed);
+        (admin, kernel, view_generation, view)
     }
 }
 
@@ -139,7 +155,11 @@ pub fn spawn_worker(
     let handle = thread::Builder::new()
         .name("clevis-ui-worker".into())
         .spawn(move || {
+            let poll_stop = stop.clone();
             run_worker(client, command_rx, event_tx, stop, poll_control);
+            // Don't rely on the app's Drop to stop the poller if the event
+            // channel closes first.
+            poll_stop.store(true, Ordering::Relaxed);
             let _ = poller.join();
         })
         .expect("spawn ui worker");
@@ -473,27 +493,33 @@ fn run_admin_poller(
     let mut last_launch_error: Option<String> = None;
     let mut last_kernel = KernelUiState::default();
     let mut kernel_sent = false;
-    let mut last_generation = 0u64;
+    let mut last_admin_generation = 0u64;
+    let mut last_kernel_generation = 0u64;
+    let mut last_view_generation = 0u64;
     let mut last_view: Option<String> = None;
 
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let (generation, view) = control.snapshot();
-        if generation != last_generation || view != last_view {
-            let view_changed = view != last_view;
-            last_generation = generation;
-            last_view = view;
-            next_admin_poll = Instant::now();
-            if view_changed {
-                last_kernel.plugin_tree = None;
-                last_kernel.plugin_tree_error = None;
-            }
-            next_kernel_poll = Instant::now();
-        }
-
+        let (admin_generation, kernel_generation, view_generation, view) = control.snapshot();
         let now = Instant::now();
+        if admin_generation != last_admin_generation {
+            last_admin_generation = admin_generation;
+            next_admin_poll = now;
+        }
+        if view_generation != last_view_generation {
+            last_view_generation = view_generation;
+            last_kernel.plugin_tree = None;
+            last_kernel.plugin_tree_error = None;
+            next_kernel_poll = now;
+        }
+        if kernel_generation != last_kernel_generation {
+            last_kernel_generation = kernel_generation;
+            next_kernel_poll = now;
+        }
+        last_view = view;
+
         if now >= next_admin_poll {
             let admin_result = fetch_admin(&client, last_view.as_deref());
             let launch_result = fetch_launch(&client);
@@ -669,7 +695,7 @@ fn run_worker(
                     ) {
                         return;
                     }
-                    poll_control.bump();
+                    poll_control.bump_admin();
                 }
                 WorkerCommand::PasteImage {
                     owner,
@@ -1086,18 +1112,29 @@ mod tests {
     }
 
     #[test]
-    fn admin_poll_control_tracks_view_and_generation() {
+    fn admin_poll_control_tracks_view_and_generations() {
         let control = AdminPollControl::default();
-        let (generation, view) = control.snapshot();
-        assert_eq!(generation, 0);
+        let (admin, kernel, view_gen, view) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (0, 0, 0));
         assert_eq!(view, None);
+
         control.set_view(Some("alpha".into()));
-        let (generation, view) = control.snapshot();
-        assert_eq!(generation, 1);
+        let (admin, kernel, view_gen, view) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (1, 1, 1));
         assert_eq!(view.as_deref(), Some("alpha"));
+
         control.bump();
-        let (generation, view) = control.snapshot();
-        assert_eq!(generation, 2);
+        let (admin, kernel, view_gen, _) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (2, 2, 1));
+
+        control.bump_admin();
+        let (admin, kernel, view_gen, _) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (3, 2, 1));
+
+        // Re-selecting the same view still forces a plugin-tree reset.
+        control.set_view(Some("alpha".into()));
+        let (admin, kernel, view_gen, view) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (4, 3, 2));
         assert_eq!(view.as_deref(), Some("alpha"));
     }
 

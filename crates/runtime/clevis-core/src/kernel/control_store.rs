@@ -689,15 +689,24 @@ impl ControlStore {
         let mut latest = None;
         self.store
             .visit_rows_rev(TABLE_AUDIT, |key, _value| {
-                if key.len() == 8 {
-                    latest = Some(u64::from_be_bytes([
-                        key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
-                    ]));
+                if let Ok(bytes) = <[u8; 8]>::try_from(key) {
+                    latest = Some(u64::from_be_bytes(bytes));
+                    return false;
                 }
-                false
+                // Skip malformed non-8-byte keys instead of misreading the table.
+                true
             })
             .map_err(|error| map_store_error(CODE_AUDIT_CORRUPT, "read latest audit seq", error))?;
         Ok(latest)
+    }
+
+    /// Writes a full snapshot and truncates the WAL. Callers use this after
+    /// large deletions so replay does not have to re-apply them forever.
+    pub fn checkpoint(&self) -> Result<(), CoreError> {
+        let _guard = self.lock_writer()?;
+        self.store.checkpoint().map_err(|error| {
+            map_store_error(CODE_META_WRITE, "checkpoint kernel control store", error)
+        })
     }
 
     /// Deletes the oldest audit rows until at most `keep` remain, returning
