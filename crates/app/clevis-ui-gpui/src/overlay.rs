@@ -9,10 +9,17 @@ use crate::model::ActionOrigin;
 use clevis_ui::{UiAnchor, UiAnimation, UiEasing, UiMotion, UiNode, UiOverlayBackdrop, UiSurface};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const TWEEN_EPSILON: f32 = 0.01;
 const DEFAULT_ANIMATION_MS: u32 = 240;
+
+/// Process-wide token making every animated tween's animation id unique.
+/// GPUI keys element AnimationState by (element id, type): reusing the same
+/// `key:generation` across enter/exit/resume transitions would inherit a
+/// stale animation start and fast-forward the new tween.
+static NEXT_ANIMATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
 pub(crate) struct OverlaySpec {
@@ -85,7 +92,7 @@ impl OverlayTween {
             to,
             duration_ms: animation.duration_ms,
             easing: animation.easing,
-            generation: 1,
+            generation: NEXT_ANIMATION_GENERATION.fetch_add(1, Ordering::Relaxed),
             started_at: now,
         }
     }
@@ -483,8 +490,9 @@ pub(crate) fn compute_poses(
     result
 }
 
-/// Duration of the fade/scale transition applied when an overlay first
-/// appears and when it leaves the surface tree (0.96 -> 1.0 -> 0.96).
+/// Scale factor applied at the start of an enter tween and at the end of an
+/// exit tween (0.96 -> 1.0 -> 0.96); the duration comes from the overlay's
+/// `animation` field.
 pub(crate) const OVERLAY_ANIMATION_SCALE: f32 = 0.96;
 
 /// An overlay that vanished from the surface tree but is still fading out.
@@ -521,11 +529,17 @@ pub(crate) fn update_overlay_states(
     overlays: &[OverlaySpec],
     poses: &BTreeMap<String, OverlayPose>,
     animate: bool,
+    allow_exit: bool,
     dragging_key: Option<&str>,
     now: Instant,
 ) -> Option<Duration> {
     let active: BTreeSet<String> = overlays.iter().map(|spec| spec.key.clone()).collect();
-    // Drop ghosts whose fade-out finished or whose key is active again.
+    if !animate {
+        // Reduced motion: never keep ghosts around; removals take effect now.
+        exiting.clear();
+    }
+    // Drop ghosts whose fade-out finished (active keys are cancelled below
+    // when they reappear and resume from the ghost pose).
     exiting.retain(|_, ghost| ghost.tween.is_animating(now));
 
     for spec in overlays {
@@ -576,7 +590,7 @@ pub(crate) fn update_overlay_states(
         let Some(spec) = specs.remove(&key) else {
             continue;
         };
-        if animate && spec.animation.duration_ms > 0 {
+        if animate && allow_exit && spec.animation.duration_ms > 0 {
             let current = tween.pose_at(now);
             let exit_tween =
                 OverlayTween::animated(current, hidden_pose(current), &spec.animation, now);
@@ -894,6 +908,7 @@ mod tests {
             std::slice::from_ref(&spec),
             &poses,
             true,
+            true,
             None,
             now,
         );
@@ -932,6 +947,7 @@ mod tests {
             &overlays,
             &poses,
             false,
+            true,
             None,
             now,
         );
@@ -947,6 +963,7 @@ mod tests {
             &mut specs,
             &overlays,
             &poses,
+            true,
             true,
             None,
             now,
@@ -970,6 +987,7 @@ mod tests {
             std::slice::from_ref(&spec),
             &poses,
             true,
+            true,
             None,
             now,
         );
@@ -980,6 +998,7 @@ mod tests {
             &mut specs,
             &[],
             &BTreeMap::new(),
+            true,
             true,
             None,
             later,
@@ -1007,6 +1026,7 @@ mod tests {
                 &[],
                 &BTreeMap::new(),
                 true,
+                true,
                 None,
                 done,
             ),
@@ -1030,6 +1050,7 @@ mod tests {
             std::slice::from_ref(&spec),
             &poses,
             true,
+            true,
             None,
             now,
         );
@@ -1040,6 +1061,7 @@ mod tests {
             &[],
             &BTreeMap::new(),
             false,
+            true,
             None,
             now + Duration::from_millis((DEFAULT_ANIMATION_MS + 5) as u64),
         );
@@ -1063,6 +1085,7 @@ mod tests {
             std::slice::from_ref(&spec),
             &poses,
             true,
+            true,
             None,
             now,
         );
@@ -1073,6 +1096,7 @@ mod tests {
             &mut specs,
             &[],
             &BTreeMap::new(),
+            true,
             true,
             None,
             t1,
@@ -1086,6 +1110,7 @@ mod tests {
             &mut specs,
             std::slice::from_ref(&spec),
             &poses,
+            true,
             true,
             None,
             t2,
@@ -1276,5 +1301,288 @@ mod tests {
         );
         assert_eq!(overlays[0].surface_key, "s1");
         assert_eq!(overlays[3].surface_key, "s0");
+    }
+
+    #[test]
+    fn animated_tweens_get_unique_generations() {
+        let target = pose(10.0, 20.0, 100.0, 50.0, 1.0);
+        let animation = UiAnimation {
+            duration_ms: 240,
+            easing: UiEasing::EaseOut,
+        };
+        let now = Instant::now();
+        let first = OverlayTween::animated(hidden_pose(target), target, &animation, now);
+        let second = OverlayTween::animated(hidden_pose(target), target, &animation, now);
+        assert_ne!(first.generation, second.generation);
+        assert!(first.generation > 0);
+        assert!(second.generation > 0);
+    }
+
+    #[test]
+    fn dragging_and_follow_overlays_snap_without_tween() {
+        let spec = spec(200, 100, UiAnchor::Center, 0, 0, 1.0);
+        let now = Instant::now();
+        let poses = compute_poses(std::slice::from_ref(&spec), 800.0, 600.0, &BTreeMap::new());
+        let mut states = BTreeMap::new();
+        let mut exiting = BTreeMap::new();
+        let mut specs = BTreeMap::new();
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&spec),
+            &poses,
+            true,
+            true,
+            None,
+            now,
+        );
+        let target = poses["local:overlay"];
+        let mid = now + Duration::from_millis(80);
+        assert!(states["local:overlay"].is_animating(mid));
+        // Holding the overlay freezes it at the target immediately.
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&spec),
+            &poses,
+            true,
+            true,
+            Some("local:overlay"),
+            mid,
+        );
+        let tween = &states["local:overlay"];
+        assert_eq!(tween.from, target);
+        assert_eq!(tween.to, target);
+        assert_eq!(tween.duration_ms, 0);
+        assert!(!tween.is_animating(mid));
+        assert_eq!(tween.pose_at(mid), target);
+
+        // A follow overlay never tweens; retargeting snaps to the new pose.
+        let mut follow = spec.clone();
+        follow.key = "local:follow".into();
+        follow.follow = Some("overlay".into());
+        let mut poses = BTreeMap::new();
+        let first = pose(0.0, 0.0, 200.0, 100.0, 1.0);
+        poses.insert("local:follow".into(), first);
+        let mut states = BTreeMap::new();
+        let mut exiting = BTreeMap::new();
+        let mut specs = BTreeMap::new();
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&follow),
+            &poses,
+            true,
+            true,
+            None,
+            now,
+        );
+        assert_eq!(states["local:follow"].from, first);
+        assert_eq!(states["local:follow"].to, first);
+        assert_eq!(states["local:follow"].duration_ms, 0);
+        let moved = pose(40.0, 30.0, 200.0, 100.0, 1.0);
+        poses.insert("local:follow".into(), moved);
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&follow),
+            &poses,
+            true,
+            true,
+            None,
+            mid,
+        );
+        let tween = &states["local:follow"];
+        assert_eq!(tween.from, moved);
+        assert_eq!(tween.to, moved);
+        assert_eq!(tween.duration_ms, 0);
+        assert!(!tween.is_animating(mid));
+    }
+
+    #[test]
+    fn closing_overlay_mid_enter_fades_from_current_pose() {
+        let spec = spec(200, 100, UiAnchor::Center, 0, 0, 1.0);
+        let now = Instant::now();
+        let poses = compute_poses(std::slice::from_ref(&spec), 800.0, 600.0, &BTreeMap::new());
+        let mut states = BTreeMap::new();
+        let mut exiting = BTreeMap::new();
+        let mut specs = BTreeMap::new();
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&spec),
+            &poses,
+            true,
+            true,
+            None,
+            now,
+        );
+        let enter_generation = states["local:overlay"].generation;
+        let mid = now + Duration::from_millis(80);
+        let in_flight = states["local:overlay"].pose_at(mid);
+        assert!(in_flight.opacity > 0.0 && in_flight.opacity < poses["local:overlay"].opacity);
+        let delay = update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            &[],
+            &BTreeMap::new(),
+            true,
+            true,
+            None,
+            mid,
+        );
+        assert_eq!(
+            delay,
+            Some(Duration::from_millis(DEFAULT_ANIMATION_MS as u64))
+        );
+        assert!(states.is_empty());
+        let ghost = exiting.get("local:overlay").unwrap();
+        assert_eq!(ghost.tween.from, in_flight);
+        assert_eq!(ghost.tween.to.opacity, 0.0);
+        assert!(ghost.tween.is_animating(mid));
+        assert_ne!(ghost.tween.generation, enter_generation);
+        assert_eq!(ghost.tween.pose_at(mid), in_flight);
+    }
+
+    #[test]
+    fn disabling_animations_clears_existing_ghosts() {
+        let spec = spec(200, 100, UiAnchor::Center, 0, 0, 1.0);
+        let now = Instant::now();
+        let poses = compute_poses(std::slice::from_ref(&spec), 800.0, 600.0, &BTreeMap::new());
+        let mut states = BTreeMap::new();
+        let mut exiting = BTreeMap::new();
+        let mut specs = BTreeMap::new();
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&spec),
+            &poses,
+            true,
+            true,
+            None,
+            now,
+        );
+        let t1 = now + Duration::from_millis(5);
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            &[],
+            &BTreeMap::new(),
+            true,
+            true,
+            None,
+            t1,
+        );
+        assert!(exiting.contains_key("local:overlay"));
+        let t2 = t1 + Duration::from_millis(40);
+        let delay = update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            &[],
+            &BTreeMap::new(),
+            false,
+            true,
+            None,
+            t2,
+        );
+        assert_eq!(delay, None);
+        assert!(exiting.is_empty());
+        assert!(states.is_empty());
+    }
+
+    #[test]
+    fn window_switch_skips_exit_ghosts() {
+        let spec = spec(200, 100, UiAnchor::Center, 0, 0, 1.0);
+        let now = Instant::now();
+        let poses = compute_poses(std::slice::from_ref(&spec), 800.0, 600.0, &BTreeMap::new());
+        let mut states = BTreeMap::new();
+        let mut exiting = BTreeMap::new();
+        let mut specs = BTreeMap::new();
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&spec),
+            &poses,
+            true,
+            true,
+            None,
+            now,
+        );
+        let later = now + Duration::from_millis(80);
+        let delay = update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            &[],
+            &BTreeMap::new(),
+            true,
+            false,
+            None,
+            later,
+        );
+        assert_eq!(delay, None);
+        assert!(exiting.is_empty());
+        assert!(states.is_empty());
+        assert!(specs.is_empty());
+    }
+
+    #[test]
+    fn leaving_follow_overlay_also_fades_as_ghost() {
+        let base = spec(200, 100, UiAnchor::Center, 0, 0, 1.0);
+        let mut follow = base.clone();
+        follow.key = "local:follow".into();
+        follow.follow = Some("overlay".into());
+        let overlays = vec![base.clone(), follow.clone()];
+        let poses = compute_poses(&overlays, 800.0, 600.0, &BTreeMap::new());
+        let now = Instant::now();
+        let mut states = BTreeMap::new();
+        let mut exiting = BTreeMap::new();
+        let mut specs = BTreeMap::new();
+        update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            &overlays,
+            &poses,
+            true,
+            true,
+            None,
+            now,
+        );
+        assert_eq!(states["local:follow"].duration_ms, 0);
+        let there = poses["local:follow"];
+        let t1 = now + Duration::from_millis(10);
+        let delay = update_overlay_states(
+            &mut states,
+            &mut exiting,
+            &mut specs,
+            std::slice::from_ref(&base),
+            &poses,
+            true,
+            true,
+            None,
+            t1,
+        );
+        assert_eq!(
+            delay,
+            Some(Duration::from_millis(DEFAULT_ANIMATION_MS as u64))
+        );
+        assert!(states.contains_key("local:overlay"));
+        assert!(!states.contains_key("local:follow"));
+        let ghost = exiting.get("local:follow").unwrap();
+        assert_eq!(ghost.spec.follow.as_deref(), Some("overlay"));
+        assert_eq!(ghost.tween.from, there);
+        assert_eq!(ghost.tween.to.opacity, 0.0);
+        assert!(ghost.tween.is_animating(t1));
     }
 }
