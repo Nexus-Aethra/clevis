@@ -927,6 +927,12 @@ provide /demo/echo 1 {
         assert!(runtime.contains("static_assert(sizeof(HostApi) == 272"));
         assert!(runtime.contains("offsetof(HostApi, bridge_call) == 264"));
         assert!(runtime.contains("CLEVIS_PLUGIN_ENTRY"));
+        // HostContext copies the HostApi table by value so plugins never keep
+        // a pointer to the host's create() argument (which may be stack-local).
+        assert!(runtime.contains("HostContext(const HostApi& api, void* host_ctx)"));
+        assert!(runtime.contains("HostApi api_;"));
+        assert!(!runtime.contains("const HostApi* api_;"));
+        assert!(!runtime.contains("api_->"));
         // Option tags are u8 in bincode 1.x; Result/enum tags are u32.
         assert!(runtime.contains("writer.option_tag(0);  // Option::None"));
         assert!(runtime.contains("writer.tag(1);  // Result::Err"));
@@ -1071,6 +1077,17 @@ int main(int argc, char** argv) {
               reinterpret_cast<const char*>(d->version_ptr));
   PluginApi api = entry_fn();
   std::printf("api_abi=%u\n", api.abi_version);
+  {
+    // HostContext must copy the HostApi table rather than storing the pointer.
+    HostApi table{};
+    table.abi_version = ABI_VERSION;
+    HostContext copied(table, nullptr);
+    table.abi_version = 0;
+    if (copied.api()->abi_version != ABI_VERSION) {
+      std::printf("HostContext did not copy HostApi\n");
+      return 6;
+    }
+  }
   HostApi host{};
   host.abi_version = ABI_VERSION;
   void* inst = api.create(&host, nullptr, nullptr, 0);

@@ -58,7 +58,7 @@ clevis sdk check plugins/example/plugin-a --lang cpp --mode both --out sdk/cpp
   分发的 `Router`。
 - `HostContext`：对 `caller_id`、`caller_mount`、`vkernel_id`、
   `state_get/set/delete`、`kernel_data_call`、`kernel_service_call`、
-  `bridge_call`、`invoke_raw` 等 HostApi v11 回调的两阶段缓冲封装。
+  `bridge_call`、`invoke_raw` 等 HostApi v11 回调的两阶段缓冲封装。构造时**按值拷贝** `HostApi` 表（`HostContext(const HostApi& api, void* host_ctx)`），`host_.api()` 返回的指针随 `HostContext`（即插件实例）存活，不依赖宿主 `create(host_api, ...)` 传入的表指针在调用返回后仍然有效。
 - `CLEVIS_PLUGIN_ENTRY(CLASS, ID, VERSION, HASH, SCHEMA, CAPS)` 宏：导出
   `clevis_plugin_entry()`（按值返回 `PluginApi`，与 Rust
   `unsafe extern "C" fn() -> PluginApi` 一致）和
