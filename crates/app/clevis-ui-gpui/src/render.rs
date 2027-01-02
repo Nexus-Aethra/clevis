@@ -321,6 +321,15 @@ impl Theme {
         }
     }
 
+    /// Base color of modal backdrop scrims. Always a dark tone: using
+    /// `text_primary` made the scrim near-white in the dark theme.
+    pub fn scrim(self) -> Rgba {
+        match self.base {
+            ThemeBase::Black => rgb(0x000000),
+            ThemeBase::White => rgb(0x0a0a0f),
+        }
+    }
+
     pub fn text_secondary(self) -> Rgba {
         match self.base {
             ThemeBase::Black => rgb(0xb5b6c0),
@@ -1469,6 +1478,7 @@ fn apply_overlay_pose<E: Styled>(el: E, pose: OverlayPose) -> E {
         .opacity(pose.opacity)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_overlay(
     spec: &OverlaySpec,
     tween: &OverlayTween,
@@ -1476,6 +1486,7 @@ pub(crate) fn render_overlay(
     theme: Theme,
     graph_view: GraphView,
     cx: &mut Context<ClevisUi>,
+    exiting: bool,
 ) -> AnyElement {
     let mut inner = div()
         .size_full()
@@ -1486,7 +1497,7 @@ pub(crate) fn render_overlay(
     for child in &spec.children {
         inner = inner.child(render_node(child, &spec.origin, ui, theme, graph_view, cx));
     }
-    let draggable = spec.follow.is_none();
+    let draggable = spec.follow.is_none() && !exiting;
     let key_for_down = spec.key.clone();
     let pose_for_down = tween.pose_at(Instant::now());
     let modal_for_drag = spec.backdrop.is_some();
@@ -1515,6 +1526,25 @@ pub(crate) fn render_overlay(
             cx.stop_propagation();
         }),
     );
+    if exiting {
+        // Ghosts are inert: a topmost occluding catcher swallows every
+        // pointer event over the fading box so neither its child controls
+        // nor the content underneath can be interacted with.
+        inner = inner.child(
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .size_full()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _event, _window, cx| {
+                        cx.stop_propagation();
+                    }),
+                ),
+        );
+    }
     if draggable {
         // The overlay element itself owns the mouse-up: a full-window root
         // listener can be excluded from hover hit-testing by scroll regions
@@ -1531,7 +1561,7 @@ pub(crate) fn render_overlay(
     if draggable {
         inner = inner.cursor_pointer();
     }
-    let inner = if !draggable {
+    let inner = if !draggable && !exiting {
         if let Some(action) = &spec.action {
             let element_id = format!(
                 "ui-overlay:{}:{}:{}",
@@ -1648,13 +1678,13 @@ pub(crate) fn render_overlay(
     // overlay box. Clicking the scrim outside the overlay triggers the
     // overlay's dismiss action when `dismiss_on_click` is enabled; clicks on
     // the overlay box itself stop propagation in its own handler.
-    let dismiss_on_click = backdrop.dismiss_on_click;
+    let dismiss_on_click = backdrop.dismiss_on_click && !exiting;
     let scrim_alpha = backdrop.opacity.clamp(0.0, MAX_OVERLAY_BACKDROP_OPACITY);
     let dismiss_for_click = spec.dismiss_action.clone();
     let dismiss_for_cursor = spec.dismiss_action.clone();
     let origin = spec.origin.clone();
     let node_id = spec.node_id.clone();
-    let scrim_color = theme.text_primary().opacity(scrim_alpha);
+    let scrim_color = theme.scrim();
     let mut scrim = div()
         .absolute()
         .left(px(0.))
@@ -1665,7 +1695,6 @@ pub(crate) fn render_overlay(
         // Windows native titlebar controls underneath the scrim, not just
         // click dispatch.
         .occlude()
-        .bg(scrim_color)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _event, _window, cx| {
@@ -1686,16 +1715,44 @@ pub(crate) fn render_overlay(
     if dismiss_on_click && dismiss_for_cursor.is_some() {
         scrim = scrim.cursor_pointer();
     }
+    // Scrim alpha follows the tween's pose opacity so enter/exit transitions
+    // fade the scrim together with the dialog instead of popping at full
+    // strength for a frame.
+    let scrim_element: AnyElement =
+        if spec.motion.is_none() && tween.is_animating(now) && tween.duration_ms > 0 {
+            let from = tween.from;
+            let to = tween.to;
+            let easing = tween.easing;
+            let animation_id = SharedString::from(format!(
+                "ui-overlay-scrim:{}:{}",
+                spec.key, tween.generation
+            ));
+            scrim
+                .with_animation(
+                    animation_id,
+                    Animation::new(Duration::from_millis(tween.duration_ms as u64)),
+                    move |el, delta| {
+                        let pose = lerp_pose(from, to, apply_easing(easing, delta));
+                        let alpha =
+                            (scrim_alpha * pose.opacity).clamp(0.0, MAX_OVERLAY_BACKDROP_OPACITY);
+                        el.bg(scrim_color.opacity(alpha))
+                    },
+                )
+                .into_any_element()
+        } else {
+            let alpha =
+                (scrim_alpha * tween.pose_at(now).opacity).clamp(0.0, MAX_OVERLAY_BACKDROP_OPACITY);
+            scrim.bg(scrim_color.opacity(alpha)).into_any_element()
+        };
     div()
         .absolute()
         .left(px(0.))
         .top(px(0.))
         .size_full()
-        .child(scrim)
+        .child(scrim_element)
         .child(overlay_element)
         .into_any_element()
 }
-
 fn render_graph(
     theme: Theme,
     nodes: &[UiGraphNode],
@@ -2139,4 +2196,21 @@ fn render_graph_node(
             cx.notify();
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod scrim_tests {
+    use super::*;
+
+    #[test]
+    fn modal_scrim_color_is_dark_in_both_themes() {
+        for theme in [Theme::black(), Theme::white()] {
+            let scrim = theme.scrim();
+            assert_ne!(scrim, theme.text_primary());
+            assert!(
+                scrim.r < 0.1 && scrim.g < 0.1 && scrim.b < 0.1,
+                "modal scrim must be a dark tone in both themes: {scrim:?}"
+            );
+        }
+    }
 }
