@@ -139,6 +139,7 @@ default_concurrency 1
 - 控制 socket 每次启动生成随机 32 字节 token 写入 `<socket>.token`（0600）、socket 自身 0600、新建父目录 0700；请求必须经过 `ControlEnvelope` 协议版本、peer UID（`SO_PEERCRED`）与常量时间 token 校验，失败返回 `AUTH_FAILED` 并写审计；
 - CLI 支持 `--token`、`--token-file`、`CLEVIS_CONTROL_TOKEN` 或自动读取 `<socket>.token`；
 - 控制方法由宿主 `/system/host/control` 处理：`snapshot.current`、`status`、`plugin.reload/rollback/unload/disable/enable/install/update/admit`、`scope.list/get/set/remove`、`snapshot.list/get/diff/restore`、`config.get/set/reload`、`audit.list`、`call`、`launch`、`launch.entries`、`launch.package`、`autostart.list/enable/disable`、`migrate.status`、`trust.verify`、`grant/revoke`、`backend.list`，以及 `/system/host/apply`；
+- 宿主内核控制存储（`<data_dir>/stores/kernel-control`）的审计表按 `seq` 大端 key 存储：`audit.list` 沿 key 逆序只解码到满足 `limit`（及可选 `plugin_id`/`action` 过滤）为止，不扫描整表；审计表保留最近 20,000 条（软上限，最坏多 255 条），启动时及运行中每 256 次追加批量裁剪最旧记录，启动裁剪后会执行一次 store checkpoint 压缩 WAL；
 - `plugin.unload` 强制停止时若活跃调用未在 drain 超时内归零，NativeBackend 不会悬空 destroy，而是标记 `resident_retired` 并报告原因；`disable` 同时停用/设为未启用，`enable` 设为启用并加载；
 - `plugin.install/update` 从构建产物目录校验 descriptor 与签名后复制到不可变 `.clevis-packages/<id>/<version>-<hash12>/`，随后加载/重载并写 DB、快照与审计；旧版本目录保留供回滚或快照恢复。
 

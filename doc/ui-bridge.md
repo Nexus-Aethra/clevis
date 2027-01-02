@@ -219,9 +219,9 @@ contributor plugins                    renderer (GPUI / web / Go ...)
     ```
 
     宿主会把插件响应包装为包含 `payload` 字符串的外层 JSON，自动化脚本需先取外层 `payload` 再解析内层响应。
-- 后台 worker 线程：
-  - 约 1.2s 轮询控制面 `snapshot.current` 与 `audit.list`；
-  - 约 150ms 轮询 `/ui/bridge sync`（出错退避到约 900ms），仅在快照变化时通知界面重绘；
+- 后台 worker 线程（两条线程各自持有独立控制连接与请求计数）：
+  - 动作/同步 worker（`clevis-ui-worker`）：处理 `RemoteAction`、粘贴、本地管理动作等命令，并约 80ms 轮询 `/ui/bridge sync`（出错退避到约 900ms），仅在快照变化时通知界面重绘；控制面轮询不会阻塞点击派发与 surface 同步；
+  - admin 轮询线程（`clevis-ui-admin-poller`）：约 1.2s 轮询控制面 `snapshot.current` 与 `audit.list`，约 900ms 轮询 kernel 状态（`vkernel.list`、`kernel.services`、`kernel.plugins`、`kernel.repo_catalog`、`data_dir.show`、`vkernel.plugins`）；`RefreshAdmin` / `SelectKernelView` / `AdminAction` / `PackageLaunch` 通过共享刷新信号通知其立即轮询；
   - 所有控制面操作异步执行，UI 线程不阻塞在 socket RPC 上。
 - 界面组合：
   - **本地内置管理面板**（renderer 作为可信本地身份）：通过同一套 `UiNode` 模型渲染 `clevis.status`（top，`order` 0）、`clevis.plugins`（left，`order` 0）、`clevis.map`（center，`order` 0，未打开详情时）、`clevis.detail`（center，`order` 0，打开详情时）、`clevis.inspector`（right，`order` 0，聚焦或选中插件时）与 `clevis.audit`（right，`order` 100）。顶栏精简为 `Clevis` / `CONTROL PLANE`、连接状态、`Refresh`（Activity 隐藏时追加 `Show activity`；仅 UI bridge 出错时显示 `UI bridge unavailable`）；backend 与插件计数固定在左栏底部。
@@ -241,7 +241,7 @@ contributor plugins                    renderer (GPUI / web / Go ...)
 
 - **命名空间约定**：`/ui/bridge` 是唯一的组合桥服务（由 `ui-bridge` 插件提供）；渲染端插件统一挂载并提供 `/ui/render/<renderer-id>`（GPUI 为 `/ui/render/r-gpui`，未来可并列 `/ui/render/r-web`、`/ui/render/r-go` 等）；表面贡献者继续使用 `/ui/<plugin_id>` 挂载点与 `ui_action` 回调。渲染端插件只提供渲染/交互服务，不向桥 `publish` surface。
 - **角色与多渲染端规则**：`ui-bridge` 的 `publish` / `remove` 只接受非渲染端身份，owner 由 `HostApi.caller_id` 决定；`sync` / `action` 只接受渲染端身份（当前为 `cli` / `host` / `cli-control`，内嵌渲染插件通过已认证控制 socket 以 `cli` 身份连接）。桥固定 `concurrency 1`，不保存渲染端注册表；任意多个渲染端可以各自持有 `bridge_id` + `seq` 游标并独立 `sync` 同一份规范化快照、独立提交 `action`，互不干扰。
-- **动态 UI 载入**：一方面，宿主按 `plugin_dir` 动态加载/重载/卸载可选渲染插件（`plugin reload ui-renderer`、`plugin unload ui-renderer`），窗口与后台 worker 随插件生命周期创建/销毁；桥内存中的 surface 不随渲染端卸载而删除，重新加载的渲染端以 `sync {}` 首次全量同步恢复。另一方面，贡献者运行中可随时 `publish` / `remove`，桥递增 `seq`；渲染端约 150ms 轮询 `sync(bridge_id, seq)`，仅在快照变化时替换本地 surface。`ui-bridge` reload/重启后 `bridge_id` 变化，下一次同步自动全量重建。
+- **动态 UI 载入**：一方面，宿主按 `plugin_dir` 动态加载/重载/卸载可选渲染插件（`plugin reload ui-renderer`、`plugin unload ui-renderer`），窗口与后台 worker 随插件生命周期创建/销毁；桥内存中的 surface 不随渲染端卸载而删除，重新加载的渲染端以 `sync {}` 首次全量同步恢复。另一方面，贡献者运行中可随时 `publish` / `remove`，桥递增 `seq`；渲染端约 80ms 轮询 `sync(bridge_id, seq)`，仅在快照变化时替换本地 surface。`ui-bridge` reload/重启后 `bridge_id` 变化，下一次同步自动全量重建。
 - **当前边界**：桥尚未实现显式渲染端注册/能力协商与按渲染框架过滤 surface 的规则；`/ui/render/*` 目前是服务命名空间约定，所有渲染端消费同一份全量快照并自行按 `window` / `slot` 组合。未来若第三方（Process/Wasm）渲染器插件不以 `cli` 控制客户端身份接入，需要扩展渲染端身份/授权与注册规则。
 
 ### 4.2 语言与字体回退（i18n）

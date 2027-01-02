@@ -645,6 +645,105 @@ impl ControlStore {
         }
         Ok(entries)
     }
+    /// Returns up to `limit` audit entries newest-first (descending seq key),
+    /// decoding only rows visited by the reverse scan and keeping those that
+    /// pass `matches`. Avoids cloning and decoding the whole audit table.
+    pub fn load_audit_entries_desc(
+        &self,
+        limit: usize,
+        mut matches: impl FnMut(&AuditEntry) -> bool,
+    ) -> Result<Vec<AuditEntry>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut entries = Vec::with_capacity(limit.min(512));
+        let mut decode_error: Option<CoreError> = None;
+        self.store
+            .visit_rows_rev(TABLE_AUDIT, |_key, value| {
+                if entries.len() >= limit {
+                    return false;
+                }
+                match decode::<AuditEntry>(value, CODE_AUDIT_CORRUPT, "audit entry") {
+                    Ok(entry) => {
+                        if matches(&entry) {
+                            entries.push(entry);
+                        }
+                        entries.len() < limit
+                    }
+                    Err(error) => {
+                        decode_error = Some(error);
+                        false
+                    }
+                }
+            })
+            .map_err(|error| map_store_error(CODE_AUDIT_CORRUPT, "read audit entries", error))?;
+        if let Some(error) = decode_error {
+            return Err(error);
+        }
+        Ok(entries)
+    }
+
+    /// Returns the sequence number of the newest audit entry without reading
+    /// the rest of the table.
+    pub fn latest_audit_seq(&self) -> Result<Option<u64>, CoreError> {
+        let mut latest = None;
+        self.store
+            .visit_rows_rev(TABLE_AUDIT, |key, _value| {
+                if let Ok(bytes) = <[u8; 8]>::try_from(key) {
+                    latest = Some(u64::from_be_bytes(bytes));
+                    return false;
+                }
+                // Skip malformed non-8-byte keys instead of misreading the table.
+                true
+            })
+            .map_err(|error| map_store_error(CODE_AUDIT_CORRUPT, "read latest audit seq", error))?;
+        Ok(latest)
+    }
+
+    /// Writes a full snapshot and truncates the WAL. Callers use this after
+    /// large deletions so replay does not have to re-apply them forever.
+    pub fn checkpoint(&self) -> Result<(), CoreError> {
+        let _guard = self.lock_writer()?;
+        self.store.checkpoint().map_err(|error| {
+            map_store_error(CODE_META_WRITE, "checkpoint kernel control store", error)
+        })
+    }
+
+    /// Deletes the oldest audit rows until at most `keep` remain, returning
+    /// how many rows were removed. Deletes are batched into bounded WAL
+    /// records so retention does not create unbounded write amplification.
+    pub fn prune_audit_to(&self, keep: usize) -> Result<usize, CoreError> {
+        const PRUNE_BATCH: usize = 65_536;
+        let _guard = self.lock_writer()?;
+        let mut remaining = self
+            .store
+            .row_count(TABLE_AUDIT)
+            .map_err(|error| map_store_error(CODE_AUDIT_CORRUPT, "count audit entries", error))?
+            .saturating_sub(keep);
+        let mut removed = 0usize;
+        while remaining > 0 {
+            let batch = remaining.min(PRUNE_BATCH);
+            let keys = self
+                .store
+                .list(TABLE_AUDIT, &[], batch as u32)
+                .map_err(|error| map_store_error(CODE_AUDIT_CORRUPT, "list audit keys", error))?;
+            if keys.is_empty() {
+                break;
+            }
+            let actual = keys.len();
+            let ops = keys
+                .into_iter()
+                .map(|key| ControlOp::Delete {
+                    table: TABLE_AUDIT,
+                    key,
+                })
+                .collect();
+            self.apply_ops_unlocked(ops, CODE_AUDIT_WRITE, "prune audit entries")?;
+            removed += actual;
+            remaining = remaining.saturating_sub(actual);
+        }
+        Ok(removed)
+    }
 
     pub fn append_audit(&self, entry: &AuditEntry) -> Result<(), CoreError> {
         let bytes = encode(entry, CODE_AUDIT_WRITE, "audit entry")?;
@@ -989,5 +1088,72 @@ impl ControlStore {
             }
         }
         self.apply_ops(ops, CODE_META_WRITE, "commit apply mutations")
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::audit::AuditEntry;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_control() -> (ControlStore, std::path::PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "clevis-control-audit-{}-{nanos}",
+            std::process::id()
+        ));
+        let stores = KernelStoreManager::new(&dir);
+        let (store, _created) = ControlStore::open(&stores).unwrap();
+        (store, dir)
+    }
+
+    fn audit_entry(seq: u64, op: &str) -> AuditEntry {
+        AuditEntry {
+            seq,
+            ts_ms: 1000 + seq,
+            vkernel: "default".into(),
+            actor: "cli".into(),
+            op: op.into(),
+            object: "plugin".into(),
+            store_uid: None,
+            physical_table: None,
+            outcome: "ok".into(),
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn audit_desc_scan_filters_and_prunes_to_bound() {
+        let (store, dir) = test_control();
+        for seq in 1..=30u64 {
+            let op = if seq % 2 == 0 { "odd.op" } else { "even.op" };
+            store.append_audit(&audit_entry(seq, op)).unwrap();
+        }
+        assert_eq!(store.latest_audit_seq().unwrap(), Some(30));
+
+        let newest = store.load_audit_entries_desc(5, |_| true).unwrap();
+        let seqs: Vec<u64> = newest.iter().map(|entry| entry.seq).collect();
+        assert_eq!(seqs, vec![30, 29, 28, 27, 26]);
+        assert_eq!(store.load_audit_entries_desc(0, |_| true).unwrap().len(), 0);
+        let filtered = store
+            .load_audit_entries_desc(3, |entry| entry.op == "odd.op")
+            .unwrap();
+        let seqs: Vec<u64> = filtered.iter().map(|entry| entry.seq).collect();
+        assert_eq!(seqs, vec![30, 28, 26]);
+
+        // Pruning removes the oldest rows and keeps the newest ones + seq.
+        assert_eq!(store.prune_audit_to(10).unwrap(), 20);
+        let kept = store.load_audit_entries_desc(100, |_| true).unwrap();
+        assert_eq!(kept.len(), 10);
+        assert_eq!(kept.first().unwrap().seq, 30);
+        assert_eq!(kept.last().unwrap().seq, 21);
+        assert_eq!(store.latest_audit_seq().unwrap(), Some(30));
+        assert_eq!(store.prune_audit_to(10).unwrap(), 0);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

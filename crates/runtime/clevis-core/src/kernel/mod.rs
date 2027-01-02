@@ -921,6 +921,16 @@ impl Kernel {
         self.core.control.load_audit_entries()
     }
 
+    /// Newest-first audit entries up to `limit`, decoded lazily from the
+    /// end of the audit table and filtered by `matches`.
+    pub(crate) fn audit_entries_desc(
+        &self,
+        limit: usize,
+        matches: impl FnMut(&AuditEntry) -> bool,
+    ) -> Result<Vec<AuditEntry>, CoreError> {
+        self.core.control.load_audit_entries_desc(limit, matches)
+    }
+
     /// Reads the kernel base meta (services + pins) from the control store.
     pub fn kernel_meta_json(&self) -> Result<serde_json::Value, CoreError> {
         let meta = self.core.control.load_kernel_meta()?.ok_or_else(|| {

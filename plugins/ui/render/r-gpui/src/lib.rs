@@ -536,7 +536,7 @@ impl Drop for UiRenderer {
     }
 }
 
-export_plugin!(UiRenderer, "ui-renderer", "0.1.3");
+export_plugin!(UiRenderer, "ui-renderer", "0.1.4");
 
 #[cfg(test)]
 mod open_window_request_tests {

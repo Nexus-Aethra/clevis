@@ -691,6 +691,34 @@ impl Store {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect())
     }
+    /// Visits rows in descending key order without cloning the table; the
+    /// visitor returns `false` to stop early. Used for "newest N" queries
+    /// such as the append-only audit table where keys are monotonic counters.
+    pub fn visit_rows_rev<F>(&self, table: &str, mut visit: F) -> Result<(), StoreError>
+    where
+        F: FnMut(&[u8], &[u8]) -> bool,
+    {
+        let inner = self.lock_inner()?;
+        let entry = inner
+            .tables
+            .get(table)
+            .ok_or_else(|| StoreError::NotFound(format!("table {table} does not exist")))?;
+        for (key, value) in entry.rows.iter().rev() {
+            if !visit(key, value) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn row_count(&self, table: &str) -> Result<usize, StoreError> {
+        let inner = self.lock_inner()?;
+        let entry = inner
+            .tables
+            .get(table)
+            .ok_or_else(|| StoreError::NotFound(format!("table {table} does not exist")))?;
+        Ok(entry.rows.len())
+    }
 
     pub fn begin_tx(&self) -> Result<u64, StoreError> {
         let mut inner = self.lock_inner()?;
@@ -1238,6 +1266,39 @@ mod tests {
         let error = acquire_lock(&db_dir).unwrap_err();
         assert!(matches!(error, StoreError::Locked(_)), "{error:?}");
         drop(store);
+    }
+
+    #[test]
+    fn visit_rows_rev_returns_newest_rows_and_stops_early() {
+        let (_dir, store) = open_temp("store-a");
+        store.create_table("t", schema(1)).unwrap();
+        for index in 0..5u8 {
+            store.put("t", &[index], &[index]).unwrap();
+        }
+        assert_eq!(store.row_count("t").unwrap(), 5);
+        let mut seen = Vec::new();
+        store
+            .visit_rows_rev("t", |key, value| {
+                seen.push((key.to_vec(), value.to_vec()));
+                true
+            })
+            .unwrap();
+        let keys: Vec<u8> = seen.iter().map(|(key, _)| key[0]).collect();
+        assert_eq!(keys, vec![4, 3, 2, 1, 0]);
+        assert_eq!(seen[0].1, vec![4]);
+
+        let mut limited = Vec::new();
+        store
+            .visit_rows_rev("t", |key, _value| {
+                limited.push(key[0]);
+                limited.len() < 2
+            })
+            .unwrap();
+        assert_eq!(limited, vec![4, 3]);
+        assert!(matches!(
+            store.row_count("missing").unwrap_err(),
+            StoreError::NotFound(_)
+        ));
     }
 
     #[test]

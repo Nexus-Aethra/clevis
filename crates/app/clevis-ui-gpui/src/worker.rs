@@ -8,7 +8,7 @@ use clevis_rpc::{AuditEvent, AuditListResponse, ControlSnapshot};
 use clevis_ui::{ActionResponse, SyncResponse, UiSurface, UiTone};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -91,15 +91,90 @@ pub enum WorkerEvent {
     },
 }
 
+/// Triggers shared from the action/sync worker thread to the dedicated admin
+/// poller thread so slow control-plane queries (audit.list, kernel state)
+/// never delay RemoteAction dispatch or surface sync.
+#[derive(Default)]
+struct AdminPollControl {
+    admin_generation: AtomicU64,
+    kernel_generation: AtomicU64,
+    view_generation: AtomicU64,
+    view: std::sync::Mutex<Option<String>>,
+}
+
+impl AdminPollControl {
+    /// Refreshes both admin and kernel views.
+    fn bump(&self) {
+        self.admin_generation.fetch_add(1, Ordering::Relaxed);
+        self.kernel_generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Refreshes only the admin view (used after package builds, matching
+    /// the previous single-thread loop).
+    fn bump_admin(&self) {
+        self.admin_generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn set_view(&self, id: Option<String>) {
+        if let Ok(mut view) = self.view.lock() {
+            *view = id;
+            // Every explicit view selection refreshes both views and resets
+            // the cached plugin tree, even when the id is unchanged.
+            self.view_generation.fetch_add(1, Ordering::Relaxed);
+            self.admin_generation.fetch_add(1, Ordering::Relaxed);
+            self.kernel_generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn snapshot(&self) -> (u64, u64, u64, Option<String>) {
+        // Keep the view guard alive while reading the generations: set_view
+        // updates the view and bumps the generations under the same lock,
+        // so the snapshot can never pair a stale view with a consumed
+        // generation.
+        match self.view.lock() {
+            Ok(view) => (
+                self.admin_generation.load(Ordering::Relaxed),
+                self.kernel_generation.load(Ordering::Relaxed),
+                self.view_generation.load(Ordering::Relaxed),
+                view.clone(),
+            ),
+            Err(_) => (
+                self.admin_generation.load(Ordering::Relaxed),
+                self.kernel_generation.load(Ordering::Relaxed),
+                self.view_generation.load(Ordering::Relaxed),
+                None,
+            ),
+        }
+    }
+}
+
 pub fn spawn_worker(
     client: ControlClient,
     stop: Arc<AtomicBool>,
 ) -> (Sender<WorkerCommand>, Receiver<WorkerEvent>, JoinHandle<()>) {
     let (command_tx, command_rx) = std::sync::mpsc::channel();
     let (event_tx, event_rx) = std::sync::mpsc::channel();
+    let poll_control = Arc::new(AdminPollControl::default());
+    let poller = thread::Builder::new()
+        .name("clevis-ui-admin-poller".into())
+        .spawn({
+            let client = client.duplicate();
+            let control = poll_control.clone();
+            let event_tx = event_tx.clone();
+            let stop = stop.clone();
+            move || run_admin_poller(client, control, event_tx, stop)
+        })
+        .expect("spawn ui admin poller");
     let handle = thread::Builder::new()
         .name("clevis-ui-worker".into())
-        .spawn(move || run_worker(client, command_rx, event_tx, stop))
+        .spawn(move || {
+            let poll_stop = stop.clone();
+            run_worker(client, command_rx, event_tx, stop, poll_control);
+            // Don't rely on the app's Drop to stop the poller if the event
+            // channel closes first.
+            poll_stop.store(true, Ordering::Relaxed);
+            let _ = poller.join();
+        })
         .expect("spawn ui worker");
     (command_tx, event_rx, handle)
 }
@@ -414,26 +489,158 @@ fn execute_action(
     }
 }
 
+/// Polls admin/audit/launch/kernel state on its own control connection and
+/// thread so a slow control-plane query never blocks action dispatch or the
+/// ui-bridge sync loop in `run_worker`.
+fn run_admin_poller(
+    client: ControlClient,
+    control: Arc<AdminPollControl>,
+    event_tx: Sender<WorkerEvent>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut next_admin_poll = Instant::now();
+    let mut next_kernel_poll = Instant::now();
+    let mut last_admin: Option<(ControlSnapshot, Vec<AuditEvent>)> = None;
+    let mut last_admin_error: Option<String> = None;
+    let mut last_launch: Option<Vec<LaunchEntryView>> = None;
+    let mut last_launch_error: Option<String> = None;
+    let mut last_kernel = KernelUiState::default();
+    let mut kernel_sent = false;
+    let mut last_admin_generation = 0u64;
+    let mut last_kernel_generation = 0u64;
+    let mut last_view_generation = 0u64;
+    let mut last_view: Option<String> = None;
+
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let (admin_generation, kernel_generation, view_generation, view) = control.snapshot();
+        let now = Instant::now();
+        if admin_generation != last_admin_generation {
+            last_admin_generation = admin_generation;
+            next_admin_poll = now;
+        }
+        if view_generation != last_view_generation {
+            last_view_generation = view_generation;
+            last_kernel.plugin_tree = None;
+            last_kernel.plugin_tree_error = None;
+            next_kernel_poll = now;
+        }
+        if kernel_generation != last_kernel_generation {
+            last_kernel_generation = kernel_generation;
+            next_kernel_poll = now;
+        }
+        last_view = view;
+
+        if now >= next_admin_poll {
+            let admin_result = fetch_admin(&client, last_view.as_deref());
+            let launch_result = fetch_launch(&client);
+            let launch_error = launch_result
+                .as_ref()
+                .err()
+                .map(|error| shorten(error.clone(), 300));
+            let launch = launch_result.ok();
+            let launch_changed = match &launch {
+                Some(entries) => last_launch.as_ref() != Some(entries),
+                None => false,
+            };
+            let launch_error_changed = last_launch_error != launch_error;
+            let launch_for_event = match &launch {
+                Some(entries) => {
+                    if launch_changed {
+                        last_launch = Some(entries.clone());
+                    }
+                    last_launch.clone()
+                }
+                None => last_launch.clone(),
+            };
+            last_launch_error = launch_error.clone();
+            match admin_result {
+                Ok((snapshot, audit)) => {
+                    let changed = match &last_admin {
+                        Some((previous_snapshot, previous_audit)) => {
+                            previous_snapshot != &snapshot || previous_audit != &audit
+                        }
+                        None => true,
+                    };
+                    let error_changed = last_admin_error.is_some();
+                    last_admin = Some((snapshot.clone(), audit.clone()));
+                    last_admin_error = None;
+                    if changed || error_changed || launch_changed || launch_error_changed {
+                        if !send(
+                            &event_tx,
+                            WorkerEvent::Admin {
+                                snapshot: Some(snapshot),
+                                audit,
+                                launch: launch_for_event,
+                                launch_error,
+                                error: None,
+                            },
+                        ) {
+                            return;
+                        }
+                    }
+                    next_admin_poll = Instant::now() + Duration::from_millis(1200);
+                }
+                Err(error) => {
+                    let error = shorten(error, 300);
+                    if last_admin_error.as_deref() != Some(error.as_str())
+                        || launch_changed
+                        || launch_error_changed
+                    {
+                        last_admin_error = Some(error.clone());
+                        if !send(
+                            &event_tx,
+                            WorkerEvent::Admin {
+                                snapshot: None,
+                                audit: Vec::new(),
+                                launch: launch_for_event,
+                                launch_error,
+                                error: Some(error),
+                            },
+                        ) {
+                            return;
+                        }
+                    }
+                    next_admin_poll = Instant::now() + Duration::from_millis(900);
+                }
+            }
+        }
+
+        if Instant::now() >= next_kernel_poll {
+            let state = fetch_kernel_state(&client, last_kernel.clone(), last_view.as_deref());
+            if state != last_kernel || !kernel_sent {
+                last_kernel = state.clone();
+                kernel_sent = true;
+                if !send(
+                    &event_tx,
+                    WorkerEvent::Kernel {
+                        state: Box::new(state),
+                    },
+                ) {
+                    return;
+                }
+            }
+            next_kernel_poll = Instant::now() + Duration::from_millis(900);
+        }
+
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
 fn run_worker(
     client: ControlClient,
     command_rx: Receiver<WorkerCommand>,
     event_tx: Sender<WorkerEvent>,
     stop: Arc<AtomicBool>,
+    poll_control: Arc<AdminPollControl>,
 ) {
-    let mut next_admin_poll = Instant::now();
     let mut next_remote_poll = Instant::now();
     let mut bridge_id: Option<String> = None;
     let mut since_seq: Option<u64> = None;
-    let mut last_admin: Option<(ControlSnapshot, Vec<AuditEvent>)> = None;
-    let mut last_admin_error: Option<String> = None;
-    let mut last_launch: Option<Vec<LaunchEntryView>> = None;
-    let mut last_launch_error: Option<String> = None;
     let mut last_remote: Vec<UiSurface> = Vec::new();
     let mut last_remote_error: Option<String> = None;
-    let mut next_kernel_poll = Instant::now();
-    let mut last_kernel = KernelUiState::default();
-    let mut kernel_sent = false;
-    let mut kernel_view_instance: Option<String> = None;
     let mut surface_seqs = SurfaceSeqTracker::default();
 
     loop {
@@ -443,15 +650,10 @@ fn run_worker(
         while let Ok(command) = command_rx.try_recv() {
             match command {
                 WorkerCommand::RefreshAdmin => {
-                    next_admin_poll = Instant::now();
-                    next_kernel_poll = Instant::now();
+                    poll_control.bump();
                 }
                 WorkerCommand::SelectKernelView { id } => {
-                    kernel_view_instance = Some(id);
-                    last_kernel.plugin_tree = None;
-                    last_kernel.plugin_tree_error = None;
-                    next_kernel_poll = Instant::now();
-                    next_admin_poll = Instant::now();
+                    poll_control.set_view(Some(id));
                 }
                 WorkerCommand::AdminAction {
                     label,
@@ -465,8 +667,7 @@ fn run_worker(
                     if !notice(&event_tx, text, tone) {
                         return;
                     }
-                    next_admin_poll = Instant::now();
-                    next_kernel_poll = Instant::now();
+                    poll_control.bump();
                 }
                 WorkerCommand::SaveAppearance {
                     mode,
@@ -507,7 +708,7 @@ fn run_worker(
                     ) {
                         return;
                     }
-                    next_admin_poll = Instant::now();
+                    poll_control.bump_admin();
                 }
                 WorkerCommand::PasteImage {
                     owner,
@@ -692,103 +893,6 @@ fn run_worker(
                 return;
             };
             next_remote_poll = Instant::now() + delay;
-        }
-
-        let now = Instant::now();
-        if now >= next_admin_poll {
-            let admin_result = fetch_admin(&client, kernel_view_instance.as_deref());
-            let launch_result = fetch_launch(&client);
-            let launch_error = launch_result
-                .as_ref()
-                .err()
-                .map(|error| shorten(error.clone(), 300));
-            let launch = launch_result.ok();
-            let launch_changed = match &launch {
-                Some(entries) => last_launch.as_ref() != Some(entries),
-                None => false,
-            };
-            let launch_error_changed = last_launch_error != launch_error;
-            let launch_for_event = match &launch {
-                Some(entries) => {
-                    if launch_changed {
-                        last_launch = Some(entries.clone());
-                    }
-                    last_launch.clone()
-                }
-                None => last_launch.clone(),
-            };
-            last_launch_error = launch_error.clone();
-            match admin_result {
-                Ok((snapshot, audit)) => {
-                    let changed = match &last_admin {
-                        Some((previous_snapshot, previous_audit)) => {
-                            previous_snapshot != &snapshot || previous_audit != &audit
-                        }
-                        None => true,
-                    };
-                    let error_changed = last_admin_error.is_some();
-                    last_admin = Some((snapshot.clone(), audit.clone()));
-                    last_admin_error = None;
-                    if changed || error_changed || launch_changed || launch_error_changed {
-                        if !send(
-                            &event_tx,
-                            WorkerEvent::Admin {
-                                snapshot: Some(snapshot),
-                                audit,
-                                launch: launch_for_event,
-                                launch_error,
-                                error: None,
-                            },
-                        ) {
-                            return;
-                        }
-                    }
-                    next_admin_poll = Instant::now() + Duration::from_millis(1200);
-                }
-                Err(error) => {
-                    let error = shorten(error, 300);
-                    if last_admin_error.as_deref() != Some(error.as_str())
-                        || launch_changed
-                        || launch_error_changed
-                    {
-                        last_admin_error = Some(error.clone());
-                        if !send(
-                            &event_tx,
-                            WorkerEvent::Admin {
-                                snapshot: None,
-                                audit: Vec::new(),
-                                launch: launch_for_event,
-                                launch_error,
-                                error: Some(error),
-                            },
-                        ) {
-                            return;
-                        }
-                    }
-                    next_admin_poll = Instant::now() + Duration::from_millis(900);
-                }
-            }
-        }
-
-        if Instant::now() >= next_kernel_poll {
-            let state = fetch_kernel_state(
-                &client,
-                last_kernel.clone(),
-                kernel_view_instance.as_deref(),
-            );
-            if state != last_kernel || !kernel_sent {
-                last_kernel = state.clone();
-                kernel_sent = true;
-                if !send(
-                    &event_tx,
-                    WorkerEvent::Kernel {
-                        state: Box::new(state),
-                    },
-                ) {
-                    return;
-                }
-            }
-            next_kernel_poll = Instant::now() + Duration::from_millis(900);
         }
 
         thread::sleep(Duration::from_millis(30));
@@ -1018,6 +1122,33 @@ mod tests {
             seq,
             contribution,
         }
+    }
+
+    #[test]
+    fn admin_poll_control_tracks_view_and_generations() {
+        let control = AdminPollControl::default();
+        let (admin, kernel, view_gen, view) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (0, 0, 0));
+        assert_eq!(view, None);
+
+        control.set_view(Some("alpha".into()));
+        let (admin, kernel, view_gen, view) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (1, 1, 1));
+        assert_eq!(view.as_deref(), Some("alpha"));
+
+        control.bump();
+        let (admin, kernel, view_gen, _) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (2, 2, 1));
+
+        control.bump_admin();
+        let (admin, kernel, view_gen, _) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (3, 2, 1));
+
+        // Re-selecting the same view still forces a plugin-tree reset.
+        control.set_view(Some("alpha".into()));
+        let (admin, kernel, view_gen, view) = control.snapshot();
+        assert_eq!((admin, kernel, view_gen), (4, 3, 2));
+        assert_eq!(view.as_deref(), Some("alpha"));
     }
 
     #[test]

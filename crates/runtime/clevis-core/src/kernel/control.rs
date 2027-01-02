@@ -795,22 +795,25 @@ pub fn handle_control(
                 .and_then(|item| item.as_str())
                 .filter(|item| !item.is_empty())
                 .map(str::to_string);
-            let mut entries = kernel.audit_entries()?;
-            entries.reverse();
-            let events: Vec<_> = entries
-                .into_iter()
-                .filter(|entry| {
-                    let plugin_ok = plugin_filter.as_deref().map(|needle| {
+            let entries = kernel.audit_entries_desc(limit, |entry| {
+                let plugin_ok = plugin_filter
+                    .as_deref()
+                    .map(|needle| {
                         entry.object == needle
                             || entry.actor == needle
                             || entry.object.ends_with(&format!("/{needle}"))
-                    }).unwrap_or(true);
-                    let action_ok = action_filter.as_deref().map(|needle| {
+                    })
+                    .unwrap_or(true);
+                let action_ok = action_filter
+                    .as_deref()
+                    .map(|needle| {
                         entry.op == needle || entry.op.starts_with(&format!("{needle}."))
-                    }).unwrap_or(true);
-                    plugin_ok && action_ok
-                })
-                .take(limit)
+                    })
+                    .unwrap_or(true);
+                plugin_ok && action_ok
+            })?;
+            let events: Vec<_> = entries
+                .into_iter()
                 .map(|entry| {
                     json!({
                         "seq": entry.seq,
