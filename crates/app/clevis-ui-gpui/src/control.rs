@@ -46,6 +46,18 @@ impl ControlClient {
         }
     }
 
+    /// Creates an independent client for another worker thread. Every
+    /// request opens its own control connection, so concurrent threads never
+    /// share a socket or the request-id counter.
+    pub fn duplicate(&self) -> Self {
+        Self {
+            socket: self.socket.clone(),
+            token_override: self.token_override.clone(),
+            next_id: AtomicU64::new(1),
+            vkernel: self.vkernel.clone(),
+        }
+    }
+
     fn token(&self) -> String {
         if let Some(token) = &self.token_override {
             return token.trim().to_string();

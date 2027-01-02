@@ -25,21 +25,34 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
+/// Maximum number of audit rows kept in the kernel control store. Older
+/// rows are pruned in batches so the table (and its in-memory map) stays
+/// bounded while audited operations run at ~18 entries/s.
+const AUDIT_RETENTION: usize = 20_000;
+/// Appends allowed above the retention cap before pruning again.
+const AUDIT_PRUNE_INTERVAL: u32 = 256;
+
 pub(crate) struct AuditLog {
     control: Arc<ControlStore>,
     next_seq: u64,
+    appended_since_prune: u32,
 }
 
 impl AuditLog {
     pub fn open(control: Arc<ControlStore>) -> Result<Self, CoreError> {
-        let entries = control.load_audit_entries()?;
-        let next_seq = entries
-            .iter()
-            .map(|entry| entry.seq.saturating_add(1))
-            .max()
+        let next_seq = control
+            .latest_audit_seq()?
+            .map(|seq| seq.saturating_add(1))
             .unwrap_or(1)
             .max(1);
-        Ok(Self { control, next_seq })
+        // Drop legacy / pre-retention overflow once on startup so an existing
+        // oversized audit table shrinks back to the retention cap.
+        control.prune_audit_to(AUDIT_RETENTION)?;
+        Ok(Self {
+            control,
+            next_seq,
+            appended_since_prune: 0,
+        })
     }
 
     pub fn append(
@@ -67,6 +80,11 @@ impl AuditLog {
         };
         self.control.append_audit(&entry)?;
         self.next_seq = self.next_seq.saturating_add(1);
+        self.appended_since_prune = self.appended_since_prune.saturating_add(1);
+        if self.appended_since_prune >= AUDIT_PRUNE_INTERVAL {
+            self.appended_since_prune = 0;
+            self.control.prune_audit_to(AUDIT_RETENTION)?;
+        }
         Ok(entry)
     }
 }
